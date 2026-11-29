@@ -12,12 +12,13 @@ import {
 } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-success-settlement.store';
 import { PostgresAnalysisFailureSettlementStore } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-failure-settlement.store';
 import {
-  prepareSessionDatabase,
+  createIsolatedSessionDatabase,
   SESSION_SETUP_TIMEOUT_MS,
 } from '../../../test/fixtures/auth-session-database';
 
 describe('AnalysisRun ownership persistence (owned PostgreSQL)', () => {
   let pool: Pool;
+  let database: Awaited<ReturnType<typeof createIsolatedSessionDatabase>>;
   const applicationName = 'mw-analysis-lease-' + randomUUID();
 
   function client(db: Pool | PoolClient): AnalysisRunSqlClient {
@@ -64,9 +65,9 @@ describe('AnalysisRun ownership persistence (owned PostgreSQL)', () => {
     new PostgresAnalysisRunLeaseStore({ runner: runner(), leaseSeconds });
 
   beforeAll(async () => {
-    await prepareSessionDatabase();
+    database = await createIsolatedSessionDatabase();
     pool = new Pool({
-      connectionString: process.env.DATABASE_URL,
+      connectionString: database.connectionString,
       application_name: applicationName,
       max: 8,
       connectionTimeoutMillis: 2000,
@@ -74,7 +75,11 @@ describe('AnalysisRun ownership persistence (owned PostgreSQL)', () => {
     });
   }, SESSION_SETUP_TIMEOUT_MS);
   afterAll(async () => {
-    await pool?.end();
+    try {
+      await pool?.end();
+    } finally {
+      database?.dispose();
+    }
   });
 
   async function seed() {
@@ -355,9 +360,9 @@ describe('AnalysisRun ownership persistence (owned PostgreSQL)', () => {
     expect((await store().claimQueuedRun(input)).claimed).toBe(true);
     let resolutions = 0;
     const repository = new PostgresAnalysisSuccessSettlementStore(runner(), {
-      async resolve(_read, identity) {
+      resolve(_read, identity) {
         resolutions++;
-        return output(identity, input.segmentId);
+        return Promise.resolve(output(identity, input.segmentId));
       },
     });
     const request = {
@@ -431,8 +436,8 @@ describe('AnalysisRun ownership persistence (owned PostgreSQL)', () => {
     const foreign = await seed();
     expect((await store().claimQueuedRun(input)).claimed).toBe(true);
     const repository = new PostgresAnalysisSuccessSettlementStore(runner(), {
-      async resolve(_read, identity) {
-        return output(identity, foreign.segmentId);
+      resolve(_read, identity) {
+        return Promise.resolve(output(identity, foreign.segmentId));
       },
     });
     await expect(
@@ -475,9 +480,9 @@ describe('AnalysisRun ownership persistence (owned PostgreSQL)', () => {
     const reasonRef = randomUUID();
     let verified = 0;
     const repository = new PostgresAnalysisFailureSettlementStore(runner(), {
-      async verify(_read, identity) {
+      verify(_read, identity) {
         verified++;
-        return identity.reasonRef === reasonRef;
+        return Promise.resolve(identity.reasonRef === reasonRef);
       },
     });
     const request = {
