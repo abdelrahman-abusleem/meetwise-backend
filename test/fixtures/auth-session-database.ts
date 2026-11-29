@@ -22,6 +22,8 @@ const baselineMigrations = [
 ];
 
 const historicalMigrationDigests: Record<string, string> = {
+  '20261129010000_analysis_requested_outbox':
+    '2dbcc1dd5d44101c3285618656b9ee4ffd84d54fb814a87aa841f4acde87f9c5',
   '20261129000000_analysis_finished_outbox':
     'a9d86f1ebc9baa6aba525d0a86126bb98b1d715f4828ec2369d28a1d1f72c93f',
   '20261104020000_export_request_foundation':

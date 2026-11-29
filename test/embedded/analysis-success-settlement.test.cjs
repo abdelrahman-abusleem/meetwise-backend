@@ -831,3 +831,83 @@ test('settlement outbox survives failed queue publication and redrives its commi
     }
   }
 });
+
+test('analysis request event catalogue upgrade preserves existing events and enforces one ID-only request per run', async () => {
+  const db = await legacyDatabase();
+  try {
+    await db.exec(sql(migration));
+    const f = await seed(db);
+    const request = await claim(db, f);
+    assert.equal(
+      (await settlement(db, f).store.settleRun(request)).settled,
+      true,
+    );
+    const existing = await rows(db, 'SELECT * FROM outbox_events ORDER BY id');
+    const upgrade = '20261129010000_analysis_requested_outbox';
+    await db.exec(sql(upgrade));
+    assert.deepEqual(
+      await rows(db, 'SELECT * FROM outbox_events ORDER BY id'),
+      existing,
+    );
+    const newRunId = randomUUID();
+    await event(db, 'analysis.requested.v1', 'AnalysisRun', newRunId, 0, {
+      runId: newRunId,
+    });
+    await assert.rejects(
+      event(db, 'analysis.requested.v1', 'AnalysisRun', newRunId, 0, {
+        runId: newRunId,
+      }),
+      { code: '23505' },
+    );
+    for (const [aggregate, version, payload] of [
+      ['AnalysisRun', 1, { runId: newRunId }],
+      ['Meeting', 0, { runId: newRunId }],
+      ['AnalysisRun', 0, { runId: randomUUID() }],
+      [
+        'AnalysisRun',
+        0,
+        { runId: newRunId, transcript: 'synthetic private content' },
+      ],
+      ['AnalysisRun', 0, {}],
+    ]) {
+      await assert.rejects(
+        event(
+          db,
+          'analysis.requested.v1',
+          aggregate,
+          newRunId,
+          version,
+          payload,
+        ),
+        { code: '23514' },
+      );
+    }
+    assert.equal(
+      (
+        await rows(
+          db,
+          "SELECT id FROM outbox_events WHERE type='analysis.requested.v1'",
+        )
+      ).length,
+      1,
+    );
+    const backup = await db.dumpDataDir('gzip');
+    const restored = new PGlite({ loadDataDir: backup });
+    try {
+      assert.deepEqual(
+        await rows(restored, 'SELECT * FROM outbox_events ORDER BY id'),
+        await rows(db, 'SELECT * FROM outbox_events ORDER BY id'),
+      );
+      await assert.rejects(
+        event(restored, 'analysis.requested.v1', 'AnalysisRun', newRunId, 0, {
+          runId: newRunId,
+        }),
+        { code: '23505' },
+      );
+    } finally {
+      await restored.close();
+    }
+  } finally {
+    await db.close();
+  }
+});
