@@ -2772,6 +2772,61 @@ test('durable export execution fences READY and FAILED by current attempt and so
       assert.deepEqual(await rows(db,'SELECT export_id FROM export_execution_attempts WHERE export_id=$1',[attempt.exportId]),[]);
       assert(await store.claim(attempt));
     });
+
+    await t.test('fenced worker binds real rendered bytes to the committed source and never settles unknown effects', async () => {
+      const {createHash} = require('node:crypto');
+      const {ExportJsonCsvRenderer} = require('../../libs/meetings/src/application/export-json-csv-renderer.ts');
+      const {FencedExportGeneration,ExportSourceCommitment} = require('../../libs/meetings/src/infrastructure/export/fenced-export-generation.ts');
+      const commitment = new ExportSourceCommitment(Buffer.alloc(32,13));
+      const snapshot = {snapshotFingerprint:'e'.repeat(64),rows:[{title:'synthetic row',count:1}]};
+      let loaded = snapshot, mode = 'VERIFIED', published = 0, artifactBytes;
+      const execution = new PostgresExportExecutionStore(runner(db), {
+        readCurrentSource: async (_read,context) => ({
+          fingerprint: commitment.bind(context,snapshot).fingerprint,
+          sourceItems:[{id:'synthetic-item',status:'APPROVED'}],
+        }),
+      },60);
+      const worker = new FencedExportGeneration(
+        execution,
+        {load:async()=>loaded},
+        commitment,
+        new ExportJsonCsvRenderer(),
+        {publish:async (_claim,bytes)=>{
+          published++;
+          artifactBytes=Buffer.from(bytes);
+          if(mode==='THROW') throw Error('synthetic ambiguous storage effect');
+          if(!['VERIFIED','MISMATCH','FOREIGN'].includes(mode))return {outcome:mode};
+          return {outcome:'VERIFIED',exportId:_claim.exportId,storageRef:mode==='FOREIGN'?randomUUID():_claim.exportId,artifact:{
+            byteSize:String(bytes.byteLength),
+            contentSha256:mode==='MISMATCH'?'0'.repeat(64):createHash('sha256').update(bytes).digest('hex'),
+          }};
+        }},
+      );
+      const execute=async(input)=>worker.execute({...input,expiresAt:new Date(Date.now()+60_000).toISOString()});
+      const good=await job();
+      assert.equal(await execute(good),'READY');
+      assert.deepEqual(JSON.parse(artifactBytes.toString()),snapshot.rows);
+      assert.equal((await view(good)).content_sha256,createHash('sha256').update(artifactBytes).digest('hex'));
+      assert.equal(await execute(good),'NOT_CLAIMED');
+      assert.equal(published,1);
+      loaded={...snapshot,rows:[{title:'changed synthetic row',count:1}]};
+      const changed=await job();
+      assert.equal(await execute(changed),'FAILED');
+      assert.equal((await view(changed)).status,'FAILED');
+      assert.equal(published,1);
+      loaded=snapshot;
+      for (const outcome of ['UNKNOWN_EFFECT','MISMATCH','FOREIGN','THROW']) {
+        mode=outcome;
+        const unknown=await job();
+        assert.equal(await execute(unknown),'RECONCILIATION_REQUIRED');
+        assert.equal((await view(unknown)).status,'RUNNING');
+        assert.equal((await view(unknown)).storage_key,null);
+      }
+      mode='DECLINED';
+      const declined=await job();
+      assert.equal(await execute(declined),'FAILED');
+      assert.equal((await view(declined)).status,'FAILED');
+    });
   } finally {
     await db.close();
   }
