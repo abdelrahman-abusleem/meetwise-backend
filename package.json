@@ -31,6 +31,7 @@
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "node test/run-e2e.cjs",
+    "verify:phase7": "node test/run-phase7-verification.cjs",
     "test:integration": "npm run test:integration:security",
     "test:integration:security": "node test/run-security-integration.cjs",
     "test:security": "npm run test:security:proxy && npm run test:security:templates && npm run test:security:parsers && npm run test:security:tooling && npm run test:security:yaml-uri && npm run test:security:prisma",
