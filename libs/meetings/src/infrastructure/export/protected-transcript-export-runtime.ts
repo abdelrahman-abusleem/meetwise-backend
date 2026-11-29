@@ -15,25 +15,19 @@ export interface TranscriptExportExpiryAuthority {
   // Server-side approved expiry for this request, not a queue payload field.
   expiresAt(exportId: string): Promise<string | null>;
 }
-export interface ProtectedTranscriptExportRuntimeConfig
-  extends Omit<ProtectedExportCoreConfig, 'source'> {
+export interface ProtectedTranscriptExportRuntimeConfig extends Omit<
+  ProtectedExportCoreConfig,
+  'source'
+> {
   readonly authority: TranscriptPurposeAuthority;
   readonly transcriptEncryption: Pick<TranscriptEnvelope, 'open'>;
   readonly maxTranscriptBytes: number;
   readonly expiry: TranscriptExportExpiryAuthority;
 }
 export type ProtectedTranscriptWorkerVerdict =
-  | 'ACK'
-  | 'DEFER'
-  | 'RECONCILIATION_REQUIRED'
-  | 'REFUSED';
+  'ACK' | 'DEFER' | 'RECONCILIATION_REQUIRED' | 'REFUSED';
 
-type Observed =
-  | 'QUEUED'
-  | 'RUNNING'
-  | 'STALE'
-  | 'SETTLED'
-  | 'UNAVAILABLE';
+type Observed = 'QUEUED' | 'RUNNING' | 'STALE' | 'SETTLED' | 'UNAVAILABLE';
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 // Queue-independent runtime. An actual queue consumer must preserve these
