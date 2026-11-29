@@ -2883,6 +2883,69 @@ test('durable export execution fences READY and FAILED by current attempt and so
         await rm(directory,{recursive:true,force:true});
       }
     });
+
+    await t.test('composed protected export generates encrypted bytes and delivers only the current authorized source', async () => {
+      const {mkdtemp,rm,readFile} = require('node:fs/promises');
+      const {tmpdir} = require('node:os');
+      const {composeProtectedExportCore} = require('../../libs/meetings/src/infrastructure/export/protected-export-core.ts');
+      const familyId = randomUUID();
+      await db.query("INSERT INTO auth_sessions(id,user_id,refresh_hash,token_version,expires_at,updated_at) VALUES($1,$2,$1::uuid::text,0,clock_timestamp()+INTERVAL '1 hour',clock_timestamp())",[familyId,actorId]);
+      const directory = await mkdtemp(path.join(tmpdir(),'mw-protected-core-'));
+      try {
+        const key = Buffer.alloc(32,29);
+        const snapshot = {snapshotFingerprint:'f'.repeat(64),meetingKind:'TECH',rows:[{title:'synthetic protected content'}],sourceItems:[{id:'synthetic-item',status:'APPROVED'}]};
+        let currentSnapshot = snapshot, generationAllowed = true, downloadAllowed = true;
+        const calls = [];
+        const core = composeProtectedExportCore({
+          runner:runner(db),
+          source:{
+            async readAuthorizedSnapshot(read,context,purpose,actor) {
+              assert.equal(read.$executeRaw,undefined);
+              assert.equal(context.meetingId,meetingId);
+              assert.equal(context.requesterId,actorId);
+              calls.push(purpose);
+              if(purpose==='DOWNLOAD') {
+                assert.equal(actor.familyId,familyId);
+                if(!downloadAllowed)return null;
+              } else if(!generationAllowed)return null;
+              return currentSnapshot;
+            },
+          },
+          commitmentKey:Buffer.alloc(32,31),
+          leaseSeconds:60,
+          storage:{rootDirectory:directory,maxBytes:1024,keys:{activeVersion:()=> 'test-v1',keyFor:()=>key}},
+        });
+        const input = await job();
+        const actor = {actorId,familyId,tokenVersion:0,exportId:input.exportId};
+        const execute = (item) => core.generation.execute({...item,expiresAt:new Date(Date.now()+60_000).toISOString()});
+        generationAllowed=false;
+        assert.equal(await execute(input),'NOT_CLAIMED');
+        generationAllowed=true;
+        assert.equal(await execute(input),'READY');
+        assert.deepEqual(calls,['GENERATE','GENERATE','GENERATE','GENERATE']);
+        assert(!(await readFile(path.join(directory,input.exportId),'utf8')).includes('synthetic protected content'));
+        const count=async()=> (await rows(db,'SELECT id FROM export_download_audit WHERE export_id=$1',[input.exportId])).length;
+        const result=await core.delivery.deliver(actor);
+        assert.deepEqual(JSON.parse(Buffer.from(result.bytes).toString()),snapshot.rows);
+        assert.equal(await count(),1);
+        downloadAllowed=false;
+        assert.equal(await core.delivery.deliver(actor),null);
+        downloadAllowed=true;
+        currentSnapshot={...snapshot,rows:[{title:'changed content'}]};
+        assert.equal(await core.delivery.deliver(actor),null);
+        currentSnapshot={...snapshot,sourceItems:[{id:'synthetic-item',status:'REJECTED'}]};
+        assert.equal(await core.delivery.deliver(actor),null);
+        currentSnapshot={...snapshot,snapshotFingerprint:'1'.repeat(64)};
+        assert.equal(await core.delivery.deliver(actor),null);
+        assert.equal(await count(),1);
+        currentSnapshot=snapshot;
+        assert(await core.delivery.deliver(actor));
+        assert.equal(await count(),2);
+        assert.equal(await execute(input),'NOT_CLAIMED');
+      } finally {
+        await rm(directory,{recursive:true,force:true});
+      }
+    });
   } finally {
     await db.close();
   }
