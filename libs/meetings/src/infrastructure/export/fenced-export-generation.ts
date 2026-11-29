@@ -48,10 +48,7 @@ export interface FencedExportCommand extends ExportExecutionIdentity {
 }
 
 export type FencedExportResult =
-  | 'NOT_CLAIMED'
-  | 'FAILED'
-  | 'RECONCILIATION_REQUIRED'
-  | 'READY';
+  'NOT_CLAIMED' | 'FAILED' | 'RECONCILIATION_REQUIRED' | 'READY';
 
 const INVALID = 'export-fenced-generation-invalid';
 const isId = (value: unknown): value is string =>
