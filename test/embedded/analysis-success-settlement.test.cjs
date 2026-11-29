@@ -3001,6 +3001,56 @@ test('durable export execution fences READY and FAILED by current attempt and so
       const wrongKeys=new TranscriptEnvelope({activeVersion:()=> 'synthetic-v1',keyFor:()=>Buffer.alloc(32,42)});
       await assert.rejects(read(pin,new PostgresTranscriptExportSnapshot(wrongKeys,4096)),/unavailable/);
       await assert.rejects(read(pin,new PostgresTranscriptExportSnapshot(encryption,1)),/unavailable/);
+      const {mkdtemp,rm,readFile}=require('node:fs/promises');
+      const {tmpdir}=require('node:os');
+      const {TranscriptProtectedExportSource}=require('../../libs/meetings/src/infrastructure/export/transcript-protected-export-source.ts');
+      const {composeProtectedExportCore}=require('../../libs/meetings/src/infrastructure/export/protected-export-core.ts');
+      const familyId=randomUUID(),exportId=randomUUID(),attemptId=randomUUID();
+      await db.query("INSERT INTO auth_sessions(id,user_id,refresh_hash,token_version,expires_at,updated_at) VALUES($1,$2,$1::uuid::text,0,clock_timestamp()+INTERVAL '1 hour',clock_timestamp())",[familyId,actorId]);
+      await db.query("INSERT INTO export_requests(id,meeting_id,requester_id,idempotency_key,kind,format) VALUES($1,$2,$3,$1::uuid::text,'TRANSCRIPT','JSON')",[exportId,meetingId,actorId]);
+      const directory=await mkdtemp(path.join(tmpdir(),'mw-transcript-export-'));
+      try {
+        let allowed=false,admittedPin={...pin,meetingKind:'TECH'},calls=0;
+        const source=new TranscriptProtectedExportSource({
+          async resolve(_read,context,purpose,actor) {
+            calls++;
+            assert.equal(context.exportId,exportId);
+            if(purpose==='DOWNLOAD')assert.equal(actor.familyId,familyId);
+            return allowed?admittedPin:null;
+          },
+        },reader);
+        const core=composeProtectedExportCore({
+          runner:runner(db),source,commitmentKey:Buffer.alloc(32,45),leaseSeconds:60,
+          storage:{rootDirectory:directory,maxBytes:4096,keys:{activeVersion:()=> 'export-v1',keyFor:()=>Buffer.alloc(32,46)}},
+        });
+        const execute=()=>core.generation.execute({exportId,attemptId,expiresAt:new Date(Date.now()+60_000).toISOString()});
+        const actor={actorId,familyId,tokenVersion:0,exportId};
+        assert.equal(await execute(),'NOT_CLAIMED');
+        allowed=true;
+        assert.equal(await execute(),'READY');
+        assert(!(await readFile(path.join(directory,exportId),'utf8')).includes(text));
+        const delivered=await core.delivery.deliver(actor);
+        assert.deepEqual(JSON.parse(Buffer.from(delivered.bytes).toString()),result.rows);
+        const audits=async()=> (await rows(db,'SELECT id FROM export_download_audit WHERE export_id=$1',[exportId])).length;
+        assert.equal(await audits(),1);
+        allowed=false;
+        assert.equal(await core.delivery.deliver(actor),null);
+        allowed=true;
+        admittedPin={...pin,meetingKind:'TECH',revision:2};
+        assert.equal(await core.delivery.deliver(actor),null);
+        admittedPin={...pin,meetingKind:'TECH'};
+        const before=calls;
+        await db.query('UPDATE meeting_access SET can_read_transcript=false WHERE meeting_id=$1 AND user_id=$2',[meetingId,actorId]);
+        assert.equal(await core.delivery.deliver(actor),null);
+        assert.equal(calls,before);
+        assert.equal(await audits(),1);
+        await db.query('UPDATE meeting_access SET can_read_transcript=true WHERE meeting_id=$1 AND user_id=$2',[meetingId,actorId]);
+        assert(await core.delivery.deliver(actor));
+        assert.equal(await audits(),2);
+      } finally {
+        await rm(directory,{recursive:true,force:true});
+      }
+
     });
   } finally {
     await db.close();
