@@ -3047,6 +3047,34 @@ test('durable export execution fences READY and FAILED by current attempt and so
         await db.query('UPDATE meeting_access SET can_read_transcript=true WHERE meeting_id=$1 AND user_id=$2',[meetingId,actorId]);
         assert(await core.delivery.deliver(actor));
         assert.equal(await audits(),2);
+        const {PostgresTranscriptExportRequests}=require('../../libs/meetings/src/infrastructure/export/postgres-transcript-export-requests.ts');
+        let permitted=false;
+        const requests=new PostgresTranscriptExportRequests(runner(db),{
+          async authorize(read,selected,requester,purpose,identity) {
+            assert.equal(read.$executeRaw,undefined);
+            assert.deepEqual(selected,pin);
+            assert.equal(requester,actorId);
+            if(purpose!=='GENERATE')assert.equal(identity.familyId,familyId);
+            return permitted;
+          },
+        });
+        const request={actorId,familyId,tokenVersion:0,pin,format:'JSON',idempotencyKey:randomUUID()};
+        assert.equal(await requests.create(request),null);
+        permitted=true;
+        const created=await requests.create(request);
+        assert.equal(created.created,true);
+        assert.deepEqual(await requests.create(request),{exportId:created.exportId,created:false});
+        assert.equal(await requests.create({...request,format:'CSV'}),null);
+        await assert.rejects(db.query('UPDATE transcript_export_pins SET revision=2 WHERE export_id=$1',[created.exportId]),/immutable/);
+        const pinnedCore=composeProtectedExportCore({
+          runner:runner(db),source:new TranscriptProtectedExportSource(requests,reader),commitmentKey:Buffer.alloc(32,45),leaseSeconds:60,
+          storage:{rootDirectory:directory,maxBytes:4096,keys:{activeVersion:()=> 'export-v1',keyFor:()=>Buffer.alloc(32,46)}},
+        });
+        assert.equal(await pinnedCore.generation.execute({exportId:created.exportId,attemptId:randomUUID(),expiresAt:new Date(Date.now()+60_000).toISOString()}),'READY');
+        assert.deepEqual(JSON.parse(Buffer.from((await pinnedCore.delivery.deliver({...actor,exportId:created.exportId})).bytes).toString()),result.rows);
+        permitted=false;
+        assert.equal(await requests.create(request),null);
+        assert.equal(await pinnedCore.delivery.deliver({...actor,exportId:created.exportId}),null);
       } finally {
         await rm(directory,{recursive:true,force:true});
       }
