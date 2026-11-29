@@ -891,6 +891,7 @@ model ItemEvidence {
 
 
 model ExportRequest {
+ executionAttempt ExportExecutionAttempt?
  id String @id @db.Uuid
  meetingId String @map("meeting_id") @db.Uuid
  requesterId String @map("requester_id") @db.Uuid
@@ -912,6 +913,15 @@ model ExportRequest {
  @@index([requesterId,createdAt],map:"export_requests_creator_created_idx")
  @@index([status,createdAt],map:"export_requests_status_created_idx")
  @@map("export_requests")
+}
+model ExportExecutionAttempt {
+ exportId String @id @map("export_id") @db.Uuid
+ attemptId String @unique @map("attempt_id") @db.Uuid
+ sourceFingerprint String @map("source_fingerprint") @db.VarChar(64)
+ leasedUntil DateTime @map("leased_until") @db.Timestamptz(3)
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ request ExportRequest @relation(fields:[exportId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ @@map("export_execution_attempts")
 }
 model ExportDownloadAudit {
  id String @id @db.Uuid

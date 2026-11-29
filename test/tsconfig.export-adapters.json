@@ -16,6 +16,7 @@
     "../libs/meetings/src/infrastructure/export/export-artifact-adapters.ts",
     "../libs/meetings/src/infrastructure/export/postgres-export-download.store.ts",
     "../libs/meetings/src/infrastructure/export/local-audited-export-delivery.ts",
-    "../libs/meetings/src/infrastructure/export/postgres-export-expiry.store.ts"
+    "../libs/meetings/src/infrastructure/export/postgres-export-expiry.store.ts",
+    "../libs/meetings/src/infrastructure/export/postgres-export-execution.store.ts"
   ]
 }
