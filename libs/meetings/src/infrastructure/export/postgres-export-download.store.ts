@@ -114,11 +114,7 @@ export class PostgresExportDownloadStore {
     verified: VerifiedExportArtifact,
     expectedExecution?: ExportExecutionClaim,
   ): Promise<AuditedExportDownload | null> {
-    if (
-      !verified ||
-      !size(verified.byteSize) ||
-      !digest(verified.contentSha256)
-    )
+    if (!verified || !size(verified.byteSize) || !digest(verified.contentSha256))
       throw new Error(INVALID);
     const actor = this.actor(input);
     const artifact = Object.freeze({
@@ -129,14 +125,18 @@ export class PostgresExportDownloadStore {
       ? Object.freeze({ ...expectedExecution })
       : undefined;
     return this.runner.$transaction(async (tx) => {
-      const facts = await this.authorize(tx, actor, expected !== undefined);
+      const facts = await this.authorize(
+        tx,
+        actor,
+        expected !== undefined,
+        artifact,
+      );
       if (
         !facts ||
         facts.byteSize !== artifact.byteSize ||
         facts.contentSha256 !== artifact.contentSha256 ||
         (expected &&
-          (!facts.execution ||
-            !this.sameExecution(facts.execution, expected)))
+          (!facts.execution || !this.sameExecution(facts.execution, expected)))
       )
         return null;
       const meetingId = facts.meetingId;
@@ -215,6 +215,7 @@ export class PostgresExportDownloadStore {
     tx: ExportDownloadSqlClient,
     actor: ExportDownloadIdentity,
     encrypted: boolean,
+    artifact?: VerifiedExportArtifact,
   ): Promise<ExportDownloadSourceFacts | null> {
     const session = one(
       await tx.$queryRaw`SELECT id FROM auth_sessions WHERE id=${actor.familyId}::uuid AND user_id=${actor.actorId}::uuid AND token_version=${actor.tokenVersion} AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE`,
@@ -275,7 +276,10 @@ export class PostgresExportDownloadStore {
     )
       throw new Error(CORRUPT);
     if (
-      stored.kind === 'TRANSCRIPT' && access?.canReadTranscript !== true
+      (artifact &&
+        (stored.byteSize !== artifact.byteSize ||
+          stored.contentSha256 !== artifact.contentSha256)) ||
+      (stored.kind === 'TRANSCRIPT' && access?.canReadTranscript !== true)
     )
       return null;
     let execution: ExportExecutionClaim | undefined;
