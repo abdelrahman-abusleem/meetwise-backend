@@ -708,3 +708,126 @@ test('embedded FAILED settlement preserves protected references, ownership and a
     await db.close();
   }
 });
+
+const { Test } = require('@nestjs/testing');
+const {
+  OutboxDispatchModule,
+} = require('../../libs/meetings/src/infrastructure/nest/outbox-dispatch.module.ts');
+const {
+  OutboxDispatchService,
+} = require('../../libs/meetings/src/application/outbox-dispatch.service.ts');
+const {
+  queueJobId,
+} = require('../../libs/meetings/src/infrastructure/queue/queue-job-id.ts');
+
+test('settlement outbox survives failed queue publication and redrives its committed ID-only event', async () => {
+  const db = await legacyDatabase();
+  let module;
+  try {
+    await db.exec(sql(migration));
+    const f = await seed(db);
+    const request = await claim(db, f);
+    assert.equal(
+      (await settlement(db, f).store.settleRun(request)).settled,
+      true,
+    );
+    const [event] = await rows(
+      db,
+      'SELECT id FROM outbox_events WHERE aggregate_id=$1',
+      [f.runId],
+    );
+    const publications = [];
+    let shouldFail = true;
+    let depth = 0;
+    const base = runner(db);
+    const tracked = {
+      ...base,
+      $transaction: (work) =>
+        base.$transaction(async (tx) => {
+          depth++;
+          try {
+            return await work(tx);
+          } finally {
+            depth--;
+          }
+        }),
+    };
+    module = await Test.createTestingModule({
+      imports: [
+        OutboxDispatchModule.registerAsync({
+          useFactory: () => ({
+            runner: tracked,
+            jobName: 'synthetic-analysis-dispatch',
+            queue: {
+              async add(name, payload, options) {
+                assert.equal(
+                  depth,
+                  0,
+                  'publication must occur outside the SQL transaction',
+                );
+                assert.equal(name, 'synthetic-analysis-dispatch');
+                publications.push({ payload, options });
+                if (shouldFail) throw new Error('synthetic-queue-outage');
+                return { id: options.jobId };
+              },
+            },
+          }),
+        }),
+      ],
+    }).compile();
+    const dispatch = module.get(OutboxDispatchService);
+    const turn = () => ({
+      batchLimit: 1,
+      leaseSeconds: 1,
+      dispatchedAt: new Date().toISOString(),
+    });
+    const first = await dispatch.dispatchDueTurn(turn());
+    assert.equal(first.publishFailed, 1);
+    assert.equal(first.dispatched, 0);
+    assert.equal((await dispatch.dispatchDueTurn(turn())).kind, 'IDLE');
+    const [pending] = await rows(
+      db,
+      'SELECT dispatched_at,attempts,locked_until FROM outbox_events WHERE id=$1',
+      [event.id],
+    );
+    assert.equal(pending.dispatched_at, null);
+    assert.equal(pending.attempts, 1);
+    assert(pending.locked_until);
+    await db.query(
+      'SELECT pg_sleep(GREATEST(0,EXTRACT(EPOCH FROM (locked_until-clock_timestamp())))+0.05) FROM outbox_events WHERE id=$1',
+      [event.id],
+    );
+    shouldFail = false;
+    const retry = await dispatch.dispatchDueTurn(turn());
+    assert.equal(retry.dispatched, 1);
+    assert.deepEqual(publications[0], publications[1]);
+    assert.equal(publications[1].options.jobId, queueJobId(event.id));
+    const envelope = publications[1].payload;
+    assert.equal(envelope.eventId, event.id);
+    assert.equal(envelope.type, 'analysis.finished.v1');
+    assert.equal(envelope.aggregateType, 'AnalysisRun');
+    assert.equal(envelope.aggregateVersion, 3);
+    assert.deepEqual(envelope.payload, {
+      analysisRunId: f.runId,
+      meetingId: f.meetingId,
+    });
+    assert.equal(Object.hasOwn(envelope, 'claimToken'), false);
+    const [done] = await rows(
+      db,
+      'SELECT dispatched_at,attempts,locked_by,locked_until FROM outbox_events WHERE id=$1',
+      [event.id],
+    );
+    assert(done.dispatched_at);
+    assert.equal(done.attempts, 2);
+    assert.equal(done.locked_by, null);
+    assert.equal(done.locked_until, null);
+    assert.equal((await dispatch.dispatchDueTurn(turn())).kind, 'IDLE');
+    assert.equal(publications.length, 2);
+  } finally {
+    try {
+      await module?.close();
+    } finally {
+      await db.close();
+    }
+  }
+});
