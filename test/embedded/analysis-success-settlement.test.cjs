@@ -2942,6 +2942,24 @@ test('durable export execution fences READY and FAILED by current attempt and so
         assert(await core.delivery.deliver(actor));
         assert.equal(await count(),2);
         assert.equal(await execute(input),'NOT_CLAIMED');
+        const denied=await job();
+        const callsBefore=calls.length;
+        await db.query('UPDATE department_memberships SET revoked_at=clock_timestamp() WHERE department_id=$1 AND user_id=$2',[departmentId,actorId]);
+        assert.equal(await execute(denied),'NOT_CLAIMED');
+        assert.equal(await core.delivery.deliver(actor),null);
+        assert.equal(calls.length,callsBefore);
+        await db.query('UPDATE department_memberships SET revoked_at=NULL WHERE department_id=$1 AND user_id=$2',[departmentId,actorId]);
+        await db.query('UPDATE users SET is_active=false WHERE id=$1',[actorId]);
+        assert.equal(await execute(denied),'NOT_CLAIMED');
+        assert.equal(await core.delivery.deliver(actor),null);
+        assert.equal(calls.length,callsBefore);
+        await db.query('UPDATE users SET is_active=true WHERE id=$1',[actorId]);
+        currentSnapshot={...snapshot,meetingKind:'SALES'};
+        assert.equal(await execute(denied),'NOT_CLAIMED');
+        assert.equal(await core.delivery.deliver(actor),null);
+        currentSnapshot=snapshot;
+        assert.equal(await count(),2);
+        assert.equal(await execute(denied),'READY');
       } finally {
         await rm(directory,{recursive:true,force:true});
       }

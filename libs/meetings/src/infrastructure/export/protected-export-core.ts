@@ -24,6 +24,63 @@ import {
 
 export type ProtectedExportPurpose = 'GENERATE' | 'DOWNLOAD';
 
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+function single(rows: readonly unknown[]): Record<string, unknown> | null {
+  if (!Array.isArray(rows) || rows.length > 1)
+    throw new Error('protected-export-authority-corrupt');
+  if (!rows.length) return null;
+  const row: unknown = rows[0];
+  if (!row || typeof row !== 'object' || Array.isArray(row))
+    throw new Error('protected-export-authority-corrupt');
+  return row as Record<string, unknown>;
+}
+
+// Conservative prerequisite for the current department-member scope.
+// A positive result is NOT authorization to read any particular content.
+async function lockExportAuthority(
+  read: Pick<ExportDownloadSqlClient, '$queryRaw'>,
+  context: ExportExecutionContext,
+): Promise<'TECH' | 'SALES' | null> {
+  const user = single(
+    await read.$queryRaw`SELECT id FROM users WHERE id=${context.requesterId}::uuid AND is_active AND NOT must_change_password FOR UPDATE`,
+  );
+  if (!user) return null;
+  if (user.id !== context.requesterId)
+    throw new Error('protected-export-authority-corrupt');
+  const meeting = single(
+    await read.$queryRaw`SELECT id,kind,visibility,department_id AS "departmentId" FROM meetings WHERE id=${context.meetingId}::uuid FOR UPDATE`,
+  );
+  if (
+    !meeting ||
+    meeting.id !== context.meetingId ||
+    (meeting.kind !== 'TECH' && meeting.kind !== 'SALES') ||
+    (meeting.visibility !== 'PRIVATE' && meeting.visibility !== 'DEPARTMENT') ||
+    typeof meeting.departmentId !== 'string' ||
+    !UUID.test(meeting.departmentId)
+  )
+    return null;
+  const member = single(
+    await read.$queryRaw`SELECT id FROM department_memberships WHERE department_id=${meeting.departmentId}::uuid AND user_id=${context.requesterId}::uuid AND revoked_at IS NULL FOR UPDATE`,
+  );
+  if (!member) return null;
+  const access = single(
+    await read.$queryRaw`SELECT user_id AS "userId",can_read_transcript AS "canReadTranscript" FROM meeting_access WHERE meeting_id=${context.meetingId}::uuid AND user_id=${context.requesterId}::uuid FOR UPDATE`,
+  );
+  if (
+    access &&
+    (access.userId !== context.requesterId ||
+      typeof access.canReadTranscript !== 'boolean')
+  )
+    throw new Error('protected-export-authority-corrupt');
+  if (
+    (meeting.visibility === 'PRIVATE' && !access) ||
+    (context.kind === 'TRANSCRIPT' && access?.canReadTranscript !== true)
+  )
+    return null;
+  return meeting.kind;
+}
+
 export interface AuthorizedExportSnapshot extends ExportPinnedSnapshot {
   readonly sourceItems: ExportExecutionSource['sourceItems'];
   readonly meetingKind: 'TECH' | 'SALES';
@@ -74,13 +131,15 @@ export function composeProtectedExportCore(config: ProtectedExportCoreConfig) {
     purpose: ProtectedExportPurpose,
     actor?: ExportDownloadIdentity,
   ) {
+    const meetingKind = await lockExportAuthority(client, context);
+    if (!meetingKind) return null;
     const snapshot = await source.readAuthorizedSnapshot(
       { $queryRaw: (query, ...values) => client.$queryRaw(query, ...values) },
       context,
       purpose,
       actor,
     );
-    if (!snapshot) return null;
+    if (!snapshot || snapshot.meetingKind !== meetingKind) return null;
     const items = snapshot.sourceItems;
     if (!Array.isArray(items)) return null;
     const sourceItems: ExportExecutionSource['sourceItems'] = items;
