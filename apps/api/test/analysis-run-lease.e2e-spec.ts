@@ -10,9 +10,7 @@ import {
   type ProtectedSettlementIdentity,
   type ProtectedSettlementOutput,
 } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-success-settlement.store';
-import {
-  PostgresAnalysisFailureSettlementStore,
-} from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-failure-settlement.store';
+import { PostgresAnalysisFailureSettlementStore } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-failure-settlement.store';
 import {
   prepareSessionDatabase,
   SESSION_SETUP_TIMEOUT_MS,
@@ -346,9 +344,7 @@ describe('AnalysisRun ownership persistence (owned PostgreSQL)', () => {
           titleRef: randomUUID(),
           bodyRef: randomUUID(),
           schemaValidated: true,
-          evidence: [
-            { segmentId, quoteRef: randomUUID(), verified: true },
-          ],
+          evidence: [{ segmentId, quoteRef: randomUUID(), verified: true }],
         },
       ],
     };
