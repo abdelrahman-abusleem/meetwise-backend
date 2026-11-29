@@ -256,7 +256,8 @@ export class PostgresExportExecutionStore {
     if (!current) return null;
     if (!digest(current.fingerprint) || !Array.isArray(current.sourceItems))
       throw new Error(CORRUPT);
-    const sourceItems: ExportExecutionSource['sourceItems'] = current.sourceItems;
+    const sourceItems: ExportExecutionSource['sourceItems'] =
+      current.sourceItems;
     const result = this.policy.evaluate({
       command: 'WORKER_EXPORT_GATE',
       surface: 'WORKER',
