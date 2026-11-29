@@ -1725,3 +1725,137 @@ test('review edit creates immutable revisions and serializes the item version be
     await db.close();
   }
 });
+
+const {
+  PostgresReviewRejectionStore,
+} = require('../../libs/meetings/src/infrastructure/analysis/postgres-review-rejection.store.ts');
+test('protected review rejection is atomic, replayable and immutable', async () => {
+  const db = await legacyDatabase();
+  try {
+    for (const name of versions.filter((name) => name >= migration))
+      await db.exec(sql(name));
+    const f = await seed(db);
+    assert.equal(
+      (await settlement(db, f).store.settleRun(await claim(db, f))).settled,
+      true,
+    );
+    const [item] = await rows(
+      db,
+      'SELECT * FROM analysis_items WHERE run_id=$1',
+      [f.runId],
+    );
+    const [{ created_by_id: actorId }] = await rows(
+      db,
+      'SELECT created_by_id FROM meetings WHERE id=$1',
+      [f.meetingId],
+    );
+    const command = {
+      actorId,
+      familyId: randomUUID(),
+      tokenVersion: 0,
+      meetingId: f.meetingId,
+      itemId: item.id,
+      expectedVersion: 0,
+      reasonRef: randomUUID(),
+    };
+    let allowed = false,
+      verified = false;
+    const admission = {
+      authorize: async () => allowed,
+      verifyReason: async () => verified,
+    };
+    const store = new PostgresReviewRejectionStore(runner(db), admission);
+    await assert.rejects(store.reject(command), /not-authorized/);
+    allowed = true;
+    await assert.rejects(
+      store.reject({ ...command, reasonRef: 'raw reason' }),
+      /invalid/,
+    );
+    await assert.rejects(
+      store.reject({ ...command, expectedVersion: 1 }),
+      /conflict/,
+    );
+    await assert.rejects(store.reject(command), /reason-unverified/);
+    await assert.rejects(
+      db.query("UPDATE analysis_items SET status='REJECTED' WHERE id=$1", [
+        item.id,
+      ]),
+      /must commit together/,
+    );
+    verified = true;
+    const base = runner(db);
+    const failing = new PostgresReviewRejectionStore(
+      {
+        ...base,
+        $transaction: (work) =>
+          base.$transaction((tx) =>
+            work({
+              ...tx,
+              $executeRaw: async (q, ...v) =>
+                q.join('').includes('UPDATE analysis_items')
+                  ? 0
+                  : tx.$executeRaw(q, ...v),
+            }),
+          ),
+      },
+      admission,
+    );
+    await assert.rejects(failing.reject(command), /corrupt/);
+    assert.deepEqual(await rows(db, 'SELECT * FROM review_rejections'), []);
+    assert.deepEqual(
+      await rows(db, 'SELECT * FROM analysis_items WHERE id=$1', [item.id]),
+      [item],
+    );
+    const result = await store.reject(command);
+    assert.equal(result.kind, 'REJECTED');
+    assert.deepEqual(await store.reject(command), {
+      kind: 'REPLAYED',
+      rejectionId: result.rejectionId,
+    });
+    allowed = false;
+    await assert.rejects(store.reject(command), /not-authorized/);
+    allowed = true;
+    await assert.rejects(
+      store.reject({ ...command, reasonRef: randomUUID() }),
+      /conflict/,
+    );
+    assert.deepEqual(
+      await rows(db, 'SELECT id,actor_id,reason_ref FROM review_rejections'),
+      [
+        {
+          id: result.rejectionId,
+          actor_id: actorId,
+          reason_ref: command.reasonRef,
+        },
+      ],
+    );
+    await assert.rejects(
+      db.query("UPDATE analysis_items SET status='PENDING' WHERE id=$1", [
+        item.id,
+      ]),
+      /immutable/,
+    );
+    await assert.rejects(
+      db.query('DELETE FROM review_rejections WHERE id=$1', [
+        result.rejectionId,
+      ]),
+      /immutable/,
+    );
+    const backup = await db.dumpDataDir('gzip');
+    const restored = new PGlite({ loadDataDir: backup });
+    try {
+      const replay = new PostgresReviewRejectionStore(
+        runner(restored),
+        admission,
+      );
+      assert.deepEqual(await replay.reject(command), {
+        kind: 'REPLAYED',
+        rejectionId: result.rejectionId,
+      });
+    } finally {
+      await restored.close();
+    }
+  } finally {
+    await db.close();
+  }
+});

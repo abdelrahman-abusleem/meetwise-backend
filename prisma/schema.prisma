@@ -91,6 +91,7 @@ model License {
 }
 
 model User {
+ reviewRejections ReviewRejection[]
  reviewRevisions ReviewRevision[]
  approvalsAsReviewer ApprovalDecision[] @relation("ApprovalReviewer")
  approvalsAsApprover ApprovalDecision[] @relation("ApprovalApprover")
@@ -767,6 +768,7 @@ model AnalysisRunAudit {
 
 
 model AnalysisItem {
+ rejection ReviewRejection?
  reviewRevisions ReviewRevision[]
  approvalDecisions ApprovalDecision[]
  id String @id @db.Uuid
@@ -832,6 +834,17 @@ model ApprovedPayloadSnapshot {
  approval ApprovalDecision @relation(fields:[approvalDecisionId,itemId,approvedRevision],references:[id,itemId,approvedItemVersion],onDelete:Restrict,onUpdate:NoAction,map:"approved_payload_decision_fkey")
  @@unique([approvalDecisionId,itemId,approvedRevision])
  @@map("approved_payload_snapshots")
+}
+model ReviewRejection {
+ id String @id @db.Uuid
+ itemId String @unique @map("item_id") @db.Uuid
+ itemVersion Int @map("item_version")
+ actorId String @map("actor_id") @db.Uuid
+ reasonRef String @map("reason_ref") @db.Uuid
+ recordedAt DateTime @default(now()) @map("recorded_at") @db.Timestamptz(3)
+ item AnalysisItem @relation(fields:[itemId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ actor User @relation(fields:[actorId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ @@map("review_rejections")
 }
 model ItemEvidence {
  id String @id @db.Uuid
