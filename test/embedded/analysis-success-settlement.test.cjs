@@ -1494,3 +1494,234 @@ test('internal approval persists immutable history and replays only under curren
     await db.close();
   }
 });
+
+const {
+  PostgresReviewRevisionStore,
+} = require('../../libs/meetings/src/infrastructure/analysis/postgres-review-revision.store.ts');
+
+test('review edit creates immutable revisions and serializes the item version before internal approval', async (t) => {
+  const db = await legacyDatabase();
+  try {
+    for (const name of versions.filter((name) => name >= migration))
+      await db.exec(sql(name));
+    const f = await seed(db);
+    assert.equal(
+      (await settlement(db, f).store.settleRun(await claim(db, f))).settled,
+      true,
+    );
+    const [original] = await rows(
+      db,
+      'SELECT * FROM analysis_items WHERE run_id=$1',
+      [f.runId],
+    );
+    const itemId = original.id;
+    const [{ created_by_id: actorId }] = await rows(
+      db,
+      'SELECT created_by_id FROM meetings WHERE id=$1',
+      [f.meetingId],
+    );
+    const command = {
+      actorId,
+      familyId: randomUUID(),
+      tokenVersion: 0,
+      meetingId: f.meetingId,
+      itemId,
+      expectedVersion: 0,
+      patchRef: randomUUID(),
+    };
+    let allowed = false,
+      resolvePatch = true,
+      validations = true;
+    const next = {
+      titleRef: randomUUID(),
+      bodyRef: randomUUID(),
+      snapshotRef: randomUUID(),
+    };
+    const admission = {
+      async authorize(read, cmd) {
+        assert.equal(read.$executeRaw, undefined);
+        return (
+          allowed && cmd.actorId === actorId && cmd.meetingId === f.meetingId
+        );
+      },
+      async resolve(read, cmd, item) {
+        assert.equal(read.$executeRaw, undefined);
+        assert.equal(cmd.patchRef, command.patchRef);
+        assert.equal(item.version, cmd.expectedVersion);
+        return resolvePatch
+          ? { ...next, schemaFieldsValidated: validations }
+          : null;
+      },
+    };
+    const edit = new PostgresReviewRevisionStore(runner(db), admission);
+    const evidenceBefore = await rows(
+      db,
+      'SELECT * FROM item_evidence WHERE item_id=$1 ORDER BY id',
+      [itemId],
+    );
+    await t.test(
+      'deny unauthorized, wrong scope, stale version and unverifiable patch',
+      async () => {
+        await assert.rejects(edit.edit(command), /not-authorized/);
+        allowed = true;
+        await assert.rejects(
+          edit.edit({ ...command, meetingId: randomUUID() }),
+          /not-authorized/,
+        );
+        await assert.rejects(
+          edit.edit({ ...command, expectedVersion: 1 }),
+          /conflict/,
+        );
+        await assert.rejects(
+          edit.edit({ ...command, patchRef: 'raw plaintext' }),
+          /invalid/,
+        );
+        resolvePatch = false;
+        await assert.rejects(edit.edit(command), /snapshot-unverified/);
+        resolvePatch = true;
+        assert.deepEqual(
+          await rows(db, 'SELECT * FROM analysis_items WHERE id=$1', [itemId]),
+          [original],
+        );
+        assert.deepEqual(await rows(db, 'SELECT * FROM review_revisions'), []);
+      },
+    );
+    await t.test(
+      'rollback revision when updating current item fails',
+      async () => {
+        const base = runner(db);
+        const broken = new PostgresReviewRevisionStore(
+          {
+            ...base,
+            $transaction: (work) =>
+              base.$transaction((tx) =>
+                work({
+                  ...tx,
+                  $executeRaw(q, ...v) {
+                    if (q.join('?').includes('UPDATE analysis_items'))
+                      throw new Error('synthetic-edit-write-failure');
+                    return tx.$executeRaw(q, ...v);
+                  },
+                }),
+              ),
+          },
+          admission,
+        );
+        await assert.rejects(
+          broken.edit(command),
+          /synthetic-edit-write-failure/,
+        );
+        assert.deepEqual(
+          await rows(db, 'SELECT * FROM analysis_items WHERE id=$1', [itemId]),
+          [original],
+        );
+        assert.deepEqual(await rows(db, 'SELECT * FROM review_revisions'), []);
+      },
+    );
+    await t.test(
+      'edit increments once, preserves evidence and invalidates approval until validated',
+      async () => {
+        validations = false;
+        const first = await edit.edit(command);
+        assert.equal(first.version, 1);
+        await assert.rejects(edit.edit(command), /conflict/);
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT id,version,editor_id,snapshot_ref FROM review_revisions',
+          ),
+          [
+            {
+              id: first.revisionId,
+              version: 1,
+              editor_id: actorId,
+              snapshot_ref: next.snapshotRef,
+            },
+          ],
+        );
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT item_version,title_encrypted_ref,body_encrypted_ref,schema_fields_validated,status FROM analysis_items WHERE id=$1',
+            [itemId],
+          ),
+          [
+            {
+              item_version: 1,
+              title_encrypted_ref: next.titleRef,
+              body_encrypted_ref: next.bodyRef,
+              schema_fields_validated: false,
+              status: 'PENDING',
+            },
+          ],
+        );
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT * FROM item_evidence WHERE item_id=$1 ORDER BY id',
+            [itemId],
+          ),
+          evidenceBefore,
+        );
+        const approve = new PostgresInternalApprovalStore(runner(db), {
+          authorize: async () => true,
+          snapshot: async () => ({
+            bodyRef: randomUUID(),
+            fingerprint: 'c'.repeat(64),
+            duplicateDecisionComplete: true,
+          }),
+        });
+        const approval = {
+          actorId,
+          familyId: command.familyId,
+          tokenVersion: 0,
+          meetingId: f.meetingId,
+          itemId,
+          expectedVersion: 1,
+          requestHash: 'a'.repeat(64),
+          requestDigest: 'b'.repeat(64),
+          choice: 'KEEP_INTERNAL',
+        };
+        await assert.rejects(approve.approve(approval), /conflict/);
+        validations = true;
+        next.titleRef = randomUUID();
+        next.bodyRef = randomUUID();
+        next.snapshotRef = randomUUID();
+        const second = await edit.edit({ ...command, expectedVersion: 1 });
+        assert.equal(second.version, 2);
+        assert.equal(
+          (await approve.approve({ ...approval, expectedVersion: 2 })).kind,
+          'APPROVED',
+        );
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT approved_item_version,reviewer_id FROM approval_decisions',
+          ),
+          [{ approved_item_version: 2, reviewer_id: actorId }],
+        );
+        await assert.rejects(
+          edit.edit({ ...command, expectedVersion: 2 }),
+          /conflict/,
+        );
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT version FROM review_revisions ORDER BY version',
+          ),
+          [{ version: 1 }, { version: 2 }],
+        );
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT * FROM item_evidence WHERE item_id=$1 ORDER BY id',
+            [itemId],
+          ),
+          evidenceBefore,
+        );
+      },
+    );
+  } finally {
+    await db.close();
+  }
+});

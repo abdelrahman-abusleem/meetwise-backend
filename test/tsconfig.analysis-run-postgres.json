@@ -13,6 +13,7 @@
     "../libs/meetings/src/infrastructure/analysis/postgres-analysis-success-settlement.store.ts",
     "../libs/meetings/src/infrastructure/analysis/postgres-analysis-failure-settlement.store.ts",
     "../libs/meetings/src/infrastructure/analysis/postgres-analysis-reanalysis.store.ts",
-    "../libs/meetings/src/infrastructure/analysis/postgres-internal-approval.store.ts"
+    "../libs/meetings/src/infrastructure/analysis/postgres-internal-approval.store.ts",
+    "../libs/meetings/src/infrastructure/analysis/postgres-review-revision.store.ts"
   ]
 }
