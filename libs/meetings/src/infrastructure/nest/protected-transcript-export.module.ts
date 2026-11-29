@@ -1,15 +1,25 @@
-import { BullModule, Processor, WorkerHost } from '@nestjs/bullmq';
+import {
+  BullModule,
+  getQueueToken,
+  Processor,
+  WorkerHost,
+} from '@nestjs/bullmq';
 import { Inject, Module } from '@nestjs/common';
 import type { DynamicModule } from '@nestjs/common';
-import { Job, UnrecoverableError } from 'bullmq';
+import { Job, Queue, UnrecoverableError } from 'bullmq';
 import {
   composeProtectedTranscriptExportRuntime,
   type ProtectedTranscriptExportRuntimeConfig,
 } from '../export/protected-transcript-export-runtime';
 import type { WorkerBindingFactory } from './worker-composition.module';
 
-export const PROTECTED_TRANSCRIPT_EXPORT_QUEUE = 'protected-transcript-export';
-export const PROTECTED_TRANSCRIPT_EXPORT_JOB = 'generate.v1';
+import {
+  PROTECTED_TRANSCRIPT_EXPORT_JOB,
+  PROTECTED_TRANSCRIPT_EXPORT_QUEUE,
+  ProtectedTranscriptExportDispatcher,
+} from '../export/protected-transcript-export-dispatcher';
+
+export { PROTECTED_TRANSCRIPT_EXPORT_JOB, PROTECTED_TRANSCRIPT_EXPORT_QUEUE };
 export const PROTECTED_TRANSCRIPT_EXPORT_RUNTIME = Symbol(
   'meetwise.protected-transcript-export.runtime',
 );
@@ -93,8 +103,19 @@ export class ProtectedTranscriptExportModule {
           useFactory: composeProtectedTranscriptExportRuntime,
         },
         ProtectedTranscriptExportProcessor,
+        {
+          provide: ProtectedTranscriptExportDispatcher,
+          inject: [configToken, getQueueToken(PROTECTED_TRANSCRIPT_EXPORT_QUEUE)],
+          useFactory: (
+            config: ProtectedTranscriptExportRuntimeConfig,
+            queue: Queue<unknown>,
+          ) => new ProtectedTranscriptExportDispatcher(config.runner, queue),
+        },
       ],
-      exports: [PROTECTED_TRANSCRIPT_EXPORT_RUNTIME],
+      exports: [
+        PROTECTED_TRANSCRIPT_EXPORT_RUNTIME,
+        ProtectedTranscriptExportDispatcher,
+      ],
     };
   }
 }

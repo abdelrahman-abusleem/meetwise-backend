@@ -8,6 +8,7 @@ import {
   PROTECTED_TRANSCRIPT_EXPORT_RUNTIME,
   ProtectedTranscriptExportProcessor,
 } from '../../../meetings/src/infrastructure/nest/protected-transcript-export.module';
+import { ProtectedTranscriptExportDispatcher } from '../../../meetings/src/infrastructure/export/protected-transcript-export-dispatcher';
 import type { ProtectedTranscriptWorkerVerdict } from '../../../meetings/src/infrastructure/export/protected-transcript-export-runtime';
 
 describe('Protected export queue boundary (disposable Redis)', () => {
@@ -40,6 +41,18 @@ describe('Protected export queue boundary (disposable Redis)', () => {
     const errors: unknown[] = [];
     try {
       await Promise.all([queue.waitUntilReady(), events.waitUntilReady()]);
+      const pendingId = randomUUID();
+      verdicts.set(pendingId, 'ACK');
+      const dispatcher = new ProtectedTranscriptExportDispatcher(
+        {
+          $queryRaw: () =>
+            Promise.resolve([{ id: pendingId, createdAt: new Date() }]),
+        },
+        queue,
+      );
+      await dispatcher.dispatchPage(10);
+      await dispatcher.dispatchPage(10);
+      expect(await queue.getWaitingCount()).toBe(1);
       module = await Test.createTestingModule({
         imports: [
           BullModule.forRoot({ connection, prefix }),
@@ -59,6 +72,10 @@ describe('Protected export queue boundary (disposable Redis)', () => {
       await module
         .get(ProtectedTranscriptExportProcessor)
         .worker.waitUntilReady();
+      const pending = await queue.getJob('protected-export-' + pendingId);
+      expect(pending?.data).toEqual({ exportId: pendingId });
+      await pending?.waitUntilFinished(events, 5000);
+      expect(await pending?.getState()).toBe('completed');
       for (const [verdict, reason] of [
         ['ACK', null],
         ['DEFER', 'protected-export-deferred'],
@@ -83,7 +100,7 @@ describe('Protected export queue boundary (disposable Redis)', () => {
         }
       }
       const calls = runTurn.mock.calls.length;
-      expect(calls).toBe(4);
+      expect(calls).toBe(5);
       const invalid = await queue.add(PROTECTED_TRANSCRIPT_EXPORT_JOB, {
         exportId: randomUUID(),
         content: 'synthetic',
