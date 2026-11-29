@@ -10,6 +10,8 @@ import {
   type ProtectedSettlementIdentity,
   type ProtectedSettlementOutput,
 } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-success-settlement.store';
+import { AnalysisFailureEnvelope } from '../../../libs/meetings/src/infrastructure/analysis/analysis-failure-envelope';
+import { PostgresProtectedFailureCompletion } from '../../../libs/meetings/src/infrastructure/analysis/postgres-protected-failure-completion';
 import { PostgresAnalysisFailureSettlementStore } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-failure-settlement.store';
 import {
   createIsolatedSessionDatabase,
@@ -516,5 +518,115 @@ describe('AnalysisRun ownership persistence (owned PostgreSQL)', () => {
         ])
       ).rowCount,
     ).toBe(0);
+  });
+
+  function failureEnvelope(): AnalysisFailureEnvelope {
+    const key = Buffer.alloc(32, 9);
+    return new AnalysisFailureEnvelope(
+      {
+        activeVersion: () => 'synthetic-v1',
+        keyFor: (version) => (version === 'synthetic-v1' ? key : undefined),
+      },
+      1024,
+    );
+  }
+
+  it('atomically commits an encrypted failure, run state and audit once on real PostgreSQL', async () => {
+    const input = await seed();
+    expect((await store().claimQueuedRun(input)).claimed).toBe(true);
+    const completion = new PostgresProtectedFailureCompletion(
+      runner(),
+      failureEnvelope(),
+    );
+    const request = { ...input, expectedVersion: 1 };
+    const reason = 'synthetic confidential reason';
+    const results = await Promise.all([
+      completion.complete(request, reason),
+      completion.complete(request, reason),
+    ]);
+    expect(results.filter((result) => result.settled)).toHaveLength(1);
+    const persisted = await pool.query<{
+      id: string;
+      encrypted_reason: unknown;
+      state: string;
+      failure_reason_encrypted_ref: string;
+    }>(
+      'SELECT c.id,c.encrypted_reason,r.state,r.failure_reason_encrypted_ref FROM analysis_failure_contents c JOIN analysis_runs r ON r.id=c.run_id WHERE r.id=$1',
+      [input.runId],
+    );
+    expect(persisted.rowCount).toBe(1);
+    const record = persisted.rows[0];
+    expect(record.state).toBe('FAILED');
+    expect(record.failure_reason_encrypted_ref).toBe(record.id);
+    expect(JSON.stringify(record)).not.toContain(reason);
+    expect(
+      failureEnvelope().open(record.encrypted_reason, {
+        runId: input.runId,
+        attemptId: input.attemptId,
+        expectedVersion: 1,
+        reasonRef: record.id,
+      }),
+    ).toBe(reason);
+    expect(
+      (
+        await pool.query(
+          'SELECT command FROM analysis_run_audit WHERE run_id=$1 ORDER BY version_after',
+          [input.runId],
+        )
+      ).rows,
+    ).toEqual([{ command: 'CLAIM_RUN' }, { command: 'SETTLE_FAILED' }]);
+  });
+
+  it('rolls back encrypted content and FAILED state when audit storage fails', async () => {
+    const input = await seed();
+    expect((await store().claimQueuedRun(input)).claimed).toBe(true);
+    const base = runner();
+    const failing: AnalysisRunSqlRunner = {
+      ...base,
+      $transaction: (work) =>
+        base.$transaction((db) =>
+          work({
+            ...db,
+            $executeRaw() {
+              return Promise.reject(new Error('synthetic-audit-unavailable'));
+            },
+          }),
+        ),
+    };
+    const request = { ...input, expectedVersion: 1 };
+    const completion = new PostgresProtectedFailureCompletion(
+      failing,
+      failureEnvelope(),
+    );
+    await expect(
+      completion.complete(request, 'synthetic failure'),
+    ).rejects.toThrow('synthetic-audit-unavailable');
+    expect(
+      (
+        await pool.query(
+          'SELECT id FROM analysis_failure_contents WHERE run_id=$1',
+          [input.runId],
+        )
+      ).rowCount,
+    ).toBe(0);
+    expect(
+      (
+        await pool.query(
+          'SELECT state,version,failure_reason_encrypted_ref FROM analysis_runs WHERE id=$1',
+          [input.runId],
+        )
+      ).rows[0],
+    ).toEqual({
+      state: 'RUNNING',
+      version: 1,
+      failure_reason_encrypted_ref: null,
+    });
+    const retry = new PostgresProtectedFailureCompletion(
+      base,
+      failureEnvelope(),
+    );
+    expect((await retry.complete(request, 'synthetic failure')).settled).toBe(
+      true,
+    );
   });
 });
