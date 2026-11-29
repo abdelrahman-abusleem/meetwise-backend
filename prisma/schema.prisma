@@ -91,6 +91,7 @@ model License {
 }
 
 model User {
+ bulkApprovals BulkApprovalReceipt[]
  reviewRejections ReviewRejection[]
  reviewRevisions ReviewRevision[]
  approvalsAsReviewer ApprovalDecision[] @relation("ApprovalReviewer")
@@ -401,6 +402,7 @@ model SetupOutbox {
 }
 
 model Meeting {
+ bulkApprovals BulkApprovalReceipt[]
  exports ExportRequest[]
  analysisRuns AnalysisRun[]
   id String @id @db.Uuid
@@ -787,6 +789,19 @@ model AnalysisItem {
  @@unique([id,meetingId,transcriptId])
  @@index([runId,status],map:"analysis_items_run_status_idx")
  @@map("analysis_items")
+}
+model BulkApprovalReceipt {
+ id String @id @db.Uuid
+ meetingId String @map("meeting_id") @db.Uuid
+ actorId String @map("actor_id") @db.Uuid
+ requestHash String @map("request_hash") @db.VarChar(64)
+ requestDigest String @map("request_digest") @db.VarChar(64)
+ result Json
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ meeting Meeting @relation(fields:[meetingId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ actor User @relation(fields:[actorId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ @@unique([meetingId,actorId,requestHash])
+ @@map("bulk_approval_receipts")
 }
 model ReviewRevision {
  id String @id @db.Uuid

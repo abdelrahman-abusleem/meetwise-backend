@@ -1954,3 +1954,308 @@ test('review authority locks current session and explicit assignment without gra
     await db.close();
   }
 });
+
+const {
+  PostgresBulkApprovalStore,
+} = require('../../libs/meetings/src/infrastructure/analysis/postgres-bulk-approval.store.ts');
+const {
+  BulkApprovalPreview,
+} = require('../../libs/meetings/src/infrastructure/analysis/bulk-approval-preview.ts');
+test('bulk internal approval is atomic, scoped, stale-safe and durably replayable', async (t) => {
+  const db = await legacyDatabase();
+  try {
+    for (const name of versions.filter((name) => name >= migration))
+      await db.exec(sql(name));
+    const f = await seed(db);
+    const settled = await settlement(db, f, (output) => ({
+      ...output,
+      items: [
+        output.items[0],
+        {
+          ...output.items[0],
+          titleRef: randomUUID(),
+          bodyRef: randomUUID(),
+          evidence: [
+            { ...output.items[0].evidence[0], quoteRef: randomUUID() },
+          ],
+        },
+      ],
+    })).store.settleRun(await claim(db, f));
+    assert.equal(settled.settled, true);
+    const items = await rows(
+      db,
+      'SELECT id FROM analysis_items WHERE meeting_id=$1 ORDER BY id',
+      [f.meetingId],
+    );
+    assert.equal(items.length, 2);
+    const actorId = randomUUID(),
+      familyId = randomUUID();
+    await db.query(
+      "INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES($1,$2,'Synthetic approver','MEMBER','unusable',clock_timestamp())",
+      [actorId, actorId + '@example.invalid'],
+    );
+    await db.query(
+      "INSERT INTO auth_sessions(id,user_id,refresh_hash,token_version,expires_at,updated_at) VALUES($1,$2,$1::uuid::text,0,clock_timestamp()+INTERVAL '1 hour',clock_timestamp())",
+      [familyId, actorId],
+    );
+    await db.query(
+      "INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES($1,$2,'APPROVER',true)",
+      [f.meetingId, actorId],
+    );
+    const context = {
+      actorId,
+      familyId,
+      meetingId: f.meetingId,
+      tokenVersion: 0,
+    };
+    const key = Buffer.alloc(32, 7),
+      ttl = 60000;
+    let allowed = true,
+      failItem = null,
+      duplicatePending = false;
+    const admission = {
+      async loadLockedItems(read, ctx) {
+        if (
+          !allowed ||
+          ctx.actorId !== actorId ||
+          ctx.meetingId !== f.meetingId
+        )
+          return null;
+        await read.$queryRaw`SELECT id FROM analysis_runs WHERE meeting_id=${ctx.meetingId}::uuid ORDER BY id FOR UPDATE`;
+        const selected =
+          await read.$queryRaw`SELECT id,item_version AS "itemVersion",status FROM analysis_items WHERE meeting_id=${ctx.meetingId}::uuid ORDER BY id FOR UPDATE`;
+        return selected.map((item) => ({ ...item, duplicatePending }));
+      },
+      async authorize(read, cmd) {
+        return (
+          allowed && cmd.actorId === actorId && cmd.meetingId === f.meetingId
+        );
+      },
+      async snapshot(read, cmd) {
+        return cmd.itemId === failItem
+          ? null
+          : {
+              bodyRef: randomUUID(),
+              fingerprint: 'c'.repeat(64),
+              duplicateDecisionComplete: !duplicatePending,
+            };
+      },
+    };
+    const store = new PostgresBulkApprovalStore(
+      runner(db),
+      new BulkApprovalPreview(key, ttl),
+      admission,
+    );
+    const unchanged = async () => {
+      assert.equal(
+        (
+          await rows(
+            db,
+            "SELECT id FROM analysis_items WHERE status='APPROVED'",
+          )
+        ).length,
+        0,
+      );
+      for (const table of [
+        'approval_decisions',
+        'approved_payload_snapshots',
+        'bulk_approval_receipts',
+      ])
+        assert.equal((await rows(db, `SELECT * FROM ${table}`)).length, 0);
+    };
+    const preview = await store.preview(context);
+    const acceptedIds = items.map((i) => i.id);
+    const fabricatedId = randomUUID();
+    await assert.rejects(
+      db.query(
+        'INSERT INTO bulk_approval_receipts(id,meeting_id,actor_id,request_hash,request_digest,result) VALUES($1,$2,$3,$4,$5,$6::jsonb)',
+        [
+          fabricatedId,
+          f.meetingId,
+          actorId,
+          'f'.repeat(64),
+          'a'.repeat(64),
+          JSON.stringify({
+            requestId: fabricatedId,
+            approvedItemIds: acceptedIds,
+            alreadyApprovedItemIds: [],
+            excluded: [],
+            executionIds: [],
+          }),
+        ],
+      ),
+      /approval context invalid/,
+    );
+    const request = {
+      token: preview.token,
+      acceptedIds,
+      confirmPartial: false,
+      idempotencyKey: 'synthetic-bulk',
+    };
+    await t.test(
+      'preview does not write, and revoked current scope cannot confirm',
+      async () => {
+        assert.deepEqual(preview.preview.readyItemIds, acceptedIds);
+        await unchanged();
+        allowed = false;
+        await assert.rejects(store.confirm(context, request), /not-authorized/);
+        allowed = true;
+        await unchanged();
+      },
+    );
+    await t.test(
+      'changed duplicate facts invalidate the entire preview',
+      async () => {
+        duplicatePending = true;
+        await assert.rejects(store.confirm(context, request), /stale/);
+        duplicatePending = false;
+        await unchanged();
+      },
+    );
+    await t.test(
+      'second item snapshot failure rolls back first item and receipt',
+      async () => {
+        failItem = acceptedIds[1];
+        await assert.rejects(
+          store.confirm(context, request),
+          /snapshot-unverified/,
+        );
+        failItem = null;
+        await unchanged();
+      },
+    );
+    await t.test(
+      'receipt write failure rolls back every approved item',
+      async () => {
+        const base = runner(db);
+        const failing = new PostgresBulkApprovalStore(
+          {
+            ...base,
+            $transaction: (work) =>
+              base.$transaction((tx) =>
+                work({
+                  ...tx,
+                  $executeRaw: (q, ...v) =>
+                    q.join('').includes('INSERT INTO bulk_approval_receipts')
+                      ? Promise.resolve(0)
+                      : tx.$executeRaw(q, ...v),
+                }),
+              ),
+          },
+          new BulkApprovalPreview(key, ttl),
+          admission,
+        );
+        await assert.rejects(failing.confirm(context, request), /corrupt/);
+        await unchanged();
+      },
+    );
+    await t.test(
+      'confirmation is atomic and replay does not approve again',
+      async () => {
+        const result = await store.confirm(context, request);
+        assert.deepEqual(result.approvedItemIds, acceptedIds);
+        assert.deepEqual(result.executionIds, []);
+        assert.equal(
+          (
+            await rows(
+              db,
+              "SELECT id FROM analysis_items WHERE status='APPROVED'",
+            )
+          ).length,
+          2,
+        );
+        assert.equal(
+          (await rows(db, 'SELECT id FROM approval_decisions')).length,
+          2,
+        );
+        assert.deepEqual(
+          await store.confirm(context, {
+            ...request,
+            acceptedIds: [...acceptedIds].reverse(),
+          }),
+          result,
+        );
+        assert.equal(
+          (await rows(db, 'SELECT id FROM bulk_approval_receipts')).length,
+          1,
+        );
+        await assert.rejects(
+          store.confirm(context, { ...request, confirmPartial: true }),
+          /conflict/,
+        );
+        allowed = false;
+        await assert.rejects(store.confirm(context, request), /not-authorized/);
+        allowed = true;
+        await db.query(
+          'UPDATE auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1',
+          [familyId],
+        );
+        await assert.rejects(store.confirm(context, request), /not-authorized/);
+        await db.query('UPDATE auth_sessions SET revoked_at=NULL WHERE id=$1', [
+          familyId,
+        ]);
+        const backup = await db.dumpDataDir('gzip');
+        const restored = new PGlite({ loadDataDir: backup });
+        try {
+          const restarted = new PostgresBulkApprovalStore(
+            runner(restored),
+            new BulkApprovalPreview(key, ttl),
+            admission,
+          );
+          assert.deepEqual(await restarted.confirm(context, request), result);
+        } finally {
+          await restored.close();
+        }
+        await assert.rejects(
+          db.query(
+            'UPDATE bulk_approval_receipts SET result=result WHERE id=$1',
+            [result.requestId],
+          ),
+          /immutable/,
+        );
+      },
+    );
+    await t.test(
+      'database rejects malformed and non-ID receipt payloads',
+      async () => {
+        for (const invalid of [
+          { approvedItemIds: ['raw transcript'] },
+          { approvedItemIds: [items[0].id, items[0].id] },
+          {
+            approvedItemIds: [items[0].id],
+            alreadyApprovedItemIds: [items[0].id],
+          },
+          { requestId: null },
+          { excluded: [{ id: items[0].id, reason: 'private reason' }] },
+          { executionIds: [randomUUID()] },
+        ]) {
+          const id = randomUUID();
+          const result = {
+            requestId: id,
+            approvedItemIds: [],
+            alreadyApprovedItemIds: [],
+            excluded: [],
+            executionIds: [],
+            ...invalid,
+          };
+          await assert.rejects(
+            db.query(
+              'INSERT INTO bulk_approval_receipts(id,meeting_id,actor_id,request_hash,request_digest,result) VALUES($1,$2,$3,$4,$5,$6::jsonb)',
+              [
+                id,
+                f.meetingId,
+                actorId,
+                'e'.repeat(64),
+                'd'.repeat(64),
+                JSON.stringify(result),
+              ],
+            ),
+            { code: '23514' },
+          );
+        }
+      },
+    );
+  } finally {
+    await db.close();
+  }
+});

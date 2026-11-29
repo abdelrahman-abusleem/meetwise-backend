@@ -17,6 +17,7 @@
     "../libs/meetings/src/infrastructure/analysis/postgres-review-revision.store.ts",
     "../libs/meetings/src/infrastructure/analysis/postgres-review-rejection.store.ts",
     "../libs/meetings/src/infrastructure/analysis/postgres-review-authority.store.ts",
-    "../libs/meetings/src/infrastructure/analysis/bulk-approval-preview.ts"
+    "../libs/meetings/src/infrastructure/analysis/bulk-approval-preview.ts",
+    "../libs/meetings/src/infrastructure/analysis/postgres-bulk-approval.store.ts"
   ]
 }
