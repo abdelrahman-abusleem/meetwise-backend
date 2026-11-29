@@ -3075,6 +3075,33 @@ test('durable export execution fences READY and FAILED by current attempt and so
         permitted=false;
         assert.equal(await requests.create(request),null);
         assert.equal(await pinnedCore.delivery.deliver({...actor,exportId:created.exportId}),null);
+        const {composeProtectedTranscriptExportRuntime}=require('../../libs/meetings/src/infrastructure/export/protected-transcript-export-runtime.ts');
+        let expiry=null;
+        const runtime=composeProtectedTranscriptExportRuntime({
+          runner:runner(db),
+          authority:{authorize:async()=>permitted},
+          transcriptEncryption:encryption,maxTranscriptBytes:4096,
+          commitmentKey:Buffer.alloc(32,45),leaseSeconds:60,
+          storage:{rootDirectory:directory,maxBytes:4096,keys:{activeVersion:()=> 'export-v1',keyFor:()=>Buffer.alloc(32,46)}},
+          expiry:{expiresAt:async()=>expiry},
+        });
+        permitted=true;
+        const work=await runtime.requests.create({...request,idempotencyKey:randomUUID()});
+        assert.equal(await runtime.runTurn({exportId:work.exportId,expiresAt:'synthetic'}),'REFUSED');
+        assert.equal(await runtime.runTurn({exportId:randomUUID()}),'REFUSED');
+        assert.equal(await runtime.runTurn({exportId}),'REFUSED','legacy unpinned request');
+        assert.equal(await runtime.runTurn({exportId:work.exportId}),'DEFER');
+        assert.equal((await view(work)).status,'QUEUED');
+        expiry=new Date(Date.now()+60_000).toISOString();
+        permitted=false;
+        assert.equal(await runtime.runTurn({exportId:work.exportId}),'DEFER');
+        permitted=true;
+        assert.equal(await runtime.runTurn({exportId:work.exportId}),'ACK');
+        assert.equal((await view(work)).status,'READY');
+        expiry=null;
+        assert.equal(await runtime.runTurn({exportId:work.exportId}),'ACK');
+        assert.deepEqual(JSON.parse(Buffer.from((await runtime.delivery.deliver({...actor,exportId:work.exportId})).bytes).toString()),result.rows);
+
       } finally {
         await rm(directory,{recursive:true,force:true});
       }
