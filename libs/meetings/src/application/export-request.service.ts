@@ -530,7 +530,9 @@ export class ExportRequestService {
       !job ||
       typeof job.id !== 'string' ||
       job.id.trim() === '' ||
-      !['QUEUED', 'RUNNING', 'READY', 'FAILED', 'EXPIRED'].includes(job.status) ||
+      !['QUEUED', 'RUNNING', 'READY', 'FAILED', 'EXPIRED'].includes(
+        job.status,
+      ) ||
       (job.expiresAt !== null &&
         (typeof job.expiresAt !== 'string' ||
           !Number.isFinite(Date.parse(job.expiresAt))))
