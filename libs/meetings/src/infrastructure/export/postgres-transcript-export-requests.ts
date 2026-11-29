@@ -63,9 +63,7 @@ function samePin(a: PinnedTranscriptIdentity, b: PinnedTranscriptIdentity) {
 
 // Opt-in request adapter. No queue acknowledgement or default expiry.
 // Current content-purpose authority is mandatory on every replay/read.
-export class PostgresTranscriptExportRequests
-  implements TranscriptExportAdmission
-{
+export class PostgresTranscriptExportRequests implements TranscriptExportAdmission {
   constructor(
     private readonly runner: ExportDownloadSqlRunner,
     private readonly authority: TranscriptPurposeAuthority,
@@ -148,9 +146,17 @@ export class PostgresTranscriptExportRequests
       );
       if (!stillActive) return null;
       if (existing) {
-        if (existing.kind !== 'TRANSCRIPT' || existing.format !== request.format)
+        if (
+          existing.kind !== 'TRANSCRIPT' ||
+          existing.format !== request.format
+        )
           return null;
-        const stored = await this.pin(tx, exportId, pin.meetingId, actor.actorId);
+        const stored = await this.pin(
+          tx,
+          exportId,
+          pin.meetingId,
+          actor.actorId,
+        );
         return stored && samePin(stored, pin)
           ? Object.freeze({ exportId, created: false })
           : null;
