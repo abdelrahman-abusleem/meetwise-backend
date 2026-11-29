@@ -1208,3 +1208,289 @@ test('reanalysis command transaction preserves source and creates one durable re
     await db.close();
   }
 });
+
+const {
+  PostgresInternalApprovalStore,
+} = require('../../libs/meetings/src/infrastructure/analysis/postgres-internal-approval.store.ts');
+
+test('internal approval persists immutable history and replays only under current authority', async (t) => {
+  const db = await legacyDatabase();
+  try {
+    for (const name of versions.filter(
+      (name) =>
+        name >= migration && name < '20261129030000_analysis_review_approval',
+    ))
+      await db.exec(sql(name));
+    const f = await seed(db);
+    assert.equal(
+      (await settlement(db, f).store.settleRun(await claim(db, f))).settled,
+      true,
+    );
+    const previous = await rows(
+      db,
+      'SELECT * FROM analysis_items WHERE run_id=$1',
+      [f.runId],
+    );
+    await db.exec(sql('20261129030000_analysis_review_approval'));
+    assert.deepEqual(
+      await rows(db, 'SELECT * FROM analysis_items WHERE run_id=$1', [f.runId]),
+      previous,
+    );
+    const itemId = previous[0].id;
+    const [{ created_by_id: actorId }] = await rows(
+      db,
+      'SELECT created_by_id FROM meetings WHERE id=$1',
+      [f.meetingId],
+    );
+    const command = {
+      actorId,
+      familyId: randomUUID(),
+      tokenVersion: 0,
+      meetingId: f.meetingId,
+      itemId,
+      expectedVersion: 0,
+      requestHash: 'a'.repeat(64),
+      requestDigest: 'b'.repeat(64),
+      choice: 'KEEP_INTERNAL',
+    };
+    let authorized = false,
+      duplicateComplete = true,
+      verifiedSnapshot = true;
+    const bodyRef = randomUUID();
+    const admission = {
+      async authorize(read, cmd) {
+        assert.equal(read.$executeRaw, undefined);
+        return (
+          authorized && cmd.actorId === actorId && cmd.meetingId === f.meetingId
+        );
+      },
+      async snapshot(read, cmd, item) {
+        assert.equal(read.$executeRaw, undefined);
+        assert.equal(item.itemId, itemId);
+        assert.equal(item.meetingId, cmd.meetingId);
+        assert.equal(item.titleRef, previous[0].title_encrypted_ref);
+        assert.equal(item.bodyRef, previous[0].body_encrypted_ref);
+        return verifiedSnapshot
+          ? {
+              bodyRef,
+              fingerprint: 'c'.repeat(64),
+              duplicateDecisionComplete: duplicateComplete,
+            }
+          : null;
+      },
+    };
+    const store = new PostgresInternalApprovalStore(runner(db), admission);
+    const unchanged = async () => {
+      assert.deepEqual(
+        await rows(db, 'SELECT status FROM analysis_items WHERE id=$1', [
+          itemId,
+        ]),
+        [{ status: 'PENDING' }],
+      );
+      assert.deepEqual(await rows(db, 'SELECT id FROM approval_decisions'), []);
+      assert.deepEqual(
+        await rows(db, 'SELECT id FROM approved_payload_snapshots'),
+        [],
+      );
+    };
+    await t.test(
+      'authority, explicit internal route and exact version are required',
+      async () => {
+        await assert.rejects(store.approve(command), /not-authorized/);
+        authorized = true;
+        await assert.rejects(
+          store.approve({ ...command, meetingId: randomUUID() }),
+          /not-authorized/,
+        );
+        await assert.rejects(
+          store.approve({ ...command, expectedVersion: 1 }),
+          /conflict/,
+        );
+        await assert.rejects(
+          store.approve({ ...command, choice: 'CREATE_NEW' }),
+          /invalid/,
+        );
+        await assert.rejects(
+          db.query("UPDATE analysis_items SET status='APPROVED' WHERE id=$1", [
+            itemId,
+          ]),
+          /must commit together/,
+        );
+        await assert.rejects(
+          db.query(
+            "INSERT INTO approval_decisions(id,item_id,approved_item_version,approver_id,decision,duplicate_decision,request_hash,request_digest) VALUES($1,$2,0,$3,'APPROVED','KEEP_INTERNAL',$4,$5)",
+            [
+              randomUUID(),
+              itemId,
+              actorId,
+              command.requestHash,
+              command.requestDigest,
+            ],
+          ),
+          /must commit together/,
+        );
+        await unchanged();
+      },
+    );
+    await t.test(
+      'unverified evidence, incomplete duplicate decision and missing protected snapshot refuse',
+      async () => {
+        await db.query(
+          "UPDATE item_evidence SET verification_status='UNVERIFIED' WHERE item_id=$1",
+          [itemId],
+        );
+        await assert.rejects(store.approve(command), /evidence-invalid/);
+        await db.query(
+          "UPDATE item_evidence SET verification_status='VERIFIED' WHERE item_id=$1",
+          [itemId],
+        );
+        duplicateComplete = false;
+        await assert.rejects(store.approve(command), /policy-refused/);
+        duplicateComplete = true;
+        verifiedSnapshot = false;
+        await assert.rejects(store.approve(command), /snapshot-unverified/);
+        verifiedSnapshot = true;
+        await unchanged();
+      },
+    );
+    await t.test(
+      'snapshot failure rolls back the decision and leaves item pending',
+      async () => {
+        const base = runner(db);
+        const broken = new PostgresInternalApprovalStore(
+          {
+            ...base,
+            $transaction: (work) =>
+              base.$transaction((tx) =>
+                work({
+                  ...tx,
+                  $executeRaw(q, ...v) {
+                    if (
+                      q
+                        .join('?')
+                        .includes('INSERT INTO approved_payload_snapshots')
+                    )
+                      throw new Error('synthetic-snapshot-failure');
+                    return tx.$executeRaw(q, ...v);
+                  },
+                }),
+              ),
+          },
+          admission,
+        );
+        await assert.rejects(
+          broken.approve(command),
+          /synthetic-snapshot-failure/,
+        );
+        await unchanged();
+      },
+    );
+    let result;
+    await t.test(
+      'reviewer identity comes from exact immutable revision and snapshot cannot be replaced',
+      async () => {
+        await db.query('UPDATE analysis_items SET item_version=1 WHERE id=$1', [
+          itemId,
+        ]);
+        const revised = { ...command, expectedVersion: 1 };
+        await assert.rejects(store.approve(revised), /corrupt/);
+        await unchanged();
+        await db.query(
+          'INSERT INTO review_revisions(id,item_id,version,editor_id,snapshot_ref) VALUES($1,$2,1,$3,$4)',
+          [randomUUID(), itemId, actorId, randomUUID()],
+        );
+        const outboxBefore = await rows(
+          db,
+          'SELECT * FROM outbox_events ORDER BY id',
+        );
+        result = await store.approve(revised);
+        assert.equal(result.kind, 'APPROVED');
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT status,item_version FROM analysis_items WHERE id=$1',
+            [itemId],
+          ),
+          [{ status: 'APPROVED', item_version: 1 }],
+        );
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT reviewer_id,approver_id,approved_item_version FROM approval_decisions',
+          ),
+          [
+            {
+              reviewer_id: actorId,
+              approver_id: actorId,
+              approved_item_version: 1,
+            },
+          ],
+        );
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT id,body_encrypted_ref,fingerprint FROM approved_payload_snapshots',
+          ),
+          [
+            {
+              id: result.snapshotId,
+              body_encrypted_ref: bodyRef,
+              fingerprint: 'c'.repeat(64),
+            },
+          ],
+        );
+        assert.deepEqual(
+          await rows(db, 'SELECT * FROM outbox_events ORDER BY id'),
+          outboxBefore,
+        );
+        assert.deepEqual(await store.approve(revised), {
+          ...result,
+          kind: 'REPLAYED',
+        });
+        await assert.rejects(
+          store.approve({ ...revised, requestDigest: 'd'.repeat(64) }),
+          /conflict/,
+        );
+        await assert.rejects(
+          store.approve({ ...revised, requestHash: 'e'.repeat(64) }),
+          /conflict/,
+        );
+        authorized = false;
+        await assert.rejects(store.approve(revised), /not-authorized/);
+        authorized = true;
+        for (const statement of [
+          "UPDATE analysis_items SET status='PENDING'",
+          'UPDATE review_revisions SET snapshot_ref=editor_id',
+          'DELETE FROM approval_decisions',
+          'DELETE FROM approved_payload_snapshots',
+        ])
+          await assert.rejects(db.query(statement), /immutable/);
+      },
+    );
+    await t.test(
+      'backup restore preserves exact receipt and approval snapshot',
+      async () => {
+        const restored = new PGlite({
+          loadDataDir: await db.dumpDataDir('gzip'),
+        });
+        try {
+          assert.deepEqual(
+            await new PostgresInternalApprovalStore(
+              runner(restored),
+              admission,
+            ).approve({ ...command, expectedVersion: 1 }),
+            { ...result, kind: 'REPLAYED' },
+          );
+          assert.deepEqual(
+            await rows(restored, 'SELECT * FROM approved_payload_snapshots'),
+            await rows(db, 'SELECT * FROM approved_payload_snapshots'),
+          );
+        } finally {
+          await restored.close();
+        }
+      },
+    );
+  } finally {
+    await db.close();
+  }
+});

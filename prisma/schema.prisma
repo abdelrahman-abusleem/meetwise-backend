@@ -91,6 +91,9 @@ model License {
 }
 
 model User {
+ reviewRevisions ReviewRevision[]
+ approvalsAsReviewer ApprovalDecision[] @relation("ApprovalReviewer")
+ approvalsAsApprover ApprovalDecision[] @relation("ApprovalApprover")
  reanalysisRequests AnalysisReanalysisRequest[]
  exports ExportRequest[]
   id               String   @id @default(uuid()) @db.Uuid
@@ -764,6 +767,8 @@ model AnalysisRunAudit {
 
 
 model AnalysisItem {
+ reviewRevisions ReviewRevision[]
+ approvalDecisions ApprovalDecision[]
  id String @id @db.Uuid
  runId String @map("run_id") @db.Uuid
  meetingId String @map("meeting_id") @db.Uuid
@@ -780,6 +785,53 @@ model AnalysisItem {
  @@unique([id,meetingId,transcriptId])
  @@index([runId,status],map:"analysis_items_run_status_idx")
  @@map("analysis_items")
+}
+model ReviewRevision {
+ id String @id @db.Uuid
+ itemId String @map("item_id") @db.Uuid
+ version Int
+ editorId String @map("editor_id") @db.Uuid
+ snapshotRef String @map("snapshot_ref") @db.Uuid
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ item AnalysisItem @relation(fields:[itemId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ editor User @relation(fields:[editorId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ approvals ApprovalDecision[]
+ @@unique([itemId,version])
+ @@unique([itemId,version,editorId])
+ @@map("review_revisions")
+}
+model ApprovalDecision {
+ id String @id @db.Uuid
+ itemId String @map("item_id") @db.Uuid
+ approvedItemVersion Int @map("approved_item_version")
+ reviewerId String? @map("reviewer_id") @db.Uuid
+ approverId String @map("approver_id") @db.Uuid
+ decision String
+ duplicateDecision String @map("duplicate_decision")
+ requestHash String @map("request_hash") @db.VarChar(64)
+ requestDigest String @map("request_digest") @db.VarChar(64)
+ recordedAt DateTime @default(now()) @map("recorded_at") @db.Timestamptz(3)
+ item AnalysisItem @relation(fields:[itemId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ reviewer User? @relation("ApprovalReviewer",fields:[reviewerId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ approver User @relation("ApprovalApprover",fields:[approverId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ revision ReviewRevision? @relation(fields:[itemId,approvedItemVersion,reviewerId],references:[itemId,version,editorId],onDelete:Restrict,onUpdate:NoAction,map:"approval_decisions_review_fkey")
+ snapshot ApprovedPayloadSnapshot?
+ @@unique([itemId,approvedItemVersion])
+ @@unique([itemId,approverId,requestHash])
+ @@unique([id,itemId,approvedItemVersion])
+ @@map("approval_decisions")
+}
+model ApprovedPayloadSnapshot {
+ id String @id @db.Uuid
+ approvalDecisionId String @unique @map("approval_decision_id") @db.Uuid
+ itemId String @map("item_id") @db.Uuid
+ approvedRevision Int @map("approved_revision")
+ bodyEncryptedRef String @map("body_encrypted_ref") @db.Uuid
+ fingerprint String @db.VarChar(64)
+ immutableAt DateTime @default(now()) @map("immutable_at") @db.Timestamptz(3)
+ approval ApprovalDecision @relation(fields:[approvalDecisionId,itemId,approvedRevision],references:[id,itemId,approvedItemVersion],onDelete:Restrict,onUpdate:NoAction,map:"approved_payload_decision_fkey")
+ @@unique([approvalDecisionId,itemId,approvedRevision])
+ @@map("approved_payload_snapshots")
 }
 model ItemEvidence {
  id String @id @db.Uuid
