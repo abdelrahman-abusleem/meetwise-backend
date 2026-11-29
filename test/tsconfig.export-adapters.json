@@ -20,6 +20,7 @@
     "../libs/meetings/src/infrastructure/export/postgres-export-execution.store.ts",
     "../libs/meetings/src/infrastructure/export/fenced-export-generation.ts",
     "../libs/meetings/src/infrastructure/export/encrypted-local-export-store.ts",
-    "../libs/meetings/src/infrastructure/export/encrypted-audited-export-delivery.ts"
+    "../libs/meetings/src/infrastructure/export/encrypted-audited-export-delivery.ts",
+    "../libs/meetings/src/infrastructure/export/protected-export-core.ts"
   ]
 }
