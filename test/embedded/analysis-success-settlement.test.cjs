@@ -2964,6 +2964,44 @@ test('durable export execution fences READY and FAILED by current attempt and so
         await rm(directory,{recursive:true,force:true});
       }
     });
+
+    await t.test('pinned transcript reader authenticates actual encrypted revision members', async () => {
+      const {createHash}=require('node:crypto');
+      const {TranscriptEnvelope}=require('../../libs/meetings/src/infrastructure/transcript-envelope.ts');
+      const {PostgresTranscriptExportSnapshot}=require('../../libs/meetings/src/infrastructure/export/postgres-transcript-export-snapshot.ts');
+      const digest=(value)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+      const key=Buffer.alloc(32,41);
+      const encryption=new TranscriptEnvelope({activeVersion:()=> 'synthetic-v1',keyFor:()=>key});
+      const botId=randomUUID(),eventId=randomUUID(),segmentId=randomUUID(),transcriptId=randomUUID();
+      const text='synthetic transcript plaintext';
+      const event={kind:'SEGMENT',segment:{ordinal:0,startMs:0,endMs:10,contentHash:'a'.repeat(64),textEncryptedRef:eventId,text}};
+      const encrypted=encryption.seal(JSON.stringify(event),{recordId:eventId,purpose:'transcript-inbox',meetingId,botSessionId:botId});
+      let snapshotHash;
+      await db.transaction(async tx=>{
+        await tx.exec('SET CONSTRAINTS ALL DEFERRED');
+        await tx.query('INSERT INTO bot_sessions(id,meeting_id,schedule_version) VALUES($1,$2,0)',[botId,meetingId]);
+        await tx.query("INSERT INTO transcript_inbox(id,meeting_id,bot_session_id,provider,provider_event_id,verified_at,verifier_version,encrypted_event) VALUES($1,$2,$3,'synthetic',$1::uuid::text,clock_timestamp(),'test',$4::jsonb)",[eventId,meetingId,botId,JSON.stringify(encrypted)]);
+        const [stored]=await rows(tx,'SELECT encrypted_event FROM transcript_inbox WHERE id=$1',[eventId]);
+        const contentHash=digest(stored.encrypted_event);
+        snapshotHash=digest([{id:segmentId,eventId,ordinal:0,contentHash,startMs:'0',endMs:'10'}]);
+        await tx.query('INSERT INTO transcript_segments(id,meeting_id,bot_session_id,event_id,ordinal,start_ms,end_ms,content_hash,dedupe_hash) VALUES($1,$2,$3,$4,0,0,10,$5,$5)',[segmentId,meetingId,botId,eventId,contentHash]);
+        await tx.query("INSERT INTO transcripts(id,meeting_id,bot_session_id,revision,state,is_partial,snapshot_hash) VALUES($1,$2,$3,1,'COMPLETE',false,$4)",[transcriptId,meetingId,botId,snapshotHash]);
+        await tx.query('INSERT INTO transcript_revision_segments(transcript_id,meeting_id,segment_id,ordinal) VALUES($1,$2,$3,0)',[transcriptId,meetingId,segmentId]);
+      });
+      const reader=new PostgresTranscriptExportSnapshot(encryption,4096);
+      const pin={meetingId,transcriptId,revision:1,snapshotHash};
+      const read=(input=pin,adapter=reader)=>runner(db).$transaction(tx=>adapter.read(tx,input));
+      const result=await read();
+      assert.deepEqual(result.rows,[{segmentId,ordinal:0,startMs:0,endMs:10,text}]);
+      assert.match(result.snapshotFingerprint,/^[a-f0-9]{64}$/);
+      assert.equal((await read()).snapshotFingerprint,result.snapshotFingerprint);
+      assert.equal(await read({...pin,revision:2}),null);
+      assert.equal(await read({...pin,snapshotHash:'f'.repeat(64)}),null);
+      assert.equal(await read({...pin,meetingId:randomUUID()}),null);
+      const wrongKeys=new TranscriptEnvelope({activeVersion:()=> 'synthetic-v1',keyFor:()=>Buffer.alloc(32,42)});
+      await assert.rejects(read(pin,new PostgresTranscriptExportSnapshot(wrongKeys,4096)),/unavailable/);
+      await assert.rejects(read(pin,new PostgresTranscriptExportSnapshot(encryption,1)),/unavailable/);
+    });
   } finally {
     await db.close();
   }
