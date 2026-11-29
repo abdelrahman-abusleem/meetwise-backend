@@ -2532,6 +2532,45 @@ test('export delivery audit is creator-scoped and rechecks current purpose, arti
         }
       },
     );
+    await t.test(
+      'explicit expiry transitions only due READY rows without changing artifact metadata or audit',
+      async () => {
+        const {
+          PostgresExportExpiryStore,
+        } = require('../../libs/meetings/src/infrastructure/export/postgres-export-expiry.store.ts');
+        const expiry = new PostgresExportExpiryStore(runner(db));
+        const due = await createExport({ seconds: -1 });
+        const future = await createExport({ seconds: 60 });
+        const queued = await createExport({ status: 'QUEUED', seconds: -1 });
+        const failed = await createExport({ status: 'FAILED', seconds: -1 });
+        const snapshot = (id) =>
+          rows(db, 'SELECT * FROM export_requests WHERE id=$1', [id]);
+        const [before] = await snapshot(due);
+        const auditsBefore = await audits();
+        for (const id of [future, queued, failed, randomUUID()]) {
+          const old = await snapshot(id);
+          assert.equal(await expiry.expireIfDue(id), 'NOT_DUE_OR_MISSING');
+          assert.deepEqual(await snapshot(id), old);
+        }
+        assert.equal(await expiry.expireIfDue(due), 'EXPIRED');
+        assert.deepEqual(await snapshot(due), [
+          { ...before, status: 'EXPIRED' },
+        ]);
+        assert.equal(await expiry.expireIfDue(due), 'NOT_DUE_OR_MISSING');
+        assert.equal(
+          await store.authorizeAndAudit(
+            { ...context, exportId: due },
+            artifact,
+          ),
+          null,
+        );
+        assert.deepEqual(await audits(), auditsBefore);
+        await assert.rejects(
+          expiry.expireIfDue('../invalid'),
+          /identity-invalid/,
+        );
+      },
+    );
   } finally {
     await db.close();
   }
