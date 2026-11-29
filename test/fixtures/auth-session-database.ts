@@ -225,6 +225,49 @@ async function snapshot(pool: Pool): Promise<unknown> {
   return result.rows[0].snapshot;
 }
 
+// This suite owns a separate database in the verified disposable container.
+export async function createIsolatedSessionDatabase(): Promise<{
+  connectionString: string;
+  dispose(): void;
+}> {
+  const { containerId, url } = await identifyDisposablePostgres();
+  verifyHistoricalMigrationDigests();
+  const suffix = randomUUID().replaceAll('-', '');
+  const name = 'mw_analysis_' + suffix;
+  const folder = path.join(root, '.tmp', name);
+  mkdirSync(folder, { recursive: true });
+  const target = new URL(url);
+  target.pathname = '/' + name;
+  const dispose = () => {
+    if (!/^mw_analysis_[a-f0-9]{32}$/.test(name))
+      throw new Error('Refusing unknown cleanup target');
+    docker([
+      'exec',
+      containerId,
+      'dropdb',
+      '--if-exists',
+      '-U',
+      'postgres',
+      name,
+    ]);
+  };
+  docker(['exec', containerId, 'createdb', '-U', 'postgres', name]);
+  try {
+    await migrate(target, path.join(folder, 'migrate.log'));
+  } catch (error) {
+    try {
+      dispose();
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        'Isolated session database setup and cleanup failed',
+      );
+    }
+    throw error;
+  }
+  return { connectionString: target.toString(), dispose };
+}
+
 export async function prepareSessionDatabase(): Promise<void> {
   const { containerId, url } = await identifyDisposablePostgres();
   let historicalMigrationsUnchanged = false;
