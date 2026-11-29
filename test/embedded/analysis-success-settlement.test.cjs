@@ -911,3 +911,300 @@ test('analysis request event catalogue upgrade preserves existing events and enf
     await db.close();
   }
 });
+
+const {
+  PostgresAnalysisReanalysisStore,
+} = require('../../libs/meetings/src/infrastructure/analysis/postgres-analysis-reanalysis.store.ts');
+
+test('reanalysis command transaction preserves source and creates one durable replayable request', async (t) => {
+  const db = await legacyDatabase();
+  try {
+    await db.exec(sql(migration));
+    await db.exec(sql('20261129010000_analysis_requested_outbox'));
+    const f = await seed(db);
+    const oldRequest = await claim(db, f);
+    assert.equal(
+      (await settlement(db, f).store.settleRun(oldRequest)).settled,
+      true,
+    );
+    const original = await rows(db, 'SELECT * FROM analysis_runs WHERE id=$1', [
+      f.runId,
+    ]);
+    const items = await rows(
+      db,
+      'SELECT * FROM analysis_items WHERE run_id=$1',
+      [f.runId],
+    );
+    const evidence = await rows(db, 'SELECT * FROM item_evidence ORDER BY id');
+    const previousEvents = await rows(
+      db,
+      'SELECT * FROM outbox_events WHERE aggregate_id=$1',
+      [f.runId],
+    );
+    await db.exec(sql('20261129020000_analysis_reanalysis_requests'));
+    const [meeting] = await rows(
+      db,
+      'SELECT created_by_id FROM meetings WHERE id=$1',
+      [f.meetingId],
+    );
+    const command = {
+      actorId: meeting.created_by_id,
+      familyId: randomUUID(),
+      tokenVersion: 0,
+      meetingId: f.meetingId,
+      sourceRunId: f.runId,
+      expectedState: 'VALIDATED',
+      expectedVersion: 3,
+      requestHash: 'a'.repeat(64),
+      requestDigest: 'b'.repeat(64),
+    };
+    const snapshot = {
+      meetingId: f.meetingId,
+      transcriptId: f.transcriptId,
+      transcriptRevision: 1,
+      snapshotHash: hash,
+      inputFingerprint: 'c'.repeat(64),
+      templateVersion: 'fresh-template',
+      promptVersion: 'fresh-prompt',
+      schemaVersion: 'test-schema',
+      modelId: 'synthetic-no-provider',
+      analysisLanguage: 'en',
+    };
+    let allowed = true,
+      authorizations = 0,
+      selections = 0;
+    const admission = {
+      async authorize(read, identity) {
+        authorizations++;
+        assert.equal(read.$executeRaw, undefined);
+        assert.equal(identity.actorId, command.actorId);
+        assert.equal(Object.hasOwn(identity, 'privateData'), false);
+        return allowed;
+      },
+      async snapshot(read) {
+        selections++;
+        assert.equal(read.$executeRaw, undefined);
+        return snapshot;
+      },
+    };
+    const store = new PostgresAnalysisReanalysisStore(runner(db), admission);
+    const assertNoNewRun = async () => {
+      assert.equal((await rows(db, 'SELECT id FROM analysis_runs')).length, 1);
+      assert.deepEqual(
+        await rows(db, 'SELECT * FROM analysis_reanalysis_requests'),
+        [],
+      );
+      assert.deepEqual(
+        await rows(
+          db,
+          "SELECT id FROM outbox_events WHERE type='analysis.requested.v1'",
+        ),
+        [],
+      );
+    };
+    await t.test(
+      'denied or stale commands do not select a snapshot or create a run',
+      async () => {
+        allowed = false;
+        await assert.rejects(
+          store.create(command),
+          /analysis-reanalysis-not-authorized/,
+        );
+        allowed = true;
+        for (const change of [
+          { expectedVersion: 2 },
+          { expectedState: 'FAILED' },
+          { sourceRunId: randomUUID() },
+        ])
+          assert.deepEqual(await store.create({ ...command, ...change }), {
+            kind: 'REFUSED',
+            reason: 'SOURCE_STATE_DIVERGED',
+          });
+        assert.equal(selections, 0);
+        await assertNoNewRun();
+      },
+    );
+    await t.test(
+      'unavailable and foreign snapshots fail closed; audit/outbox failure rolls back',
+      async () => {
+        const unavailable = new PostgresAnalysisReanalysisStore(runner(db), {
+          ...admission,
+          snapshot: async () => null,
+        });
+        assert.deepEqual(await unavailable.create(command), {
+          kind: 'REFUSED',
+          reason: 'INPUT_SNAPSHOT_UNAVAILABLE',
+        });
+        const foreign = new PostgresAnalysisReanalysisStore(runner(db), {
+          ...admission,
+          snapshot: async () => ({ ...snapshot, meetingId: randomUUID() }),
+        });
+        await assert.rejects(
+          foreign.create(command),
+          /analysis-reanalysis-snapshot-invalid/,
+        );
+        for (const table of ['analysis_run_audit', 'outbox_events']) {
+          const base = runner(db);
+          const failing = new PostgresAnalysisReanalysisStore(
+            {
+              ...base,
+              $transaction: (work) =>
+                base.$transaction((tx) =>
+                  work({
+                    ...tx,
+                    async $executeRaw(parts, ...values) {
+                      if (parts.join('?').includes('INSERT INTO ' + table))
+                        throw new Error('synthetic-write-failure');
+                      return tx.$executeRaw(parts, ...values);
+                    },
+                  }),
+                ),
+            },
+            admission,
+          );
+          await assert.rejects(
+            failing.create(command),
+            /synthetic-write-failure/,
+          );
+          await assertNoNewRun();
+        }
+      },
+    );
+    let created;
+    await t.test(
+      'atomic new run, receipt, audit and ID-only outbox; replay rechecks authorization',
+      async () => {
+        const results = await Promise.all([
+          store.create({ ...command, privateData: 'synthetic ignored' }),
+          store.create(command),
+        ]);
+        created = results.find((r) => r.kind === 'CREATED');
+        assert(created);
+        assert.notEqual(created.runId, f.runId);
+        assert.deepEqual(
+          results.find((r) => r.kind === 'REPLAYED'),
+          { kind: 'REPLAYED', runId: created.runId },
+        );
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT state,version,repair_count,input_fingerprint FROM analysis_runs WHERE id=$1',
+            [created.runId],
+          ),
+          [
+            {
+              state: 'QUEUED',
+              version: 0,
+              repair_count: 0,
+              input_fingerprint: snapshot.inputFingerprint,
+            },
+          ],
+        );
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT command,from_state,to_state FROM analysis_run_audit WHERE run_id=$1',
+            [created.runId],
+          ),
+          [
+            {
+              command: 'REANALYZE',
+              from_state: 'VALIDATED',
+              to_state: 'QUEUED',
+            },
+          ],
+        );
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT type,payload FROM outbox_events WHERE aggregate_id=$1',
+            [created.runId],
+          ),
+          [
+            {
+              type: 'analysis.requested.v1',
+              payload: { runId: created.runId },
+            },
+          ],
+        );
+        assert.equal(
+          (await rows(db, 'SELECT id FROM analysis_runs')).length,
+          2,
+        );
+        const before = authorizations;
+        allowed = false;
+        await assert.rejects(
+          store.create(command),
+          /analysis-reanalysis-not-authorized/,
+        );
+        assert.equal(authorizations, before + 1);
+        allowed = true;
+        await assert.rejects(
+          store.create({ ...command, requestDigest: 'd'.repeat(64) }),
+          /analysis-reanalysis-idempotency-key-reused/,
+        );
+        assert.equal(
+          (await rows(db, 'SELECT id FROM analysis_runs')).length,
+          2,
+        );
+        assert.deepEqual(
+          await rows(db, 'SELECT * FROM analysis_runs WHERE id=$1', [f.runId]),
+          original,
+        );
+        assert.deepEqual(
+          await rows(db, 'SELECT * FROM analysis_items WHERE run_id=$1', [
+            f.runId,
+          ]),
+          items,
+        );
+        assert.deepEqual(
+          await rows(db, 'SELECT * FROM item_evidence ORDER BY id'),
+          evidence,
+        );
+        assert.deepEqual(
+          await rows(db, 'SELECT * FROM outbox_events WHERE aggregate_id=$1', [
+            f.runId,
+          ]),
+          previousEvents,
+        );
+        await assert.rejects(
+          db.query(
+            'UPDATE analysis_reanalysis_requests SET request_digest=$1',
+            ['e'.repeat(64)],
+          ),
+          /immutable/,
+        );
+      },
+    );
+    await t.test(
+      'backup/restore retains the durable replay receipt and creates no duplicate',
+      async () => {
+        const backup = await db.dumpDataDir('gzip');
+        const restored = new PGlite({ loadDataDir: backup });
+        try {
+          const replay = new PostgresAnalysisReanalysisStore(
+            runner(restored),
+            admission,
+          );
+          assert.deepEqual(await replay.create(command), {
+            kind: 'REPLAYED',
+            runId: created.runId,
+          });
+          assert.equal(
+            (await rows(restored, 'SELECT id FROM analysis_runs')).length,
+            2,
+          );
+          assert.equal(
+            (await rows(restored, 'SELECT * FROM analysis_reanalysis_requests'))
+              .length,
+            1,
+          );
+        } finally {
+          await restored.close();
+        }
+      },
+    );
+  } finally {
+    await db.close();
+  }
+});

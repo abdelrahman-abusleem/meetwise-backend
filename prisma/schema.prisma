@@ -91,6 +91,7 @@ model License {
 }
 
 model User {
+ reanalysisRequests AnalysisReanalysisRequest[]
  exports ExportRequest[]
   id               String   @id @default(uuid()) @db.Uuid
   email            String   @unique
@@ -697,6 +698,9 @@ model TranscriptProcessingAudit {
 
 
 model AnalysisRun {
+ reanalysisSources AnalysisReanalysisRequest[] @relation("ReanalysisSource")
+ reanalysisResult AnalysisReanalysisRequest? @relation("ReanalysisResult")
+ @@unique([id,meetingId],map:"analysis_runs_meeting_key")
  items AnalysisItem[]
  @@unique([id,meetingId,transcriptId],map:"analysis_runs_item_context_key")
  id String @id @db.Uuid
@@ -725,6 +729,23 @@ model AnalysisRun {
  @@index([meetingId,createdAt],map:"analysis_runs_meeting_created_idx")
  @@index([state,leasedUntil],map:"analysis_runs_state_lease_idx")
  @@map("analysis_runs")
+}
+model AnalysisReanalysisRequest {
+ meetingId String @map("meeting_id") @db.Uuid
+ actorId String @map("actor_id") @db.Uuid
+ requestHash String @map("request_hash") @db.VarChar(64)
+ requestDigest String @map("request_digest") @db.VarChar(64)
+ sourceRunId String @map("source_run_id") @db.Uuid
+ sourceState String @map("source_state")
+ sourceVersion Int @map("source_version")
+ newRunId String @map("new_run_id") @db.Uuid
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ actor User @relation(fields:[actorId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ source AnalysisRun @relation("ReanalysisSource",fields:[sourceRunId,meetingId],references:[id,meetingId],onDelete:Restrict,onUpdate:NoAction,map:"analysis_reanalysis_source_fkey")
+ result AnalysisRun @relation("ReanalysisResult",fields:[newRunId,meetingId],references:[id,meetingId],onDelete:Restrict,onUpdate:NoAction,map:"analysis_reanalysis_result_fkey")
+ @@id([meetingId,actorId,requestHash])
+ @@unique([newRunId,meetingId])
+ @@map("analysis_reanalysis_requests")
 }
 model AnalysisRunAudit {
  id String @id @db.Uuid
