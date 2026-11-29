@@ -281,6 +281,7 @@ export class ExportGenerationService {
     stageFact: ExportGenerationStageFact,
   ): Promise<{ raced: boolean; outcome: string | null }> {
     const payload = JSON.stringify(stageFact);
+    this.requireBoundOutcome(payload, fact.exportId);
     const write = await this.repository.writeInboxOutcome({
       id: this.policy.composeInboxReceiptId(
         EXPORT_GENERATION_CONSUMER,
@@ -293,6 +294,9 @@ export class ExportGenerationService {
     });
     if (write.created === false) {
       return { raced: true, outcome: write.outcome };
+    }
+    if (write.created !== true || write.outcome !== null) {
+      throw new Error('export-generation-receipt-write-corrupt');
     }
     return { raced: false, outcome: null };
   }
@@ -313,20 +317,96 @@ export class ExportGenerationService {
   }
 
   private requireBoundOutcome(outcome: string, exportId: string): void {
+    const invalid = 'export-generation-receipt-identity-mismatch';
+    if (typeof outcome !== 'string') throw new Error(invalid);
     let parsed: unknown;
     try {
       parsed = JSON.parse(outcome);
     } catch {
-      throw new Error('export-generation-receipt-identity-mismatch');
+      throw new Error(invalid);
     }
-    if (
-      !parsed ||
-      typeof parsed !== 'object' ||
-      Array.isArray(parsed) ||
-      (parsed as Record<string, unknown>).exportId !== exportId ||
-      typeof (parsed as Record<string, unknown>).stage !== 'string'
-    ) {
-      throw new Error('export-generation-receipt-identity-mismatch');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(invalid);
     }
+    const fact = parsed as Record<string, unknown>;
+    if (fact.exportId !== exportId || typeof fact.stage !== 'string') {
+      throw new Error(invalid);
+    }
+    const keys = Object.keys(fact);
+    const exactly = (...expected: string[]) =>
+      keys.length === expected.length &&
+      expected.every((key) => Object.hasOwn(fact, key));
+    const validArtifact =
+      typeof fact.storageRef === 'string' &&
+      fact.storageRef.trim() !== '' &&
+      typeof fact.byteLength === 'number' &&
+      Number.isSafeInteger(fact.byteLength) &&
+      fact.byteLength > 0;
+    const refusalLabels = [
+      'EXPORT_FACTS_REQUIRED',
+      'EXPORT_NOT_FOUND',
+      'MEETING_NOT_FOUND',
+      'EXPORT_STATUS_CONFLICT',
+      'INVALID_EXPORT_FORMAT',
+      'INVALID_EXPORT_KIND',
+      'GENERAL_EXPORT_REJECTED',
+      'EXPORTER_NOT_AUTHORIZED',
+      'IDEMPOTENCY_KEY_REQUIRED',
+      'DECISION_FACTS_REQUIRED',
+      'SOURCE_ITEMS_REQUIRED',
+      'UNKNOWN_ITEM_STATUS',
+      'REJECTED_ITEM_NOT_EXPORTABLE',
+    ];
+    const validRefusal =
+      typeof fact.label === 'string' && refusalLabels.includes(fact.label);
+    switch (fact.stage) {
+      case 'READY':
+        if (
+          exactly('stage', 'exportId', 'storageRef', 'byteLength') &&
+          validArtifact
+        )
+          return;
+        break;
+      case 'REPORT_REFUSED':
+        if (
+          exactly('stage', 'exportId', 'label', 'storageRef', 'byteLength') &&
+          validArtifact &&
+          validRefusal
+        )
+          return;
+        break;
+      case 'CLAIM_REFUSED':
+        if (exactly('stage', 'exportId', 'label') && validRefusal) return;
+        break;
+      case 'UNRESOLVED_STORAGE':
+        if (exactly('stage', 'exportId')) return;
+        break;
+      case 'FAILED:SOURCE_FACTS':
+      case 'FAILED_REPORT_REFUSED:SOURCE_FACTS':
+        if (
+          exactly('stage', 'exportId', 'label') &&
+          (fact.label === 'EXPORT_CONTENT_MISSING' ||
+            fact.label === 'SOURCE_KIND_UNMAPPABLE')
+        )
+          return;
+        break;
+      case 'FAILED:RENDER':
+      case 'FAILED_REPORT_REFUSED:RENDER':
+        if (
+          exactly('stage', 'exportId', 'label') &&
+          fact.label === 'EXPORT_RENDER_FAILED'
+        )
+          return;
+        break;
+      case 'FAILED:STORAGE_DECLINED':
+      case 'FAILED_REPORT_REFUSED:STORAGE_DECLINED':
+        if (
+          exactly('stage', 'exportId', 'label') &&
+          fact.label === 'EXPORT_STORAGE_DECLINED'
+        )
+          return;
+        break;
+    }
+    throw new Error(invalid);
   }
 }
