@@ -13,6 +13,7 @@
     "../libs/meetings/src/application/export-object-store.port.ts",
     "../libs/meetings/src/application/export-json-csv-renderer.ts",
     "../libs/meetings/src/infrastructure/export/local-export-object-store.ts",
-    "../libs/meetings/src/infrastructure/export/export-artifact-adapters.ts"
+    "../libs/meetings/src/infrastructure/export/export-artifact-adapters.ts",
+    "../libs/meetings/src/infrastructure/export/postgres-export-download.store.ts"
   ]
 }

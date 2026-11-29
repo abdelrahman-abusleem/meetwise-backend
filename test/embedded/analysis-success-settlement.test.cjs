@@ -2259,3 +2259,237 @@ test('bulk internal approval is atomic, scoped, stale-safe and durably replayabl
     await db.close();
   }
 });
+
+const {
+  PostgresExportDownloadStore,
+} = require('../../libs/meetings/src/infrastructure/export/postgres-export-download.store.ts');
+test('export delivery audit is creator-scoped and rechecks current purpose, artifact, session and expiry', async (t) => {
+  const db = await legacyDatabase();
+  try {
+    const actorId = randomUUID(),
+      familyId = randomUUID(),
+      departmentId = randomUUID(),
+      meetingId = randomUUID();
+    const contentSha256 = 'a'.repeat(64),
+      byteSize = '42';
+    await db.transaction(async (tx) => {
+      await tx.exec('SET CONSTRAINTS ALL DEFERRED');
+      await tx.query(
+        "INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES($1,$2,'Synthetic creator','MEMBER','unusable',clock_timestamp())",
+        [actorId, actorId + '@example.invalid'],
+      );
+      await tx.query(
+        "INSERT INTO departments(id,kind,status) VALUES($1,'TECH','ACTIVE')",
+        [departmentId],
+      );
+      await tx.query(
+        "INSERT INTO department_memberships(id,department_id,user_id,role) VALUES($1,$2,$3,'MEMBER')",
+        [randomUUID(), departmentId, actorId],
+      );
+      await tx.query(
+        "INSERT INTO meetings(id,kind,department_id,visibility,title,created_by_id,meeting_admin_id) VALUES($1,'TECH',$2,'PRIVATE','Synthetic meeting',$3,$3)",
+        [meetingId, departmentId, actorId],
+      );
+      await tx.query(
+        "INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES($1,$2,'MEETING_ADMIN',true)",
+        [meetingId, actorId],
+      );
+      await tx.query(
+        "INSERT INTO auth_sessions(id,user_id,refresh_hash,token_version,expires_at,updated_at) VALUES($1,$2,$1::uuid::text,0,clock_timestamp()+INTERVAL '1 hour',clock_timestamp())",
+        [familyId, actorId],
+      );
+    });
+    async function createExport({
+      kind = 'TRANSCRIPT',
+      status = 'READY',
+      seconds = 60,
+      storageRef,
+    } = {}) {
+      const id = randomUUID();
+      await db.query(
+        "INSERT INTO export_requests(id,meeting_id,requester_id,idempotency_key,kind,format,status,expires_at,storage_key,content_type,byte_size,content_sha256) VALUES($1,$2,$3,$1::uuid::text,$4,'JSON',$5,clock_timestamp()+$6::int*INTERVAL '1 second',$7,'application/json',42,$8)",
+        [
+          id,
+          meetingId,
+          actorId,
+          kind,
+          status,
+          seconds,
+          storageRef ?? id,
+          contentSha256,
+        ],
+      );
+      return id;
+    }
+    const exportId = await createExport();
+    const context = { actorId, familyId, tokenVersion: 0, exportId };
+    const artifact = { byteSize, contentSha256 };
+    let authorized = true,
+      slow = false,
+      calls = 0;
+    const admission = {
+      async verifyCurrentSource(read, actor, facts) {
+        calls++;
+        assert.equal(read.$executeRaw, undefined);
+        assert.equal(actor.actorId, actorId);
+        assert.equal(facts.meetingId, meetingId);
+        assert.equal(facts.visibility, 'PRIVATE');
+        assert.equal(facts.departmentId, departmentId);
+        assert.equal(facts.storageRef, actor.exportId);
+        if (slow) await read.$queryRaw`SELECT pg_sleep(1.15)`;
+        return authorized;
+      },
+    };
+    const store = new PostgresExportDownloadStore(runner(db), admission);
+    const audits = () =>
+      rows(
+        db,
+        'SELECT id,export_id,meeting_id,requester_id FROM export_download_audit ORDER BY id',
+      );
+    await t.test(
+      'wrong identity, artifact hash, byte size and not-ready exports are refused',
+      async () => {
+        for (const input of [
+          { ...context, actorId: randomUUID() },
+          { ...context, familyId: randomUUID() },
+          { ...context, tokenVersion: 1 },
+          { ...context, exportId: randomUUID() },
+          { ...context, exportId: await createExport({ status: 'QUEUED' }) },
+          { ...context, exportId: await createExport({ seconds: -1 }) },
+        ])
+          assert.equal(await store.authorizeAndAudit(input, artifact), null);
+        assert.equal(
+          await store.authorizeAndAudit(context, {
+            ...artifact,
+            contentSha256: 'b'.repeat(64),
+          }),
+          null,
+        );
+        assert.equal(
+          await store.authorizeAndAudit(context, {
+            ...artifact,
+            byteSize: '41',
+          }),
+          null,
+        );
+        const bad = await createExport({ storageRef: '../unsafe' });
+        await assert.rejects(
+          store.authorizeAndAudit({ ...context, exportId: bad }, artifact),
+          /corrupt/,
+        );
+        assert.equal(calls, 0);
+        assert.deepEqual(await audits(), []);
+      },
+    );
+    await t.test(
+      'revoked membership, transcript grant, session or purpose cannot be replaced by administrative access',
+      async () => {
+        await db.query("UPDATE users SET role='OWNER' WHERE id=$1", [actorId]);
+        await db.query(
+          'UPDATE department_memberships SET revoked_at=clock_timestamp() WHERE user_id=$1',
+          [actorId],
+        );
+        assert.equal(await store.authorizeAndAudit(context, artifact), null);
+        await db.query(
+          'UPDATE department_memberships SET revoked_at=NULL WHERE user_id=$1',
+          [actorId],
+        );
+        await db.query(
+          'UPDATE meeting_access SET can_read_transcript=false WHERE meeting_id=$1 AND user_id=$2',
+          [meetingId, actorId],
+        );
+        assert.equal(await store.authorizeAndAudit(context, artifact), null);
+        await db.query(
+          'UPDATE meeting_access SET can_read_transcript=true WHERE meeting_id=$1 AND user_id=$2',
+          [meetingId, actorId],
+        );
+        await db.query(
+          'UPDATE auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1',
+          [familyId],
+        );
+        assert.equal(await store.authorizeAndAudit(context, artifact), null);
+        await db.query('UPDATE auth_sessions SET revoked_at=NULL WHERE id=$1', [
+          familyId,
+        ]);
+        await db.query('UPDATE users SET is_active=false WHERE id=$1', [
+          actorId,
+        ]);
+        assert.equal(await store.authorizeAndAudit(context, artifact), null);
+        await db.query('UPDATE users SET is_active=true WHERE id=$1', [
+          actorId,
+        ]);
+        authorized = false;
+        assert.equal(await store.authorizeAndAudit(context, artifact), null);
+        authorized = true;
+        assert.deepEqual(await audits(), []);
+      },
+    );
+    await t.test(
+      'expiry is rechecked after source verification and audit failure is not authorization',
+      async () => {
+        const short = await createExport({ seconds: 1 });
+        slow = true;
+        assert.equal(
+          await store.authorizeAndAudit(
+            { ...context, exportId: short },
+            artifact,
+          ),
+          null,
+        );
+        slow = false;
+        const base = runner(db);
+        const failing = new PostgresExportDownloadStore(
+          {
+            ...base,
+            $transaction: (work) =>
+              base.$transaction((tx) =>
+                work({
+                  ...tx,
+                  $executeRaw: () =>
+                    Promise.reject(new Error('synthetic-audit-unavailable')),
+                }),
+              ),
+          },
+          admission,
+        );
+        await assert.rejects(
+          failing.authorizeAndAudit(context, artifact),
+          /synthetic-audit-unavailable/,
+        );
+        assert.deepEqual(await audits(), []);
+      },
+    );
+    await t.test(
+      'each authorized delivery receives a committed, immutable audit row',
+      async () => {
+        const first = await store.authorizeAndAudit(context, artifact),
+          second = await store.authorizeAndAudit(context, artifact);
+        assert(first && second);
+        assert.notEqual(first.auditId, second.auditId);
+        assert.equal(first.exportId, exportId);
+        assert.equal(first.storageRef, exportId);
+        assert.equal(first.contentSha256, contentSha256);
+        assert.equal(first.byteSize, byteSize);
+        assert.equal((await audits()).length, 2);
+        for (const row of await audits())
+          assert.deepEqual(
+            { ...row, id: null },
+            {
+              id: null,
+              export_id: exportId,
+              meeting_id: meetingId,
+              requester_id: actorId,
+            },
+          );
+        await assert.rejects(
+          db.query('DELETE FROM export_download_audit WHERE id=$1', [
+            first.auditId,
+          ]),
+          /append only/,
+        );
+      },
+    );
+  } finally {
+    await db.close();
+  }
+});
