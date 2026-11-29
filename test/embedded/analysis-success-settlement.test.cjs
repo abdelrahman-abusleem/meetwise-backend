@@ -3092,6 +3092,24 @@ test('durable export execution fences READY and FAILED by current attempt and so
         assert.equal(await runtime.runTurn({exportId}),'REFUSED','legacy unpinned request');
         assert.equal(await runtime.runTurn({exportId:work.exportId}),'DEFER');
         assert.equal((await view(work)).status,'QUEUED');
+        const {ProtectedTranscriptExportDispatcher}=require('../../libs/meetings/src/infrastructure/export/protected-transcript-export-dispatcher.ts');
+        const offered=[];
+        let unavailable=true;
+        const dispatcher=new ProtectedTranscriptExportDispatcher(runner(db),{
+          async add(name,data,options) {
+            if(unavailable)throw Error('synthetic private marker');
+            offered.push({name,data,options});
+          },
+        });
+        await assert.rejects(dispatcher.dispatchPage(20),/protected-export-dispatch-unavailable/);
+        unavailable=false;
+        assert.deepEqual(await dispatcher.dispatchPage(20),{offered:1,next:null});
+        assert.deepEqual(await dispatcher.dispatchPage(20),{offered:1,next:null});
+        assert.deepEqual(offered.map(x=>x.data),[{exportId:work.exportId},{exportId:work.exportId}]);
+        assert.equal(offered[0].options.jobId,offered[1].options.jobId);
+        assert.equal(offered[0].options.removeOnFail,false);
+        assert.equal((await view(work)).status,'QUEUED');
+
         expiry=new Date(Date.now()+60_000).toISOString();
         permitted=false;
         assert.equal(await runtime.runTurn({exportId:work.exportId}),'DEFER');
