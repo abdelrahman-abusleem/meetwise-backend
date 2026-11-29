@@ -1,0 +1,536 @@
+// Exercises actual PostgreSQL SQL using the lockfile's optional PGlite engine.
+// This is not the Docker/Redis E2E suite or a multi-connection locking test.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { readFileSync, readdirSync } = require('node:fs');
+const path = require('node:path');
+const { PGlite } = require('@electric-sql/pglite');
+const {
+  PostgresAnalysisRunLeaseStore,
+} = require('../../libs/meetings/src/infrastructure/analysis/postgres-analysis-run-lease.store.ts');
+const {
+  PostgresAnalysisSuccessSettlementStore,
+} = require('../../libs/meetings/src/infrastructure/analysis/postgres-analysis-success-settlement.store.ts');
+
+const root = path.resolve(__dirname, '../../prisma/migrations');
+const migration = '20261129000000_analysis_finished_outbox';
+const sql = (name) =>
+  readFileSync(path.join(root, name, 'migration.sql'), 'utf8');
+const versions = readdirSync(root)
+  .filter((name) => /^\d/.test(name))
+  .sort();
+const hash = '1'.repeat(64),
+  fingerprint = '2'.repeat(64);
+async function legacyDatabase() {
+  const db = new PGlite();
+  try {
+    for (const name of versions) {
+      if (name === migration) break;
+      await db.exec(sql(name));
+    }
+    return db;
+  } catch (error) {
+    await db.close();
+    throw error;
+  }
+}
+function client(db) {
+  const statement = (parts) =>
+    parts.reduce((text, part, i) => text + (i ? '$' + i : '') + part, '');
+  return {
+    async $queryRaw(parts, ...values) {
+      return (await db.query(statement(parts), values)).rows;
+    },
+    async $executeRaw(parts, ...values) {
+      return (await db.query(statement(parts), values)).affectedRows;
+    },
+  };
+}
+function runner(db) {
+  return {
+    ...client(db),
+    $transaction: (work) => db.transaction((tx) => work(client(tx))),
+  };
+}
+async function seed(db) {
+  const userId = randomUUID(),
+    meetingId = randomUUID(),
+    botId = randomUUID(),
+    transcriptId = randomUUID(),
+    segmentId = randomUUID(),
+    eventId = randomUUID(),
+    runId = randomUUID(),
+    attemptId = randomUUID();
+  await db.transaction(async (tx) => {
+    await tx.exec('SET CONSTRAINTS ALL DEFERRED');
+    await tx.query(
+      "INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES($1,$2,'Synthetic owner','OWNER','unusable',clock_timestamp())",
+      [userId, userId + '@example.invalid'],
+    );
+    await tx.query(
+      "INSERT INTO meetings(id,kind,visibility,title,created_by_id,meeting_admin_id) VALUES($1,'GENERAL','COMPANY','Synthetic meeting',$2,$2)",
+      [meetingId, userId],
+    );
+    await tx.query(
+      "INSERT INTO meeting_access(meeting_id,user_id,role) VALUES($1,$2,'MEETING_ADMIN')",
+      [meetingId, userId],
+    );
+    await tx.query(
+      'INSERT INTO bot_sessions(id,meeting_id,schedule_version) VALUES($1,$2,0)',
+      [botId, meetingId],
+    );
+    await tx.query(
+      "INSERT INTO transcript_inbox(id,meeting_id,bot_session_id,provider,provider_event_id,verified_at,verifier_version,encrypted_event) VALUES($1,$2,$3,'synthetic',$1::uuid::text,clock_timestamp(),'test','{}')",
+      [eventId, meetingId, botId],
+    );
+    await tx.query(
+      'INSERT INTO transcript_segments(id,meeting_id,bot_session_id,event_id,ordinal,start_ms,end_ms,content_hash,dedupe_hash) VALUES($1,$2,$3,$4,0,0,10,$5,$5)',
+      [segmentId, meetingId, botId, eventId, hash],
+    );
+    await tx.query(
+      "INSERT INTO transcripts(id,meeting_id,bot_session_id,revision,state,is_partial,snapshot_hash) VALUES($1,$2,$3,1,'COMPLETE',false,$4)",
+      [transcriptId, meetingId, botId, hash],
+    );
+    await tx.query(
+      'INSERT INTO transcript_revision_segments(transcript_id,meeting_id,segment_id,ordinal) VALUES($1,$2,$3,0)',
+      [transcriptId, meetingId, segmentId],
+    );
+    await tx.query(
+      "INSERT INTO analysis_runs(id,meeting_id,transcript_id,transcript_revision,transcript_snapshot_hash,input_fingerprint,template_version,prompt_version,schema_version,model_id,analysis_language) VALUES($1,$2,$3,1,$4,$5,'test-template','test-prompt','test-schema','synthetic-no-provider','en')",
+      [runId, meetingId, transcriptId, hash, fingerprint],
+    );
+  });
+  return { runId, meetingId, transcriptId, segmentId, attemptId };
+}
+async function claim(db, f) {
+  const lease = new PostgresAnalysisRunLeaseStore({
+    runner: runner(db),
+    leaseSeconds: 60,
+  });
+  assert.equal(
+    (
+      await lease.claimQueuedRun({
+        runId: f.runId,
+        attemptId: f.attemptId,
+        expectedVersion: 0,
+      })
+    ).claimed,
+    true,
+  );
+  assert.equal(
+    (
+      await lease.persistRepairCall({
+        runId: f.runId,
+        attemptId: f.attemptId,
+        expectedVersion: 1,
+        expectedRepairCount: 0,
+        repairCountAfter: 1,
+      })
+    ).persisted,
+    true,
+  );
+  return {
+    runId: f.runId,
+    attemptId: f.attemptId,
+    expectedVersion: 2,
+    outcome: 'VALIDATED',
+  };
+}
+function protectedOutput(identity, f, outcome = 'VALIDATED') {
+  assert.equal(identity.transcriptRevision, 1);
+  assert.equal(identity.snapshotHash, hash);
+  assert.equal(identity.inputFingerprint, fingerprint);
+  return {
+    ...identity,
+    outcome,
+    schemaValidated: true,
+    repairPhaseConcluded: true,
+    items: [
+      {
+        kind: 'DECISION',
+        titleRef: randomUUID(),
+        bodyRef: randomUUID(),
+        schemaValidated: true,
+        evidence: [
+          { segmentId: f.segmentId, quoteRef: randomUUID(), verified: true },
+        ],
+      },
+    ],
+  };
+}
+function settlement(db, f, change = (output) => output, outcome = 'VALIDATED') {
+  let calls = 0;
+  return {
+    get calls() {
+      return calls;
+    },
+    store: new PostgresAnalysisSuccessSettlementStore(runner(db), {
+      async resolve(read, identity) {
+        calls++;
+        assert.equal(read.$executeRaw, undefined);
+        return change(protectedOutput(identity, f, outcome));
+      },
+    }),
+  };
+}
+async function rows(db, query, values = []) {
+  return (await db.query(query, values)).rows;
+}
+async function assertUnsettled(db, f) {
+  assert.deepEqual(
+    await rows(
+      db,
+      'SELECT state,version,repair_count FROM analysis_runs WHERE id=$1',
+      [f.runId],
+    ),
+    [{ state: 'RUNNING', version: 2, repair_count: 1 }],
+  );
+  assert.deepEqual(
+    await rows(
+      db,
+      'SELECT command FROM analysis_run_audit WHERE run_id=$1 ORDER BY version_after',
+      [f.runId],
+    ),
+    [{ command: 'CLAIM_RUN' }, { command: 'RECORD_REPAIR' }],
+  );
+  assert.deepEqual(
+    await rows(db, 'SELECT id FROM analysis_items WHERE run_id=$1', [f.runId]),
+    [],
+  );
+}
+async function event(db, type, aggregateType, id, version, payload) {
+  await db.query(
+    'INSERT INTO outbox_events(id,type,aggregate_type,aggregate_id,aggregate_version,payload) VALUES($1,$2,$3,$4,$5,$6::jsonb)',
+    [randomUUID(), type, aggregateType, id, version, JSON.stringify(payload)],
+  );
+}
+
+test('fresh embedded database accepts every ordered migration', async () => {
+  const db = new PGlite();
+  try {
+    assert(versions.includes(migration));
+    for (const name of versions) await db.exec(sql(name));
+    assert.deepEqual(
+      await rows(
+        db,
+        "SELECT to_regclass('outbox_analysis_finished_once_idx')::text AS name",
+      ),
+      [{ name: 'outbox_analysis_finished_once_idx' }],
+    );
+    assert.deepEqual(await rows(db, 'SELECT id FROM outbox_events'), []);
+  } finally {
+    await db.close();
+  }
+});
+
+test('actual PostgreSQL migration and settlement constraints', async (t) => {
+  const db = await legacyDatabase();
+  try {
+    const meetingId = randomUUID(),
+      requestId = randomUUID(),
+      transcriptId = randomUUID();
+    const prior = [
+      ['meeting.created.v1', 0, { meetingId }],
+      ['cancellation.requested.v1', 1, { meetingId, requestId }],
+      ['cancellation.decided.v1', 1, { meetingId, requestId }],
+      ['meeting.cancelled.v1', 2, { meetingId, scheduleVersion: 1 }],
+      [
+        'transcript.revision_ready.v1',
+        3,
+        { meetingId, transcriptId, revision: 3 },
+      ],
+    ];
+    await t.test(
+      'old catalogue rejects the new type; existing rows survive additive upgrade',
+      async () => {
+        const runId = randomUUID();
+        await assert.rejects(
+          event(db, 'analysis.finished.v1', 'AnalysisRun', runId, 2, {
+            meetingId,
+            analysisRunId: runId,
+          }),
+          { code: '23514' },
+        );
+        for (const [type, version, payload] of prior)
+          await event(db, type, 'Meeting', meetingId, version, payload);
+        const before = await rows(
+          db,
+          'SELECT * FROM outbox_events ORDER BY id',
+        );
+        const preexisting = await seed(db);
+        const beforeRun = await rows(
+          db,
+          'SELECT * FROM analysis_runs WHERE id=$1',
+          [preexisting.runId],
+        );
+        await db.exec(sql(migration));
+        assert.deepEqual(
+          await rows(db, 'SELECT * FROM analysis_runs WHERE id=$1', [
+            preexisting.runId,
+          ]),
+          beforeRun,
+        );
+        assert.deepEqual(
+          await rows(db, 'SELECT * FROM outbox_events ORDER BY id'),
+          before,
+        );
+        for (const [type, version, payload] of prior) {
+          await assert.rejects(
+            event(db, type, 'Meeting', meetingId, version, {
+              ...payload,
+              content: 'synthetic',
+            }),
+            { code: '23514' },
+          );
+          await assert.rejects(
+            event(db, type, 'AnalysisRun', meetingId, version, payload),
+            { code: '23514' },
+          );
+        }
+        for (const payload of [
+          { meetingId },
+          { meetingId: null, analysisRunId: runId },
+          { meetingId, analysisRunId: randomUUID() },
+          { meetingId, analysisRunId: runId, content: 'synthetic' },
+        ])
+          await assert.rejects(
+            event(db, 'analysis.finished.v1', 'AnalysisRun', runId, 2, payload),
+            { code: '23514' },
+          );
+        await assert.rejects(
+          event(db, 'analysis.finished.v1', 'Meeting', runId, 2, {
+            meetingId,
+            analysisRunId: runId,
+          }),
+          { code: '23514' },
+        );
+        await assert.rejects(
+          event(db, 'analysis.requested.v1', 'AnalysisRun', runId, 2, {
+            meetingId,
+            analysisRunId: runId,
+          }),
+          { code: '23514' },
+        );
+      },
+    );
+    let accepted;
+    await t.test(
+      'claim, repair, persist pending item/evidence and ID-only event; reject replay',
+      async () => {
+        const f = await seed(db),
+          request = await claim(db, f),
+          s = settlement(db, f);
+        assert.deepEqual(await s.store.settleRun(request), {
+          settled: true,
+          refusal: null,
+          run: { id: f.runId, status: 'VALIDATED', repairCount: 1 },
+        });
+        assert.equal(s.calls, 1);
+        assert.equal((await s.store.settleRun(request)).settled, false);
+        assert.equal(s.calls, 1);
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT state,version,attempt_id,leased_until FROM analysis_runs WHERE id=$1',
+            [f.runId],
+          ),
+          [
+            {
+              state: 'VALIDATED',
+              version: 3,
+              attempt_id: null,
+              leased_until: null,
+            },
+          ],
+        );
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT status,schema_fields_validated FROM analysis_items WHERE run_id=$1',
+            [f.runId],
+          ),
+          [{ status: 'PENDING', schema_fields_validated: true }],
+        );
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT e.verification_status FROM item_evidence e JOIN analysis_items i ON i.id=e.item_id WHERE i.run_id=$1',
+            [f.runId],
+          ),
+          [{ verification_status: 'VERIFIED' }],
+        );
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT payload,aggregate_version FROM outbox_events WHERE aggregate_id=$1',
+            [f.runId],
+          ),
+          [
+            {
+              payload: { analysisRunId: f.runId, meetingId: f.meetingId },
+              aggregate_version: 3,
+            },
+          ],
+        );
+        accepted = f;
+      },
+    );
+    await t.test(
+      'NEEDS_REVIEW preserves unverified evidence without auto-approval',
+      async () => {
+        const f = await seed(db),
+          request = { ...(await claim(db, f)), outcome: 'NEEDS_REVIEW' };
+        const s = settlement(
+          db,
+          f,
+          (o) => {
+            o.schemaValidated = false;
+            o.items[0].schemaValidated = false;
+            o.items[0].evidence[0].verified = false;
+            return o;
+          },
+          request.outcome,
+        );
+        assert.equal((await s.store.settleRun(request)).settled, true);
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT i.status,i.schema_fields_validated,e.verification_status FROM analysis_items i JOIN item_evidence e ON e.item_id=i.id WHERE i.run_id=$1',
+            [f.runId],
+          ),
+          [
+            {
+              status: 'PENDING',
+              schema_fields_validated: false,
+              verification_status: 'UNVERIFIED',
+            },
+          ],
+        );
+      },
+    );
+    await t.test(
+      'stale attempt/version, expiry and missing run never call resolver',
+      async () => {
+        const f = await seed(db),
+          request = await claim(db, f),
+          s = settlement(db, f);
+        for (const bad of [
+          { ...request, attemptId: randomUUID() },
+          { ...request, expectedVersion: 1 },
+          { ...request, runId: randomUUID() },
+        ])
+          assert.equal((await s.store.settleRun(bad)).settled, false);
+        await db.query(
+          "UPDATE analysis_runs SET leased_until=clock_timestamp()-INTERVAL '1 second' WHERE id=$1",
+          [f.runId],
+        );
+        assert.equal((await s.store.settleRun(request)).settled, false);
+        assert.equal(s.calls, 0);
+        await assertUnsettled(db, f);
+      },
+    );
+    await t.test(
+      'lease expiry during protected resolution is fenced by second database CAS',
+      async () => {
+        const f = await seed(db),
+          request = await claim(db, f);
+        await db.query(
+          "UPDATE analysis_runs SET leased_until=clock_timestamp()+INTERVAL '1 second' WHERE id=$1",
+          [f.runId],
+        );
+        let called = false;
+        const store = new PostgresAnalysisSuccessSettlementStore(runner(db), {
+          async resolve(read, identity) {
+            called = true;
+            await read.$queryRaw`SELECT pg_sleep(1.15)`;
+            return protectedOutput(identity, f);
+          },
+        });
+        assert.equal((await store.settleRun(request)).settled, false);
+        assert.equal(called, true);
+        await assertUnsettled(db, f);
+      },
+    );
+    await t.test(
+      'output identity, validation and plaintext reference are rejected before writes',
+      async () => {
+        const f = await seed(db),
+          request = await claim(db, f);
+        for (const change of [
+          (o) => ({ ...o, transcriptId: randomUUID() }),
+          (o) => ({ ...o, inputFingerprint: '3'.repeat(64) }),
+          (o) => ({ ...o, schemaValidated: false }),
+          (o) => {
+            o.items[0].titleRef = 'raw synthetic text';
+            return o;
+          },
+          (o) => {
+            o.items[0].evidence[0].verified = false;
+            return o;
+          },
+        ]) {
+          await assert.rejects(
+            settlement(db, f, change).store.settleRun(request),
+            /analysis-settlement-output-unavailable/,
+          );
+          await assertUnsettled(db, f);
+        }
+      },
+    );
+    await t.test(
+      'cross-revision FK and duplicate outbox event roll back all changes',
+      async () => {
+        const f = await seed(db),
+          request = await claim(db, f);
+        await assert.rejects(
+          settlement(db, f, (o) => {
+            o.items[0].evidence[0].segmentId = accepted.segmentId;
+            return o;
+          }).store.settleRun(request),
+          { code: '23503' },
+        );
+        await assertUnsettled(db, f);
+        await event(db, 'analysis.finished.v1', 'AnalysisRun', f.runId, 3, {
+          meetingId: f.meetingId,
+          analysisRunId: f.runId,
+        });
+        await assert.rejects(settlement(db, f).store.settleRun(request), {
+          code: '23505',
+        });
+        await assertUnsettled(db, f);
+      },
+    );
+    await t.test(
+      'embedded backup and restore retain settled state, protected refs and event',
+      async () => {
+        const saved = await db.dumpDataDir('gzip');
+        const restored = new PGlite({ loadDataDir: saved });
+        try {
+          assert.deepEqual(
+            await rows(
+              restored,
+              'SELECT state,version FROM analysis_runs WHERE id=$1',
+              [accepted.runId],
+            ),
+            [{ state: 'VALIDATED', version: 3 }],
+          );
+          for (const table of [
+            'analysis_items',
+            'item_evidence',
+            'analysis_run_audit',
+            'outbox_events',
+          ])
+            assert.deepEqual(
+              await rows(restored, `SELECT * FROM ${table} ORDER BY id`),
+              await rows(db, `SELECT * FROM ${table} ORDER BY id`),
+            );
+        } finally {
+          await restored.close();
+        }
+      },
+    );
+  } finally {
+    await db.close();
+  }
+});

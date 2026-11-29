@@ -9,6 +9,7 @@
     "outDir": "../dist-analysis-run-postgres"
   },
   "include": [
-    "../libs/meetings/src/infrastructure/analysis/postgres-analysis-run-lease.store.ts"
+    "../libs/meetings/src/infrastructure/analysis/postgres-analysis-run-lease.store.ts",
+    "../libs/meetings/src/infrastructure/analysis/postgres-analysis-success-settlement.store.ts"
   ]
 }
