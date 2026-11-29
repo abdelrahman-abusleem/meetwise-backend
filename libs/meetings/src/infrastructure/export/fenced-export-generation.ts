@@ -31,7 +31,12 @@ export interface ExportVerifiedWriter {
     claim: ExportExecutionClaim,
     bytes: Uint8Array,
   ): Promise<
-    | { readonly outcome: 'VERIFIED'; readonly artifact: VerifiedExportArtifact }
+    | {
+        readonly outcome: 'VERIFIED';
+        readonly exportId: string;
+        readonly storageRef: string;
+        readonly artifact: VerifiedExportArtifact;
+      }
     | { readonly outcome: 'DECLINED' }
     | { readonly outcome: 'UNKNOWN_EFFECT' }
   >;
@@ -129,6 +134,7 @@ export class ExportSourceCommitment {
         ]),
       )
       .digest('hex');
+    Object.freeze(rows);
     return Object.freeze({ fingerprint, rows });
   }
 }
@@ -175,10 +181,15 @@ export class FencedExportGeneration {
     )
       throw new Error(INVALID);
 
+    let snapshot: ExportPinnedSnapshot | null;
+    try {
+      snapshot = await this.source.load(claim);
+    } catch {
+      return 'RECONCILIATION_REQUIRED';
+    }
+    if (!snapshot) return this.failKnown(command);
     let bytes: Buffer;
     try {
-      const snapshot = await this.source.load(claim);
-      if (!snapshot) return this.failKnown(command);
       const bound = this.commitment.bind(claim, snapshot);
       if (bound.fingerprint !== claim.sourceFingerprint)
         return this.failKnown(command);
@@ -210,6 +221,8 @@ export class FencedExportGeneration {
     if (result.outcome === 'DECLINED') return this.failKnown(command);
     if (
       result.outcome !== 'VERIFIED' ||
+      result.exportId !== claim.exportId ||
+      result.storageRef !== claim.exportId ||
       result.artifact?.byteSize !== artifact.byteSize ||
       result.artifact.contentSha256 !== artifact.contentSha256
     )

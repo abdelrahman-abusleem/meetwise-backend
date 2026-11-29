@@ -2795,8 +2795,8 @@ test('durable export execution fences READY and FAILED by current attempt and so
           published++;
           artifactBytes=Buffer.from(bytes);
           if(mode==='THROW') throw Error('synthetic ambiguous storage effect');
-          if(mode!=='VERIFIED'&&mode!=='MISMATCH')return {outcome:mode};
-          return {outcome:'VERIFIED',artifact:{
+          if(!['VERIFIED','MISMATCH','FOREIGN'].includes(mode))return {outcome:mode};
+          return {outcome:'VERIFIED',exportId:_claim.exportId,storageRef:mode==='FOREIGN'?randomUUID():_claim.exportId,artifact:{
             byteSize:String(bytes.byteLength),
             contentSha256:mode==='MISMATCH'?'0'.repeat(64):createHash('sha256').update(bytes).digest('hex'),
           }};
@@ -2815,7 +2815,7 @@ test('durable export execution fences READY and FAILED by current attempt and so
       assert.equal((await view(changed)).status,'FAILED');
       assert.equal(published,1);
       loaded=snapshot;
-      for (const outcome of ['UNKNOWN_EFFECT','MISMATCH','THROW']) {
+      for (const outcome of ['UNKNOWN_EFFECT','MISMATCH','FOREIGN','THROW']) {
         mode=outcome;
         const unknown=await job();
         assert.equal(await execute(unknown),'RECONCILIATION_REQUIRED');
