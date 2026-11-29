@@ -2827,6 +2827,62 @@ test('durable export execution fences READY and FAILED by current attempt and so
       assert.equal(await execute(declined),'FAILED');
       assert.equal((await view(declined)).status,'FAILED');
     });
+
+    await t.test('encrypted delivery preauthorizes, authenticates durable bytes and rechecks revocation before audit', async () => {
+      const {mkdtemp,rm,readFile} = require('node:fs/promises');
+      const {tmpdir} = require('node:os');
+      const {createHash} = require('node:crypto');
+      const {EncryptedLocalExportStore} = require('../../libs/meetings/src/infrastructure/export/encrypted-local-export-store.ts');
+      const {EncryptedAuditedExportDelivery} = require('../../libs/meetings/src/infrastructure/export/encrypted-audited-export-delivery.ts');
+      const familyId = randomUUID();
+      await db.query("INSERT INTO auth_sessions(id,user_id,refresh_hash,token_version,expires_at,updated_at) VALUES($1,$2,$1::uuid::text,0,clock_timestamp()+INTERVAL '1 hour',clock_timestamp())",[familyId,actorId]);
+      const input = await job();
+      const claim = await store.claim(input);
+      assert(claim);
+      const directory = await mkdtemp(path.join(tmpdir(),'mw-encrypted-delivery-'));
+      try {
+        const key = Buffer.alloc(32,23);
+        const storage = new EncryptedLocalExportStore({rootDirectory:directory,maxBytes:1024,keys:{activeVersion:()=> 'test-v1',keyFor:()=>key}});
+        const bytes = Buffer.from('synthetic encrypted delivery');
+        const written = await storage.publish(claim,bytes);
+        assert.equal(written.outcome,'VERIFIED');
+        assert.equal(await store.ready(command(input,{artifact:written.artifact})),true);
+        assert(!(await readFile(path.join(directory,input.exportId),'utf8')).includes(bytes.toString()));
+        let permitted = false, reads = 0, revoke = false;
+        const audit = new PostgresExportDownloadStore(runner(db),{
+          async verifyCurrentSource(_read,actor,facts) {
+            assert.equal(actor.actorId,actorId);
+            assert.deepEqual(facts.execution,claim);
+            return permitted;
+          },
+        });
+        const delivery = new EncryptedAuditedExportDelivery(audit,{
+          async read(binding) {
+            reads++;
+            const plaintext = await storage.read(binding);
+            if(revoke) await db.query('UPDATE auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1',[familyId]);
+            return plaintext;
+          },
+        });
+        const actor = {actorId,familyId,tokenVersion:0,exportId:input.exportId};
+        const count = async()=> (await rows(db,'SELECT id FROM export_download_audit WHERE export_id=$1',[input.exportId])).length;
+        assert.equal(await delivery.deliver(actor),null);
+        assert.equal(reads,0);
+        permitted=true;
+        const result=await delivery.deliver(actor);
+        assert.deepEqual(Buffer.from(result.bytes),bytes);
+        assert.equal(result.metadata.contentSha256,createHash('sha256').update(bytes).digest('hex'));
+        assert.equal(await count(),1);
+        revoke=true;
+        assert.equal(await delivery.deliver(actor),null);
+        assert.equal(await count(),1);
+        const before=reads;
+        assert.equal(await delivery.deliver(actor),null);
+        assert.equal(reads,before);
+      } finally {
+        await rm(directory,{recursive:true,force:true});
+      }
+    });
   } finally {
     await db.close();
   }

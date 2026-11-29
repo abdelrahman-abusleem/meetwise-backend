@@ -3,6 +3,7 @@ import type {
   ExportKind,
   ExportFormat,
 } from '../../application/export-request.repository';
+import type { ExportExecutionClaim } from './postgres-export-execution.store';
 
 export interface ExportDownloadSqlClient {
   $queryRaw(
@@ -42,6 +43,7 @@ export interface ExportDownloadSourceFacts extends VerifiedExportArtifact {
   readonly storageRef: string;
   readonly canReadTranscript: boolean;
   readonly expiresAt: string;
+  readonly execution?: ExportExecutionClaim;
 }
 // Required local binding: verify the exact pinned source and current purpose
 // ACL, locking authorization/source records in the SAME transaction. No I/O.
@@ -110,116 +112,34 @@ export class PostgresExportDownloadStore {
   async authorizeAndAudit(
     input: ExportDownloadIdentity,
     verified: VerifiedExportArtifact,
+    expectedExecution?: ExportExecutionClaim,
   ): Promise<AuditedExportDownload | null> {
     if (
-      !input ||
-      ![input.actorId, input.familyId, input.exportId].every(id) ||
-      !Number.isSafeInteger(input.tokenVersion) ||
-      input.tokenVersion < 0 ||
-      input.tokenVersion > 2147483647 ||
       !verified ||
       !size(verified.byteSize) ||
       !digest(verified.contentSha256)
     )
       throw new Error(INVALID);
-    const actor = Object.freeze({
-      actorId: input.actorId,
-      familyId: input.familyId,
-      tokenVersion: input.tokenVersion,
-      exportId: input.exportId,
-    });
+    const actor = this.actor(input);
     const artifact = Object.freeze({
       byteSize: verified.byteSize,
       contentSha256: verified.contentSha256,
     });
+    const expected = expectedExecution
+      ? Object.freeze({ ...expectedExecution })
+      : undefined;
     return this.runner.$transaction(async (tx) => {
-      const session = one(
-        await tx.$queryRaw`SELECT id FROM auth_sessions WHERE id=${actor.familyId}::uuid AND user_id=${actor.actorId}::uuid AND token_version=${actor.tokenVersion} AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE`,
-      );
-      if (!session) return null;
-      if (session.id !== actor.familyId) throw new Error(CORRUPT);
-      const user = one(
-        await tx.$queryRaw`SELECT id FROM users WHERE id=${actor.actorId}::uuid AND is_active AND NOT must_change_password AND token_version=${actor.tokenVersion} FOR UPDATE`,
-      );
-      if (!user) return null;
-      if (user.id !== actor.actorId) throw new Error(CORRUPT);
-      const link = one(
-        await tx.$queryRaw`SELECT meeting_id AS "meetingId" FROM export_requests WHERE id=${actor.exportId}::uuid AND requester_id=${actor.actorId}::uuid`,
-      );
-      if (!link) return null;
-      if (!id(link.meetingId)) throw new Error(CORRUPT);
-      const meetingId = link.meetingId;
-      const meeting = one(
-        await tx.$queryRaw`SELECT id,kind,department_id AS "departmentId",visibility FROM meetings WHERE id=${meetingId}::uuid FOR UPDATE`,
-      );
-      if (!meeting || meeting.id !== meetingId) throw new Error(CORRUPT);
+      const facts = await this.authorize(tx, actor, expected !== undefined);
       if (
-        (meeting.kind !== 'TECH' && meeting.kind !== 'SALES') ||
-        !id(meeting.departmentId) ||
-        (meeting.visibility !== 'PRIVATE' &&
-          meeting.visibility !== 'DEPARTMENT')
+        !facts ||
+        facts.byteSize !== artifact.byteSize ||
+        facts.contentSha256 !== artifact.contentSha256 ||
+        (expected &&
+          (!facts.execution ||
+            !this.sameExecution(facts.execution, expected)))
       )
         return null;
-      const membership = one(
-        await tx.$queryRaw`SELECT id FROM department_memberships WHERE department_id=${meeting.departmentId}::uuid AND user_id=${actor.actorId}::uuid AND revoked_at IS NULL FOR UPDATE`,
-      );
-      if (!membership) return null;
-      if (!id(membership.id)) throw new Error(CORRUPT);
-      const access = one(
-        await tx.$queryRaw`SELECT user_id AS "actorId",can_read_transcript AS "canReadTranscript" FROM meeting_access WHERE meeting_id=${meetingId}::uuid AND user_id=${actor.actorId}::uuid FOR UPDATE`,
-      );
-      if (
-        access &&
-        (access.actorId !== actor.actorId ||
-          typeof access.canReadTranscript !== 'boolean')
-      )
-        throw new Error(CORRUPT);
-      if (meeting.visibility === 'PRIVATE' && !access) return null;
-      const stored = one(
-        await tx.$queryRaw`SELECT id,kind,format,storage_key AS "storageRef",content_type AS "contentType",byte_size::text AS "byteSize",content_sha256 AS "contentSha256",expires_at AS "expiresAt" FROM export_requests WHERE id=${actor.exportId}::uuid AND meeting_id=${meetingId}::uuid AND requester_id=${actor.actorId}::uuid AND status='READY' AND expires_at>clock_timestamp() FOR UPDATE`,
-      );
-      if (!stored) return null;
-      if (
-        stored.id !== actor.exportId ||
-        !kind(stored.kind) ||
-        !format(stored.format) ||
-        stored.storageRef !== actor.exportId ||
-        stored.contentType !== mime[stored.format] ||
-        !size(stored.byteSize) ||
-        !digest(stored.contentSha256) ||
-        !(stored.expiresAt instanceof Date) ||
-        !Number.isFinite(stored.expiresAt.getTime())
-      )
-        throw new Error(CORRUPT);
-      if (
-        stored.byteSize !== artifact.byteSize ||
-        stored.contentSha256 !== artifact.contentSha256 ||
-        (stored.kind === 'TRANSCRIPT' && access?.canReadTranscript !== true)
-      )
-        return null;
-      const facts: ExportDownloadSourceFacts = Object.freeze({
-        exportId: actor.exportId,
-        meetingId,
-        departmentId: meeting.departmentId,
-        meetingKind: meeting.kind,
-        visibility: meeting.visibility,
-        kind: stored.kind,
-        format: stored.format,
-        storageRef: actor.exportId,
-        byteSize: artifact.byteSize,
-        contentSha256: artifact.contentSha256,
-        contentType: stored.contentType,
-        canReadTranscript: access?.canReadTranscript === true,
-        expiresAt: stored.expiresAt.toISOString(),
-      });
-      if (
-        (await this.admission.verifyCurrentSource(
-          { $queryRaw: (q, ...v) => tx.$queryRaw(q, ...v) },
-          actor,
-          facts,
-        )) !== true
-      )
-        return null;
+      const meetingId = facts.meetingId;
       const auditId = randomUUID();
       const count =
         await tx.$executeRaw`INSERT INTO export_download_audit(id,export_id,meeting_id,requester_id)
@@ -241,5 +161,165 @@ export class PostgresExportDownloadStore {
         expiresAt: facts.expiresAt,
       });
     });
+  }
+
+  async resolveEncryptedBinding(
+    input: ExportDownloadIdentity,
+  ): Promise<ExportExecutionClaim | null> {
+    const actor = this.actor(input);
+    return this.runner.$transaction(async (tx) => {
+      const facts = await this.authorize(tx, actor, true);
+      if (!facts?.execution) return null;
+      const current = one(
+        await tx.$queryRaw`SELECT e.id FROM export_requests e JOIN auth_sessions s ON s.user_id=e.requester_id WHERE e.id=${actor.exportId}::uuid AND e.status='READY' AND e.expires_at>clock_timestamp() AND s.id=${actor.familyId}::uuid AND s.token_version=${actor.tokenVersion} AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()`,
+      );
+      if (!current) return null;
+      if (current.id !== actor.exportId) throw new Error(CORRUPT);
+      return facts.execution;
+    });
+  }
+
+  private actor(input: ExportDownloadIdentity): ExportDownloadIdentity {
+    if (
+      !input ||
+      ![input.actorId, input.familyId, input.exportId].every(id) ||
+      !Number.isSafeInteger(input.tokenVersion) ||
+      input.tokenVersion < 0 ||
+      input.tokenVersion > 2147483647
+    )
+      throw new Error(INVALID);
+    return Object.freeze({
+      actorId: input.actorId,
+      familyId: input.familyId,
+      tokenVersion: input.tokenVersion,
+      exportId: input.exportId,
+    });
+  }
+
+  private sameExecution(
+    left: ExportExecutionClaim,
+    right: ExportExecutionClaim,
+  ): boolean {
+    return (
+      left.exportId === right.exportId &&
+      left.attemptId === right.attemptId &&
+      left.meetingId === right.meetingId &&
+      left.requesterId === right.requesterId &&
+      left.kind === right.kind &&
+      left.format === right.format &&
+      left.sourceFingerprint === right.sourceFingerprint
+    );
+  }
+
+  private async authorize(
+    tx: ExportDownloadSqlClient,
+    actor: ExportDownloadIdentity,
+    encrypted: boolean,
+  ): Promise<ExportDownloadSourceFacts | null> {
+    const session = one(
+      await tx.$queryRaw`SELECT id FROM auth_sessions WHERE id=${actor.familyId}::uuid AND user_id=${actor.actorId}::uuid AND token_version=${actor.tokenVersion} AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE`,
+    );
+    if (!session) return null;
+    if (session.id !== actor.familyId) throw new Error(CORRUPT);
+    const user = one(
+      await tx.$queryRaw`SELECT id FROM users WHERE id=${actor.actorId}::uuid AND is_active AND NOT must_change_password AND token_version=${actor.tokenVersion} FOR UPDATE`,
+    );
+    if (!user) return null;
+    if (user.id !== actor.actorId) throw new Error(CORRUPT);
+    const link = one(
+      await tx.$queryRaw`SELECT meeting_id AS "meetingId" FROM export_requests WHERE id=${actor.exportId}::uuid AND requester_id=${actor.actorId}::uuid`,
+    );
+    if (!link) return null;
+    if (!id(link.meetingId)) throw new Error(CORRUPT);
+    const meetingId = link.meetingId;
+    const meeting = one(
+      await tx.$queryRaw`SELECT id,kind,department_id AS "departmentId",visibility FROM meetings WHERE id=${meetingId}::uuid FOR UPDATE`,
+    );
+    if (!meeting || meeting.id !== meetingId) throw new Error(CORRUPT);
+    if (
+      (meeting.kind !== 'TECH' && meeting.kind !== 'SALES') ||
+      !id(meeting.departmentId) ||
+      (meeting.visibility !== 'PRIVATE' &&
+        meeting.visibility !== 'DEPARTMENT')
+    )
+      return null;
+    const membership = one(
+      await tx.$queryRaw`SELECT id FROM department_memberships WHERE department_id=${meeting.departmentId}::uuid AND user_id=${actor.actorId}::uuid AND revoked_at IS NULL FOR UPDATE`,
+    );
+    if (!membership) return null;
+    if (!id(membership.id)) throw new Error(CORRUPT);
+    const access = one(
+      await tx.$queryRaw`SELECT user_id AS "actorId",can_read_transcript AS "canReadTranscript" FROM meeting_access WHERE meeting_id=${meetingId}::uuid AND user_id=${actor.actorId}::uuid FOR UPDATE`,
+    );
+    if (
+      access &&
+      (access.actorId !== actor.actorId ||
+        typeof access.canReadTranscript !== 'boolean')
+    )
+      throw new Error(CORRUPT);
+    if (meeting.visibility === 'PRIVATE' && !access) return null;
+    const stored = one(
+      await tx.$queryRaw`SELECT id,kind,format,storage_key AS "storageRef",content_type AS "contentType",byte_size::text AS "byteSize",content_sha256 AS "contentSha256",expires_at AS "expiresAt" FROM export_requests WHERE id=${actor.exportId}::uuid AND meeting_id=${meetingId}::uuid AND requester_id=${actor.actorId}::uuid AND status='READY' AND expires_at>clock_timestamp() FOR UPDATE`,
+    );
+    if (!stored) return null;
+    if (
+      stored.id !== actor.exportId ||
+      !kind(stored.kind) ||
+      !format(stored.format) ||
+      stored.storageRef !== actor.exportId ||
+      stored.contentType !== mime[stored.format] ||
+      !size(stored.byteSize) ||
+      !digest(stored.contentSha256) ||
+      !(stored.expiresAt instanceof Date) ||
+      !Number.isFinite(stored.expiresAt.getTime())
+    )
+      throw new Error(CORRUPT);
+    if (
+      stored.kind === 'TRANSCRIPT' && access?.canReadTranscript !== true
+    )
+      return null;
+    let execution: ExportExecutionClaim | undefined;
+    if (encrypted) {
+      const attempt = one(
+        await tx.$queryRaw`SELECT attempt_id AS "attemptId",source_fingerprint AS "sourceFingerprint" FROM export_execution_attempts WHERE export_id=${actor.exportId}::uuid FOR SHARE`,
+      );
+      if (!attempt) return null;
+      if (!id(attempt.attemptId) || !digest(attempt.sourceFingerprint))
+        throw new Error(CORRUPT);
+      execution = Object.freeze({
+        exportId: actor.exportId,
+        attemptId: attempt.attemptId,
+        meetingId,
+        requesterId: actor.actorId,
+        kind: stored.kind,
+        format: stored.format,
+        sourceFingerprint: attempt.sourceFingerprint,
+      });
+    }
+    const facts: ExportDownloadSourceFacts = Object.freeze({
+      exportId: actor.exportId,
+      meetingId,
+      departmentId: meeting.departmentId,
+      meetingKind: meeting.kind,
+      visibility: meeting.visibility,
+      kind: stored.kind,
+      format: stored.format,
+      storageRef: actor.exportId,
+      byteSize: stored.byteSize,
+      contentSha256: stored.contentSha256,
+      contentType: stored.contentType,
+      canReadTranscript: access?.canReadTranscript === true,
+      expiresAt: stored.expiresAt.toISOString(),
+      ...(execution ? { execution } : {}),
+    });
+    if (
+      (await this.admission.verifyCurrentSource(
+        { $queryRaw: (q, ...v) => tx.$queryRaw(q, ...v) },
+        actor,
+        facts,
+      )) !== true
+    )
+      return null;
+    return facts;
   }
 }
