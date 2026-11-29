@@ -1,4 +1,5 @@
 import { migrate as migrateProcess } from './migration-process.cjs';
+import { expectedCancellationUpgradeSnapshot } from './cancellation-upgrade-snapshot.cjs';
 import { SESSION_SETUP_TIMEOUT_MS } from '../e2e-budgets.cjs';
 export { SESSION_SETUP_TIMEOUT_MS };
 import assert from 'node:assert/strict';
@@ -642,9 +643,10 @@ export async function rehearseCancellationUpgrade(
         databaseUrl(names[0]),
         path.join(folder, 'upgrade-migrate.log'),
       );
+      const expectedAfter = expectedCancellationUpgradeSnapshot(before);
       assert.deepEqual(
         (await pool.query<{ data: unknown }>(snapshotSql)).rows[0].data,
-        before,
+        expectedAfter,
       );
       const client = await pool.connect();
       try {
@@ -671,7 +673,7 @@ export async function rehearseCancellationUpgrade(
       }
       assert.deepEqual(
         (await pool.query<{ data: unknown }>(snapshotSql)).rows[0].data,
-        before,
+        expectedAfter,
       );
       writeFileSync(
         path.join(folder, 'migration-evidence.json'),
