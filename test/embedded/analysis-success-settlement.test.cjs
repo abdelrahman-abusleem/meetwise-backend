@@ -2671,3 +2671,108 @@ test('encrypted failure reason binds to exact attempt and version and settles wi
     await db.close();
   }
 });
+
+test('durable export execution fences READY and FAILED by current attempt and source', async (t) => {
+  const { PostgresExportExecutionStore } = require('../../libs/meetings/src/infrastructure/export/postgres-export-execution.store.ts');
+  const db = await legacyDatabase();
+  try {
+    for (const name of versions) if (name >= migration) await db.exec(sql(name));
+    const actorId = randomUUID(), departmentId = randomUUID(), meetingId = randomUUID();
+    await db.transaction(async (tx) => {
+      await tx.exec('SET CONSTRAINTS ALL DEFERRED');
+      await tx.query("INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES($1,$2,'Synthetic creator','MEMBER','unusable',clock_timestamp())", [actorId, actorId + '@example.invalid']);
+      await tx.query("INSERT INTO departments(id,kind,status) VALUES($1,'TECH','ACTIVE')", [departmentId]);
+      await tx.query("INSERT INTO department_memberships(id,department_id,user_id,role) VALUES($1,$2,$3,'MEMBER')", [randomUUID(),departmentId,actorId]);
+      await tx.query("INSERT INTO meetings(id,kind,department_id,visibility,title,created_by_id,meeting_admin_id) VALUES($1,'TECH',$2,'PRIVATE','Synthetic meeting',$3,$3)", [meetingId,departmentId,actorId]);
+      await tx.query("INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES($1,$2,'MEETING_ADMIN',true)", [meetingId,actorId]);
+    });
+    const job = async () => {
+      const exportId = randomUUID();
+      await db.query("INSERT INTO export_requests(id,meeting_id,requester_id,idempotency_key,kind,format) VALUES($1,$2,$3,$1::uuid::text,'ANALYSIS','JSON')", [exportId,meetingId,actorId]);
+      return { exportId, attemptId: randomUUID() };
+    };
+    const view = async (input) => (await rows(db,'SELECT status,storage_key,content_type,byte_size::text AS byte_size,content_sha256 FROM export_requests WHERE id=$1',[input.exportId]))[0];
+    let current = 'a'.repeat(64), allowed = true, rejected = false, slow = false;
+    const admission = {
+      async readCurrentSource(read, context) {
+        assert.equal(read.$executeRaw, undefined);
+        assert.equal(context.requesterId, actorId);
+        assert.equal(context.meetingId, meetingId);
+        if (slow) await read.$queryRaw`SELECT pg_sleep(1.1)`;
+        return allowed ? { fingerprint: current, sourceItems: [{ id: 'synthetic-item', status: rejected ? 'REJECTED' : 'APPROVED' }] } : null;
+      },
+    };
+    const store = new PostgresExportExecutionStore(runner(db),admission,60);
+    const command = (attempt, overrides = {}) => ({
+      ...attempt, sourceFingerprint: 'a'.repeat(64),
+      artifact: {byteSize:'42',contentSha256:'b'.repeat(64)},
+      expiresAt: new Date(Date.now()+60_000).toISOString(), ...overrides,
+    });
+    await t.test('claim denies unapproved sources and fences the claimed export', async () => {
+      const attempt = await job();
+      allowed = false;
+      assert.equal(await store.claim(attempt),null);
+      allowed = true;
+      rejected = true;
+      assert.equal(await store.claim(attempt),null);
+      rejected = false;
+      assert.equal((await view(attempt)).status,'QUEUED');
+      assert.equal((await store.claim(attempt)).sourceFingerprint,current);
+      assert.equal(await store.claim({...attempt,attemptId:randomUUID()}),null);
+      assert.equal((await view(attempt)).status,'RUNNING');
+      assert.equal(await store.ready(command({...attempt,attemptId:randomUUID()})),false);
+      assert.equal(await store.failKnown({...attempt,attemptId:randomUUID()}),false);
+      assert.equal(await store.ready(command(attempt,{sourceFingerprint:'c'.repeat(64)})),false);
+      current = 'c'.repeat(64);
+      assert.equal(await store.ready(command(attempt)),false);
+      current = 'a'.repeat(64);
+      rejected = true;
+      assert.equal(await store.ready(command(attempt)),false);
+      rejected = false;
+      allowed = false;
+      assert.equal(await store.ready(command(attempt)),false);
+      allowed = true;
+      assert.equal(await store.ready(command(attempt,{expiresAt:new Date(Date.now()-1000).toISOString()})),false);
+      assert.equal((await view(attempt)).status,'RUNNING');
+      assert.equal(await store.ready(command(attempt)),true);
+      assert.deepEqual(await view(attempt),{status:'READY',storage_key:attempt.exportId,content_type:'application/json',byte_size:'42',content_sha256:'b'.repeat(64)});
+      assert.equal(await store.ready(command(attempt)),false);
+      assert.equal(await store.failKnown(attempt),false);
+      await assert.rejects(db.query('UPDATE export_execution_attempts SET source_fingerprint=$2 WHERE export_id=$1',[attempt.exportId,'d'.repeat(64)]),/immutable/);
+    });
+    await t.test('lease expiry during source recheck never publishes an artifact or reclaims work',async () => {
+      const attempt = await job();
+      const short = new PostgresExportExecutionStore(runner(db),admission,1);
+      assert(await short.claim(attempt));
+      slow = true;
+      assert.equal(await short.ready(command(attempt)),false);
+      slow = false;
+      assert.equal(await short.failKnown(attempt),false);
+      assert.equal(await store.claim({...attempt,attemptId:randomUUID()}),null);
+      assert.deepEqual(await view(attempt),{status:'RUNNING',storage_key:null,content_type:null,byte_size:null,content_sha256:null});
+    });
+    await t.test('a known failure is terminal and never publishes artifact metadata',async () => {
+      const attempt = await job();
+      assert(await store.claim(attempt));
+      assert.equal(await store.failKnown(attempt),true);
+      assert.equal(await store.failKnown(attempt),false);
+      assert.equal(await store.ready(command(attempt)),false);
+      assert.deepEqual(await view(attempt),{status:'FAILED',storage_key:null,content_type:null,byte_size:null,content_sha256:null});
+    });
+    await t.test('a failed claim update rolls back the durable attempt',async () => {
+      const attempt = await job();
+      const base = runner(db);
+      let writes = 0;
+      const failing = new PostgresExportExecutionStore({
+        ...base,
+        $transaction: (work) => base.$transaction(tx=>work({...tx,$executeRaw:(q,...v)=>++writes===2?Promise.reject(new Error('synthetic-update-failure')):tx.$executeRaw(q,...v)})),
+      },admission,60);
+      await assert.rejects(failing.claim(attempt),/synthetic-update-failure/);
+      assert.equal((await view(attempt)).status,'QUEUED');
+      assert.deepEqual(await rows(db,'SELECT export_id FROM export_execution_attempts WHERE export_id=$1',[attempt.exportId]),[]);
+      assert(await store.claim(attempt));
+    });
+  } finally {
+    await db.close();
+  }
+});
