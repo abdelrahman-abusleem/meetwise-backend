@@ -114,7 +114,11 @@ export class PostgresExportDownloadStore {
     verified: VerifiedExportArtifact,
     expectedExecution?: ExportExecutionClaim,
   ): Promise<AuditedExportDownload | null> {
-    if (!verified || !size(verified.byteSize) || !digest(verified.contentSha256))
+    if (
+      !verified ||
+      !size(verified.byteSize) ||
+      !digest(verified.contentSha256)
+    )
       throw new Error(INVALID);
     const actor = this.actor(input);
     const artifact = Object.freeze({
@@ -240,8 +244,7 @@ export class PostgresExportDownloadStore {
     if (
       (meeting.kind !== 'TECH' && meeting.kind !== 'SALES') ||
       !id(meeting.departmentId) ||
-      (meeting.visibility !== 'PRIVATE' &&
-        meeting.visibility !== 'DEPARTMENT')
+      (meeting.visibility !== 'PRIVATE' && meeting.visibility !== 'DEPARTMENT')
     )
       return null;
     const membership = one(
