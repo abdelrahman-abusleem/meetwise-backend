@@ -704,6 +704,7 @@ model TranscriptProcessingAudit {
 
 
 model AnalysisRun {
+ failureContents AnalysisFailureContent[]
  reanalysisSources AnalysisReanalysisRequest[] @relation("ReanalysisSource")
  reanalysisResult AnalysisReanalysisRequest? @relation("ReanalysisResult")
  @@unique([id,meetingId],map:"analysis_runs_meeting_key")
@@ -752,6 +753,17 @@ model AnalysisReanalysisRequest {
  @@id([meetingId,actorId,requestHash])
  @@unique([newRunId,meetingId])
  @@map("analysis_reanalysis_requests")
+}
+model AnalysisFailureContent {
+ id String @id @db.Uuid
+ runId String @map("run_id") @db.Uuid
+ attemptId String @map("attempt_id") @db.Uuid
+ expectedVersion Int @map("expected_version")
+ encryptedReason Json @map("encrypted_reason")
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ run AnalysisRun @relation(fields:[runId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ @@unique([runId,attemptId,expectedVersion],map:"analysis_failure_contents_identity_key")
+ @@map("analysis_failure_contents")
 }
 model AnalysisRunAudit {
  id String @id @db.Uuid

@@ -2575,3 +2575,99 @@ test('export delivery audit is creator-scoped and rechecks current purpose, arti
     await db.close();
   }
 });
+
+test('encrypted failure reason binds to exact attempt and version and settles without plaintext', async (t) => {
+  const { randomBytes } = require('node:crypto');
+  const {
+    AnalysisFailureEnvelope,
+  } = require('../../libs/meetings/src/infrastructure/analysis/analysis-failure-envelope.ts');
+  const {
+    PostgresAnalysisFailureReasonStore,
+  } = require('../../libs/meetings/src/infrastructure/analysis/postgres-analysis-failure-reason.store.ts');
+  const {
+    PostgresAnalysisFailureSettlementStore,
+  } = require('../../libs/meetings/src/infrastructure/analysis/postgres-analysis-failure-settlement.store.ts');
+  const db = await legacyDatabase();
+  try {
+    for (const name of versions) {
+      if (name >= migration) await db.exec(sql(name));
+    }
+    const key = randomBytes(32);
+    let current = 'v1';
+    const keys = new Map([['v1', key]]);
+    const envelope = new AnalysisFailureEnvelope(
+      {
+        activeVersion: () => current,
+        keyFor: (version) => keys.get(version),
+      },
+      1024,
+    );
+    const store = new PostgresAnalysisFailureReasonStore(runner(db), envelope);
+    const f = await seed(db);
+    const request = await claim(db, f);
+    const identity = {
+      runId: request.runId,
+      attemptId: request.attemptId,
+      expectedVersion: request.expectedVersion,
+    };
+    const reason = 'synthetic confidential failure';
+    let reasonRef;
+    let record;
+    await t.test('refuses stale or foreign attempts and persists only an authenticated envelope', async () => {
+      assert.equal(await store.saveReason({ ...identity, expectedVersion: 1 }, reason), null);
+      assert.equal(await store.saveReason({ ...identity, attemptId: randomUUID() }, reason), null);
+      await assert.rejects(store.saveReason(identity, ''), /unavailable/);
+      await assert.rejects(store.saveReason(identity, 'x'.repeat(1025)), /unavailable/);
+      reasonRef = await store.saveReason(identity, reason);
+      assert.equal(typeof reasonRef, 'string');
+      assert.equal(await store.saveReason(identity, reason), reasonRef);
+      await assert.rejects(store.saveReason(identity, 'different'), /conflict/);
+      [record] = await rows(db, 'SELECT id,encrypted_reason FROM analysis_failure_contents WHERE run_id=$1', [f.runId]);
+      assert.equal(record.id, reasonRef);
+      assert(!JSON.stringify(record).includes(reason));
+      assert.equal(envelope.open(record.encrypted_reason, { ...identity, reasonRef }), reason);
+      for (const binding of [
+        { ...identity, reasonRef: randomUUID() },
+        { ...identity, reasonRef, runId: randomUUID() },
+        { ...identity, reasonRef, attemptId: randomUUID() },
+        { ...identity, reasonRef, expectedVersion: 1 },
+      ]) assert.throws(() => envelope.open(record.encrypted_reason, binding), /unavailable/);
+    });
+    await t.test('key rotation and tampering fail closed without leaking content', async () => {
+      const binding = { ...identity, reasonRef };
+      current = 'v2';
+      keys.set('v2', randomBytes(32));
+      assert.equal(envelope.open(record.encrypted_reason, binding), reason);
+      keys.delete('v1');
+      assert.equal(await store.verify(runner(db), binding), false);
+      keys.set('v1', key);
+      assert.equal(await store.verify(runner(db), binding), true);
+      const changed = { ...record.encrypted_reason, tag: Buffer.alloc(16).toString('base64') };
+      assert.throws(() => envelope.open(changed, binding), /unavailable/);
+      assert.throws(() => envelope.open({ ...record.encrypted_reason, plaintext: reason }, binding), /unavailable/);
+      await assert.rejects(db.query('UPDATE analysis_failure_contents SET encrypted_reason=$2::jsonb WHERE id=$1', [reasonRef, JSON.stringify(changed)]), /immutable/);
+    });
+    await t.test('foreign ciphertext copied into a valid row cannot settle another run', async () => {
+      const other = await seed(db);
+      const claimOther = await claim(db, other);
+      const forged = randomUUID();
+      await db.query(
+        'INSERT INTO analysis_failure_contents(id,run_id,attempt_id,expected_version,encrypted_reason) VALUES($1,$2,$3,$4,$5::jsonb)',
+        [forged, other.runId, other.attemptId, claimOther.expectedVersion, JSON.stringify(record.encrypted_reason)],
+      );
+      const settle = new PostgresAnalysisFailureSettlementStore(runner(db), store);
+      await assert.rejects(settle.settleRun({ ...claimOther, outcome: 'FAILED', failureReason: forged }), /reference-unverified/);
+      await assertUnsettled(db, other);
+    });
+    await t.test('commits FAILED only after concrete cryptographic verification', async () => {
+      const settle = new PostgresAnalysisFailureSettlementStore(runner(db), store);
+      const result = await settle.settleRun({ ...identity, outcome: 'FAILED', failureReason: reasonRef });
+      assert.equal(result.settled, true);
+      assert.equal(await store.saveReason(identity, reason), null);
+      assert.deepEqual(await rows(db, 'SELECT state,failure_reason_encrypted_ref FROM analysis_runs WHERE id=$1', [f.runId]), [{ state: 'FAILED', failure_reason_encrypted_ref: reasonRef }]);
+      assert.deepEqual(await rows(db, 'SELECT id FROM outbox_events WHERE aggregate_id=$1', [f.runId]), []);
+    });
+  } finally {
+    await db.close();
+  }
+});
