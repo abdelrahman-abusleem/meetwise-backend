@@ -18,6 +18,7 @@
     "../libs/meetings/src/infrastructure/export/local-audited-export-delivery.ts",
     "../libs/meetings/src/infrastructure/export/postgres-export-expiry.store.ts",
     "../libs/meetings/src/infrastructure/export/postgres-export-execution.store.ts",
-    "../libs/meetings/src/infrastructure/export/fenced-export-generation.ts"
+    "../libs/meetings/src/infrastructure/export/fenced-export-generation.ts",
+    "../libs/meetings/src/infrastructure/export/encrypted-local-export-store.ts"
   ]
 }
