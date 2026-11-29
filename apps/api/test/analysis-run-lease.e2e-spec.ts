@@ -6,6 +6,12 @@ import {
   type AnalysisRunSqlRunner,
 } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-run-lease.store';
 import {
+  PostgresAnalysisSuccessSettlementStore,
+  type ProtectedSettlementIdentity,
+  type ProtectedSettlementOutput,
+} from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-success-settlement.store';
+import { PostgresAnalysisFailureSettlementStore } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-failure-settlement.store';
+import {
   prepareSessionDatabase,
   SESSION_SETUP_TIMEOUT_MS,
 } from '../../../test/fixtures/auth-session-database';
@@ -76,6 +82,8 @@ describe('AnalysisRun ownership persistence (owned PostgreSQL)', () => {
       meetingId = randomUUID(),
       sessionId = randomUUID(),
       transcriptId = randomUUID(),
+      segmentId = randomUUID(),
+      eventId = randomUUID(),
       runId = randomUUID();
     const connection = await pool.connect();
     try {
@@ -98,15 +106,34 @@ describe('AnalysisRun ownership persistence (owned PostgreSQL)', () => {
         [sessionId, meetingId],
       );
       await connection.query(
+        "INSERT INTO transcript_inbox(id,meeting_id,bot_session_id,provider,provider_event_id,verified_at,verifier_version,encrypted_event) VALUES($1,$2,$3,'synthetic',$1::uuid::text,clock_timestamp(),'test','{}')",
+        [eventId, meetingId, sessionId],
+      );
+      await connection.query(
+        'INSERT INTO transcript_segments(id,meeting_id,bot_session_id,event_id,ordinal,start_ms,end_ms,content_hash,dedupe_hash) VALUES($1,$2,$3,$4,0,0,10,$5,$5)',
+        [segmentId, meetingId, sessionId, eventId, '1'.repeat(64)],
+      );
+      await connection.query(
         "INSERT INTO transcripts(id,meeting_id,bot_session_id,revision,state,is_partial,snapshot_hash) VALUES($1,$2,$3,1,'COMPLETE',false,$4)",
         [transcriptId, meetingId, sessionId, '1'.repeat(64)],
+      );
+      await connection.query(
+        'INSERT INTO transcript_revision_segments(transcript_id,meeting_id,segment_id,ordinal) VALUES($1,$2,$3,0)',
+        [transcriptId, meetingId, segmentId],
       );
       await connection.query(
         "INSERT INTO analysis_runs(id,meeting_id,transcript_id,transcript_revision,transcript_snapshot_hash,input_fingerprint,template_version,prompt_version,schema_version,model_id,analysis_language) VALUES($1,$2,$3,1,$4,$5,'test-template','test-prompt','test-schema','synthetic-no-provider','en')",
         [runId, meetingId, transcriptId, '1'.repeat(64), '2'.repeat(64)],
       );
       await connection.query('COMMIT');
-      return { runId, attemptId: randomUUID(), expectedVersion: 0 };
+      return {
+        runId,
+        meetingId,
+        transcriptId,
+        segmentId,
+        attemptId: randomUUID(),
+        expectedVersion: 0,
+      };
     } catch (error) {
       await connection.query('ROLLBACK');
       throw error;
@@ -296,6 +323,190 @@ describe('AnalysisRun ownership persistence (owned PostgreSQL)', () => {
     expect(
       (
         await pool.query('SELECT id FROM analysis_run_audit WHERE run_id=$1', [
+          input.runId,
+        ])
+      ).rowCount,
+    ).toBe(0);
+  });
+
+  function output(
+    identity: ProtectedSettlementIdentity,
+    segmentId: string,
+  ): ProtectedSettlementOutput {
+    return {
+      ...identity,
+      outcome: 'VALIDATED',
+      schemaValidated: true,
+      repairPhaseConcluded: true,
+      items: [
+        {
+          kind: 'DECISION',
+          titleRef: randomUUID(),
+          bodyRef: randomUUID(),
+          schemaValidated: true,
+          evidence: [{ segmentId, quoteRef: randomUUID(), verified: true }],
+        },
+      ],
+    };
+  }
+
+  it('commits one successful settlement and ID-only outbox under concurrent attempts', async () => {
+    const input = await seed();
+    expect((await store().claimQueuedRun(input)).claimed).toBe(true);
+    let resolutions = 0;
+    const repository = new PostgresAnalysisSuccessSettlementStore(runner(), {
+      async resolve(_read, identity) {
+        resolutions++;
+        return output(identity, input.segmentId);
+      },
+    });
+    const request = {
+      runId: input.runId,
+      attemptId: input.attemptId,
+      expectedVersion: 1,
+      outcome: 'VALIDATED' as const,
+    };
+    const results = await Promise.all([
+      repository.settleRun(request),
+      repository.settleRun(request),
+    ]);
+    expect(results.filter((result) => result.settled)).toHaveLength(1);
+    expect(resolutions).toBe(1);
+    expect(
+      (
+        await pool.query(
+          'SELECT state,version,attempt_id,leased_until FROM analysis_runs WHERE id=$1',
+          [input.runId],
+        )
+      ).rows[0],
+    ).toEqual({
+      state: 'VALIDATED',
+      version: 2,
+      attempt_id: null,
+      leased_until: null,
+    });
+    expect(
+      (
+        await pool.query(
+          'SELECT i.status,e.segment_id,e.verification_status FROM analysis_items i JOIN item_evidence e ON e.item_id=i.id WHERE i.run_id=$1',
+          [input.runId],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        status: 'PENDING',
+        segment_id: input.segmentId,
+        verification_status: 'VERIFIED',
+      },
+    ]);
+    expect(
+      (
+        await pool.query(
+          'SELECT command FROM analysis_run_audit WHERE run_id=$1 ORDER BY version_after',
+          [input.runId],
+        )
+      ).rows,
+    ).toEqual([{ command: 'CLAIM_RUN' }, { command: 'SETTLE_VALIDATED' }]);
+    expect(
+      (
+        await pool.query(
+          'SELECT type,aggregate_version,payload FROM outbox_events WHERE aggregate_id=$1',
+          [input.runId],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        type: 'analysis.finished.v1',
+        aggregate_version: 2,
+        payload: {
+          analysisRunId: input.runId,
+          meetingId: input.meetingId,
+        },
+      },
+    ]);
+  });
+
+  it('rolls back successful settlement when evidence references a foreign revision', async () => {
+    const input = await seed();
+    const foreign = await seed();
+    expect((await store().claimQueuedRun(input)).claimed).toBe(true);
+    const repository = new PostgresAnalysisSuccessSettlementStore(runner(), {
+      async resolve(_read, identity) {
+        return output(identity, foreign.segmentId);
+      },
+    });
+    await expect(
+      repository.settleRun({
+        ...input,
+        expectedVersion: 1,
+        outcome: 'VALIDATED',
+      }),
+    ).rejects.toThrow();
+    expect(
+      (
+        await pool.query(
+          'SELECT state,version,attempt_id FROM analysis_runs WHERE id=$1',
+          [input.runId],
+        )
+      ).rows[0],
+    ).toEqual({
+      state: 'RUNNING',
+      version: 1,
+      attempt_id: input.attemptId,
+    });
+    for (const sql of [
+      'SELECT id FROM analysis_items WHERE run_id=$1',
+      'SELECT id FROM outbox_events WHERE aggregate_id=$1',
+    ]) {
+      expect((await pool.query(sql, [input.runId])).rowCount).toBe(0);
+    }
+    expect(
+      (
+        await pool.query('SELECT id FROM analysis_run_audit WHERE run_id=$1', [
+          input.runId,
+        ])
+      ).rowCount,
+    ).toBe(1);
+  });
+
+  it('commits one protected failure without an analysis success event under concurrent attempts', async () => {
+    const input = await seed();
+    expect((await store().claimQueuedRun(input)).claimed).toBe(true);
+    const reasonRef = randomUUID();
+    let verified = 0;
+    const repository = new PostgresAnalysisFailureSettlementStore(runner(), {
+      async verify(_read, identity) {
+        verified++;
+        return identity.reasonRef === reasonRef;
+      },
+    });
+    const request = {
+      ...input,
+      expectedVersion: 1,
+      outcome: 'FAILED' as const,
+      failureReason: reasonRef,
+    };
+    const results = await Promise.all([
+      repository.settleRun(request),
+      repository.settleRun(request),
+    ]);
+    expect(results.filter((result) => result.settled)).toHaveLength(1);
+    expect(verified).toBe(1);
+    expect(
+      (
+        await pool.query(
+          'SELECT state,version,failure_reason_encrypted_ref FROM analysis_runs WHERE id=$1',
+          [input.runId],
+        )
+      ).rows[0],
+    ).toEqual({
+      state: 'FAILED',
+      version: 2,
+      failure_reason_encrypted_ref: reasonRef,
+    });
+    expect(
+      (
+        await pool.query('SELECT id FROM outbox_events WHERE aggregate_id=$1', [
           input.runId,
         ])
       ).rowCount,
