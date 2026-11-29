@@ -1859,3 +1859,98 @@ test('protected review rejection is atomic, replayable and immutable', async () 
     await db.close();
   }
 });
+
+const {
+  PostgresReviewAuthorityStore,
+} = require('../../libs/meetings/src/infrastructure/analysis/postgres-review-authority.store.ts');
+test('review authority locks current session and explicit assignment without granting content by role', async () => {
+  const db = await legacyDatabase();
+  try {
+    for (const name of versions.filter((name) => name >= migration))
+      await db.exec(sql(name));
+    const f = await seed(db);
+    const [{ created_by_id: ownerId }] = await rows(
+      db,
+      'SELECT created_by_id FROM meetings WHERE id=$1',
+      [f.meetingId],
+    );
+    const actorId = randomUUID(),
+      familyId = randomUUID(),
+      ownerFamily = randomUUID();
+    await db.query(
+      "INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES($1,$2,'Synthetic reviewer','MEMBER','unusable',clock_timestamp())",
+      [actorId, actorId + '@example.invalid'],
+    );
+    for (const [family, user] of [
+      [familyId, actorId],
+      [ownerFamily, ownerId],
+    ]) {
+      await db.query(
+        "INSERT INTO auth_sessions(id,user_id,refresh_hash,token_version,expires_at,updated_at) VALUES($1,$2,$1::uuid::text,0,clock_timestamp()+INTERVAL '1 hour',clock_timestamp())",
+        [family, user],
+      );
+    }
+    const store = new PostgresReviewAuthorityStore();
+    const command = {
+      actorId,
+      familyId,
+      tokenVersion: 0,
+      meetingId: f.meetingId,
+    };
+    const facts = (input) =>
+      runner(db).$transaction((tx) => store.lockFacts(tx, input));
+    assert.equal(await facts(command), null);
+    assert.equal(
+      await facts({ ...command, actorId: ownerId, familyId: ownerFamily }),
+      null,
+    );
+    await db.query(
+      "INSERT INTO meeting_access(meeting_id,user_id,role) VALUES($1,$2,'REVIEWER')",
+      [f.meetingId, actorId],
+    );
+    assert.deepEqual(await facts(command), {
+      role: 'REVIEWER',
+      systemRole: 'MEMBER',
+      canReadTranscript: false,
+      meetingKind: 'GENERAL',
+      departmentId: null,
+    });
+    assert.equal(await facts({ ...command, tokenVersion: 1 }), null);
+    assert.equal(await facts({ ...command, familyId: ownerFamily }), null);
+    assert.equal(await facts({ ...command, meetingId: randomUUID() }), null);
+    await db.query(
+      "UPDATE meeting_access SET role='APPROVER',can_read_transcript=true WHERE meeting_id=$1 AND user_id=$2",
+      [f.meetingId, actorId],
+    );
+    assert.equal((await facts(command)).role, 'APPROVER');
+    assert.equal((await facts(command)).canReadTranscript, true);
+    await db.query('UPDATE users SET must_change_password=true WHERE id=$1', [
+      actorId,
+    ]);
+    assert.equal(await facts(command), null);
+    await db.query('UPDATE users SET must_change_password=false WHERE id=$1', [
+      actorId,
+    ]);
+    await db.query(
+      'UPDATE auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1',
+      [familyId],
+    );
+    assert.equal(await facts(command), null);
+    await db.query(
+      "UPDATE auth_sessions SET revoked_at=NULL,expires_at=clock_timestamp()-INTERVAL '1 second' WHERE id=$1",
+      [familyId],
+    );
+    assert.equal(await facts(command), null);
+    await db.query(
+      "UPDATE auth_sessions SET expires_at=clock_timestamp()+INTERVAL '1 hour' WHERE id=$1",
+      [familyId],
+    );
+    await db.query(
+      'DELETE FROM meeting_access WHERE meeting_id=$1 AND user_id=$2',
+      [f.meetingId, actorId],
+    );
+    assert.equal(await facts(command), null);
+  } finally {
+    await db.close();
+  }
+});
