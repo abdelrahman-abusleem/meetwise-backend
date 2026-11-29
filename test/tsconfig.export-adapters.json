@@ -23,6 +23,7 @@
     "../libs/meetings/src/infrastructure/export/encrypted-audited-export-delivery.ts",
     "../libs/meetings/src/infrastructure/export/protected-export-core.ts",
     "../libs/meetings/src/infrastructure/export/postgres-transcript-export-snapshot.ts",
-    "../libs/meetings/src/infrastructure/export/transcript-protected-export-source.ts"
+    "../libs/meetings/src/infrastructure/export/transcript-protected-export-source.ts",
+    "../libs/meetings/src/infrastructure/export/postgres-transcript-export-requests.ts"
   ]
 }

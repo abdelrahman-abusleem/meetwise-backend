@@ -635,6 +635,7 @@ model TranscriptInbox {
  @@map("transcript_inbox")
 }
 model Transcript {
+ exportPins TranscriptExportPin[]
  analysisRuns AnalysisRun[]
  @@unique([id,meetingId,revision,snapshotHash],map:"transcripts_analysis_snapshot_key")
  id String @id @db.Uuid
@@ -891,6 +892,7 @@ model ItemEvidence {
 
 
 model ExportRequest {
+ transcriptPin TranscriptExportPin?
  executionAttempt ExportExecutionAttempt?
  id String @id @db.Uuid
  meetingId String @map("meeting_id") @db.Uuid
@@ -913,6 +915,18 @@ model ExportRequest {
  @@index([requesterId,createdAt],map:"export_requests_creator_created_idx")
  @@index([status,createdAt],map:"export_requests_status_created_idx")
  @@map("export_requests")
+}
+model TranscriptExportPin {
+ exportId String @id @map("export_id") @db.Uuid
+ meetingId String @map("meeting_id") @db.Uuid
+ requesterId String @map("requester_id") @db.Uuid
+ transcriptId String @map("transcript_id") @db.Uuid
+ revision Int
+ snapshotHash String @map("snapshot_hash") @db.VarChar(64)
+ request ExportRequest @relation(fields:[exportId,meetingId,requesterId],references:[id,meetingId,requesterId],onDelete:Restrict,onUpdate:NoAction)
+ transcript Transcript @relation(fields:[transcriptId,meetingId,revision,snapshotHash],references:[id,meetingId,revision,snapshotHash],onDelete:Restrict,onUpdate:NoAction)
+ @@unique([exportId,meetingId,requesterId])
+ @@map("transcript_export_pins")
 }
 model ExportExecutionAttempt {
  exportId String @id @map("export_id") @db.Uuid
