@@ -18,7 +18,7 @@ const CORRUPT = 'analysis-failure-content-corrupt';
 function one(rows: readonly unknown[]): Record<string, unknown> | null {
   if (!Array.isArray(rows) || rows.length > 1) throw new Error(CORRUPT);
   if (!rows.length) return null;
-  const value = rows[0];
+  const value: unknown = rows[0];
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error(CORRUPT);
   return value as Record<string, unknown>;
