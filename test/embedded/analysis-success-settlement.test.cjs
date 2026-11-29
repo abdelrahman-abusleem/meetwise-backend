@@ -534,3 +534,177 @@ test('actual PostgreSQL migration and settlement constraints', async (t) => {
     await db.close();
   }
 });
+
+const {
+  PostgresAnalysisFailureSettlementStore,
+} = require('../../libs/meetings/src/infrastructure/analysis/postgres-analysis-failure-settlement.store.ts');
+
+test('embedded FAILED settlement preserves protected references, ownership and atomic audit', async (t) => {
+  const db = await legacyDatabase();
+  try {
+    await db.exec(sql(migration));
+    const reasonRef = randomUUID();
+    const f = await seed(db);
+    const request = {
+      ...(await claim(db, f)),
+      outcome: 'FAILED',
+      failureReason: reasonRef,
+    };
+    let calls = 0;
+    const store = new PostgresAnalysisFailureSettlementStore(runner(db), {
+      async verify(read, identity) {
+        calls++;
+        assert.equal(read.$executeRaw, undefined);
+        assert.deepEqual(identity, {
+          runId: request.runId,
+          attemptId: request.attemptId,
+          expectedVersion: request.expectedVersion,
+          reasonRef,
+        });
+        return true;
+      },
+    });
+    await t.test(
+      'plaintext, stale ownership and an unverified reference refuse without mutation',
+      async () => {
+        await assert.rejects(
+          store.settleRun({
+            ...request,
+            failureReason: 'synthetic raw reason',
+          }),
+          /analysis-failure-settlement-invalid/,
+        );
+        for (const change of [
+          { attemptId: randomUUID() },
+          { expectedVersion: 1 },
+        ]) {
+          assert.equal(
+            (await store.settleRun({ ...request, ...change })).settled,
+            false,
+          );
+        }
+        assert.equal(calls, 0);
+        const rejecting = new PostgresAnalysisFailureSettlementStore(
+          runner(db),
+          { verify: async () => false },
+        );
+        await assert.rejects(
+          rejecting.settleRun(request),
+          /analysis-failure-reference-unverified/,
+        );
+        await assertUnsettled(db, f);
+      },
+    );
+    await t.test(
+      'audit failure rolls back state, version, lease and protected reference',
+      async () => {
+        const base = runner(db);
+        const failing = new PostgresAnalysisFailureSettlementStore(
+          {
+            ...base,
+            $transaction: (work) =>
+              base.$transaction((tx) =>
+                work({
+                  ...tx,
+                  $executeRaw: async () => {
+                    throw new Error('synthetic-audit-failure');
+                  },
+                }),
+              ),
+          },
+          { verify: async () => true },
+        );
+        await assert.rejects(
+          failing.settleRun(request),
+          /synthetic-audit-failure/,
+        );
+        await assertUnsettled(db, f);
+        const [row] = await rows(
+          db,
+          'SELECT attempt_id,leased_until,failure_reason_encrypted_ref FROM analysis_runs WHERE id=$1',
+          [f.runId],
+        );
+        assert.equal(row.attempt_id, f.attemptId);
+        assert(row.leased_until);
+        assert.equal(row.failure_reason_encrypted_ref, null);
+      },
+    );
+    await t.test(
+      'lease expiration during verification cannot settle',
+      async () => {
+        const other = await seed(db);
+        const expiring = {
+          ...(await claim(db, other)),
+          outcome: 'FAILED',
+          failureReason: reasonRef,
+        };
+        await db.query(
+          "UPDATE analysis_runs SET leased_until=clock_timestamp()+INTERVAL '1 second' WHERE id=$1",
+          [other.runId],
+        );
+        const slow = new PostgresAnalysisFailureSettlementStore(runner(db), {
+          async verify(read) {
+            await read.$queryRaw`SELECT pg_sleep(1.15)`;
+            return true;
+          },
+        });
+        assert.equal((await slow.settleRun(expiring)).settled, false);
+        await assertUnsettled(db, other);
+      },
+    );
+    await t.test(
+      'success persists the reference and audit once, without success notifications',
+      async () => {
+        assert.deepEqual(await store.settleRun(request), {
+          settled: true,
+          refusal: null,
+          run: { id: f.runId, status: 'FAILED', repairCount: 1 },
+        });
+        assert.equal((await store.settleRun(request)).settled, false);
+        assert.equal(calls, 1);
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT state,version,attempt_id,leased_until,failure_reason_encrypted_ref FROM analysis_runs WHERE id=$1',
+            [f.runId],
+          ),
+          [
+            {
+              state: 'FAILED',
+              version: 3,
+              attempt_id: null,
+              leased_until: null,
+              failure_reason_encrypted_ref: reasonRef,
+            },
+          ],
+        );
+        assert.deepEqual(
+          await rows(
+            db,
+            'SELECT command FROM analysis_run_audit WHERE run_id=$1 ORDER BY version_after',
+            [f.runId],
+          ),
+          [
+            { command: 'CLAIM_RUN' },
+            { command: 'RECORD_REPAIR' },
+            { command: 'SETTLE_FAILED' },
+          ],
+        );
+        assert.deepEqual(
+          await rows(db, 'SELECT id FROM outbox_events WHERE aggregate_id=$1', [
+            f.runId,
+          ]),
+          [],
+        );
+        assert.deepEqual(
+          await rows(db, 'SELECT id FROM analysis_items WHERE run_id=$1', [
+            f.runId,
+          ]),
+          [],
+        );
+      },
+    );
+  } finally {
+    await db.close();
+  }
+});
