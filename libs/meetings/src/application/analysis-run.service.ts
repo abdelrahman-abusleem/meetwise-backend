@@ -354,6 +354,15 @@ export class AnalysisRunService {
   }
 
   private runView(run: AnalysisRunContractView): AnalysisRunContractView {
+    if (
+      typeof run.id !== 'string' ||
+      run.id.trim() === '' ||
+      !Number.isSafeInteger(run.repairCount) ||
+      run.repairCount < 0 ||
+      run.repairCount > 3
+    ) {
+      throw new Error('analysis-run-row-mapping-corrupt');
+    }
     return Object.freeze({
       id: run.id,
       status: run.status,
