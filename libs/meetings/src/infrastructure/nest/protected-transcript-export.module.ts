@@ -55,7 +55,9 @@ export class ProtectedTranscriptExportProcessor extends WorkerHost {
       case 'DEFER':
         throw new Error('protected-export-deferred');
       case 'RECONCILIATION_REQUIRED':
-        throw new UnrecoverableError('protected-export-reconciliation-required');
+        throw new UnrecoverableError(
+          'protected-export-reconciliation-required',
+        );
       case 'REFUSED':
         throw new UnrecoverableError('protected-export-job-refused');
       default:

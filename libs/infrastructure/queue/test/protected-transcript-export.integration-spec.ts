@@ -37,6 +37,7 @@ describe('Protected export queue boundary (disposable Redis)', () => {
         Promise.resolve(verdicts.get(data.exportId) ?? 'REFUSED'),
     );
     let module: TestingModule | undefined;
+    const errors: unknown[] = [];
     try {
       await Promise.all([queue.waitUntilReady(), events.waitUntilReady()]);
       module = await Test.createTestingModule({
@@ -91,22 +92,32 @@ describe('Protected export queue boundary (disposable Redis)', () => {
         'protected-export-job-refused',
       );
       expect(runTurn).toHaveBeenCalledTimes(calls);
+    } catch (error) {
+      errors.push(error);
     } finally {
-      try {
-        await module?.close();
-      } finally {
-        try {
-          await events.close();
+      for (const close of [
+        async () => {
+          await module?.close();
+        },
+        async () => events.close(),
+        async () => {
           if (
             queue.opts.prefix !== prefix ||
             !prefix.startsWith('mw-protected-export-test-')
           )
             throw new Error('Queue fixture ownership mismatch');
           await queue.obliterate({ force: true });
-        } finally {
-          await queue.close();
+        },
+        async () => queue.close(),
+      ]) {
+        try {
+          await close();
+        } catch (error) {
+          errors.push(error);
         }
       }
     }
+    if (errors.length)
+      throw new AggregateError(errors, 'Protected export queue test failed');
   });
 });
