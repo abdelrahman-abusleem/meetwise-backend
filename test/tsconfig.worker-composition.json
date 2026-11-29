@@ -9,6 +9,7 @@
     "outDir": "../dist-worker-composition"
   },
   "include": [
-    "../libs/meetings/src/infrastructure/nest/worker-composition.module.ts"
+    "../libs/meetings/src/infrastructure/nest/worker-composition.module.ts",
+    "../libs/meetings/src/infrastructure/nest/outbox-dispatch.module.ts"
   ]
 }
