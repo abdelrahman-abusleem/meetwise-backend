@@ -2489,6 +2489,49 @@ test('export delivery audit is creator-scoped and rechecks current purpose, arti
         );
       },
     );
+    await t.test(
+      'local byte delivery commits audit and refuses a corrupted artifact',
+      async () => {
+        const { mkdtemp, writeFile, rm } = require('node:fs/promises');
+        const { tmpdir } = require('node:os');
+        const { createHash } = require('node:crypto');
+        const {
+          LocalAuditedExportDelivery,
+        } = require('../../libs/meetings/src/infrastructure/export/local-audited-export-delivery.ts');
+        const directory = await mkdtemp(path.join(tmpdir(), 'mw-delivery-db-'));
+        try {
+          const id = randomUUID();
+          const bytes = Buffer.from('synthetic protected export');
+          const digest = createHash('sha256').update(bytes).digest('hex');
+          await db.query(
+            "INSERT INTO export_requests(id,meeting_id,requester_id,idempotency_key,kind,format,status,expires_at,storage_key,content_type,byte_size,content_sha256) VALUES($1,$2,$3,$1::uuid::text,'TRANSCRIPT','JSON','READY',clock_timestamp()+INTERVAL '1 minute',$1::uuid::text,'application/json',$4,$5)",
+            [id, meetingId, actorId, bytes.length, digest],
+          );
+          const file = path.join(directory, id);
+          await writeFile(file, bytes);
+          const delivery = new LocalAuditedExportDelivery({
+            rootDirectory: directory,
+            maxBytes: 1024,
+            audit: store,
+          });
+          const actor = { ...context, exportId: id };
+          const result = await delivery.deliver(actor);
+          assert.deepEqual(Buffer.from(result.bytes), bytes);
+          const [record] = await rows(
+            db,
+            'SELECT export_id FROM export_download_audit WHERE id=$1',
+            [result.metadata.auditId],
+          );
+          assert.equal(record.export_id, id);
+          const count = (await audits()).length;
+          await writeFile(file, 'tampered');
+          assert.equal(await delivery.deliver(actor), null);
+          assert.equal((await audits()).length, count);
+        } finally {
+          await rm(directory, { recursive: true, force: true });
+        }
+      },
+    );
   } finally {
     await db.close();
   }
