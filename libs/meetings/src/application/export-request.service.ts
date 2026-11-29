@@ -221,6 +221,12 @@ export class ExportRequestService {
     if ('refusal' in created) {
       return this.fail(this.createRefusalReason(created.refusal));
     }
+    if (
+      (created.created !== true && created.created !== false) ||
+      (created.created && created.job?.status !== 'QUEUED')
+    ) {
+      throw new Error('export-result-boundary-corrupt');
+    }
     return this.freeze({
       ok: true as const,
       k: created.created ? 'QUEUED' : 'EXISTING',
@@ -249,7 +255,9 @@ export class ExportRequestService {
       !facts.meetingExists ||
       facts.kind === null ||
       facts.format === null ||
-      facts.meetingKind === null
+      facts.meetingKind === null ||
+      typeof facts.meetingId !== 'string' ||
+      facts.meetingId.trim() === ''
     ) {
       return this.fail('MEETING_NOT_FOUND');
     }
@@ -281,7 +289,7 @@ export class ExportRequestService {
       ok: true as const,
       k: 'GATE_PASSED' as const,
       exportId: context.exportId,
-      meetingId: facts.meetingId as string,
+      meetingId: facts.meetingId,
       kind: facts.kind,
       format: facts.format,
     });
@@ -297,7 +305,10 @@ export class ExportRequestService {
     const context: ExportClaimContext = { exportId: recheck.exportId };
     const claim: ExportClaimResult =
       await this.repository.claimExportForProcessing(context);
-    if (claim.claimed) {
+    if (claim.claimed === true) {
+      if (claim.currentStatus !== 'RUNNING' || claim.refusal !== null) {
+        throw new Error('export-result-boundary-corrupt');
+      }
       return this.freeze({
         ok: true as const,
         k: 'CLAIMED' as const,
@@ -306,6 +317,9 @@ export class ExportRequestService {
         kind: recheck.kind,
         format: recheck.format,
       });
+    }
+    if (claim.claimed !== false || !claim.refusal) {
+      throw new Error('export-result-boundary-corrupt');
     }
     return this.fail(this.claimRefusalReason(claim.refusal));
   }
@@ -338,10 +352,15 @@ export class ExportRequestService {
     if (result.reported !== true) {
       return this.fail(this.reportRefusalReason(result.refusal));
     }
+    const expectedStatus = q.outcome === 'SUCCEEDED' ? 'READY' : 'FAILED';
+    const job = this.jobView(result.job);
+    if (job.id !== q.exportId || job.status !== expectedStatus) {
+      throw new Error('export-result-boundary-corrupt');
+    }
     return this.freeze({
       ok: true as const,
-      k: q.outcome === 'SUCCEEDED' ? 'READY' : 'FAILED',
-      job: this.jobView(result.job),
+      k: expectedStatus,
+      job,
     });
   }
 
@@ -507,6 +526,17 @@ export class ExportRequestService {
   }
 
   private jobView(job: ExportJobContractView): ExportJobContractView {
+    if (
+      !job ||
+      typeof job.id !== 'string' ||
+      job.id.trim() === '' ||
+      !['QUEUED', 'RUNNING', 'READY', 'FAILED', 'EXPIRED'].includes(job.status) ||
+      (job.expiresAt !== null &&
+        (typeof job.expiresAt !== 'string' ||
+          !Number.isFinite(Date.parse(job.expiresAt))))
+    ) {
+      throw new Error('export-result-boundary-corrupt');
+    }
     return Object.freeze({
       id: job.id,
       status: job.status,
