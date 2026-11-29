@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
+    "incremental": false,
+    "rootDir": "..",
+    "outDir": "../dist-analysis-run-postgres"
+  },
+  "include": [
+    "../libs/meetings/src/infrastructure/analysis/postgres-analysis-run-lease.store.ts"
+  ]
+}
