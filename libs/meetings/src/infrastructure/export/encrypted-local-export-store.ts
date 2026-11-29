@@ -234,7 +234,10 @@ export class EncryptedLocalExportStore implements ExportVerifiedWriter {
     }
   }
 
-  private async publishEnvelope(final: string, envelope: string): Promise<void> {
+  private async publishEnvelope(
+    final: string,
+    envelope: string,
+  ): Promise<void> {
     const temporary = join(this.root, '.export-' + randomUUID());
     const handle = await open(temporary, 'wx', 0o600);
     try {
