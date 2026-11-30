@@ -3116,6 +3116,13 @@ test('durable export execution fences READY and FAILED by current attempt and so
         permitted=true;
         assert.equal(await runtime.runTurn({exportId:work.exportId}),'ACK');
         assert.equal((await view(work)).status,'READY');
+        const meta=await runtime.requests.metadata({...actor,exportId:work.exportId});
+        assert.equal(meta.status,'READY');
+        assert.deepEqual(Object.keys(meta).sort(),['expiresAt','id','status']);
+        assert.equal(await runtime.requests.metadata({...actor,exportId:work.exportId,actorId:randomUUID()}),null);
+        permitted=false;
+        assert.equal(await runtime.requests.metadata({...actor,exportId:work.exportId}),null);
+        permitted=true;
         expiry=null;
         assert.equal(await runtime.runTurn({exportId:work.exportId}),'ACK');
         assert.deepEqual(JSON.parse(Buffer.from((await runtime.delivery.deliver({...actor,exportId:work.exportId})).bytes).toString()),result.rows);

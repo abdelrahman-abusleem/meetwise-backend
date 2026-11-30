@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { ExportFormat } from '../../application/export-request.repository';
+import type {
+  ExportFormat,
+  ExportJobContractView,
+  ExportStatus,
+} from '../../application/export-request.repository';
 import type { ProtectedExportPurpose } from './protected-export-core';
 import type { ExportExecutionContext } from './postgres-export-execution.store';
 import type {
@@ -30,7 +34,7 @@ export interface TranscriptPurposeAuthority {
     read: Read,
     pin: PinnedTranscriptIdentity,
     requesterId: string,
-    purpose: 'REQUEST' | ProtectedExportPurpose,
+    purpose: 'REQUEST' | 'METADATA' | ProtectedExportPurpose,
     actor?: ExportDownloadIdentity,
   ): Promise<boolean>;
 }
@@ -172,6 +176,74 @@ export class PostgresTranscriptExportRequests implements TranscriptExportAdmissi
       `;
       if (pinned !== 1) throw new Error(CORRUPT);
       return Object.freeze({ exportId, created: true });
+    });
+  }
+
+  async metadata(
+    input: ExportDownloadIdentity,
+  ): Promise<ExportJobContractView | null> {
+    if (
+      !input ||
+      !id(input.actorId) ||
+      !id(input.familyId) ||
+      !id(input.exportId) ||
+      !Number.isSafeInteger(input.tokenVersion) ||
+      input.tokenVersion < 0 ||
+      input.tokenVersion > 2147483647
+    )
+      throw new Error(INVALID);
+    const actor = Object.freeze({ ...input });
+    return this.runner.$transaction(async (tx) => {
+      const session = one(
+        await tx.$queryRaw`SELECT id FROM auth_sessions WHERE id=${actor.familyId}::uuid AND user_id=${actor.actorId}::uuid AND token_version=${actor.tokenVersion} AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE`,
+      );
+      if (!session) return null;
+      const user = one(
+        await tx.$queryRaw`SELECT id FROM users WHERE id=${actor.actorId}::uuid AND is_active AND NOT must_change_password AND token_version=${actor.tokenVersion} FOR UPDATE`,
+      );
+      if (!user) return null;
+      const link = one(
+        await tx.$queryRaw`SELECT meeting_id AS "meetingId" FROM export_requests WHERE id=${actor.exportId}::uuid AND requester_id=${actor.actorId}::uuid AND kind='TRANSCRIPT'`,
+      );
+      if (!link) return null;
+      if (!id(link.meetingId)) throw new Error(CORRUPT);
+      const meetingId = link.meetingId;
+      if (!(await this.scope(tx, { meetingId }, actor.actorId))) return null;
+      const stored = one(
+        await tx.$queryRaw`SELECT status,expires_at AS "expiresAt" FROM export_requests WHERE id=${actor.exportId}::uuid AND meeting_id=${meetingId}::uuid AND requester_id=${actor.actorId}::uuid AND kind='TRANSCRIPT' FOR SHARE`,
+      );
+      if (!stored) return null;
+      const pin = await this.pin(tx, actor.exportId, meetingId, actor.actorId);
+      if (!pin) return null;
+      if (
+        (await this.authority.authorize(
+          this.readOnly(tx),
+          pin,
+          actor.actorId,
+          'METADATA',
+          actor,
+        )) !== true
+      )
+        return null;
+      const active = one(
+        await tx.$queryRaw`SELECT id FROM auth_sessions WHERE id=${actor.familyId}::uuid AND revoked_at IS NULL AND expires_at>clock_timestamp()`,
+      );
+      if (!active) return null;
+      if (
+        typeof stored.status !== 'string' ||
+        !['QUEUED', 'RUNNING', 'READY', 'FAILED', 'EXPIRED'].includes(
+          stored.status,
+        ) ||
+        (stored.expiresAt !== null &&
+          (!(stored.expiresAt instanceof Date) ||
+            !Number.isFinite(stored.expiresAt.getTime())))
+      )
+        throw new Error(CORRUPT);
+      return Object.freeze({
+        id: actor.exportId,
+        status: stored.status as ExportStatus,
+        expiresAt: stored.expiresAt?.toISOString() ?? null,
+      });
     });
   }
 
