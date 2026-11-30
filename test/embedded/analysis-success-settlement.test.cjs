@@ -3108,6 +3108,31 @@ test('durable export execution fences READY and FAILED by current attempt and so
         assert.deepEqual(offered.map(x=>x.data),[{exportId:work.exportId},{exportId:work.exportId}]);
         assert.equal(offered[0].options.jobId,offered[1].options.jobId);
         assert.equal(offered[0].options.removeOnFail,false);
+        const {ProtectedTranscriptExportPump}=require('../../libs/meetings/src/infrastructure/export/protected-transcript-export-pump.ts');
+        let calls=0,release;
+        const pump=new ProtectedTranscriptExportPump({
+          async dispatchPage(limit,cursor) {
+            assert.equal(limit,1);
+            calls++;
+            if(calls===1){
+              assert.equal(cursor,null);
+              await new Promise(resolve=>{release=resolve});
+              return {offered:1,next:{createdAt:new Date(0),exportId:work.exportId}};
+            }
+            assert.equal(cursor.exportId,work.exportId);
+            if(calls===2)throw Error('synthetic queue outage');
+            return {offered:0,next:null};
+          },
+        },{pageSize:1,intervalMs:60000},()=>{});
+        const first=pump.runOnce();
+        assert.equal(pump.runOnce(),first);
+        await Promise.resolve();
+        assert.equal(calls,1);
+        release();
+        assert.equal(await first,1);
+        await assert.rejects(pump.runOnce(),/synthetic queue outage/);
+        assert.equal(await pump.runOnce(),0);
+        await pump.onModuleDestroy();
         assert.equal((await view(work)).status,'QUEUED');
 
         expiry=new Date(Date.now()+60_000).toISOString();
