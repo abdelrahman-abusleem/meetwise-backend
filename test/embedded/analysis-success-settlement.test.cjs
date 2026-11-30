@@ -3109,25 +3109,25 @@ test('durable export execution fences READY and FAILED by current attempt and so
         assert.equal(offered[0].options.jobId,offered[1].options.jobId);
         assert.equal(offered[0].options.removeOnFail,false);
         const {ProtectedTranscriptExportPump}=require('../../libs/meetings/src/infrastructure/export/protected-transcript-export-pump.ts');
-        let calls=0,release;
+        let pumpCalls=0,release;
         const pump=new ProtectedTranscriptExportPump({
           async dispatchPage(limit,cursor) {
             assert.equal(limit,1);
-            calls++;
-            if(calls===1){
+            pumpCalls++;
+            if(pumpCalls===1){
               assert.equal(cursor,null);
               await new Promise(resolve=>{release=resolve});
               return {offered:1,next:{createdAt:new Date(0),exportId:work.exportId}};
             }
             assert.equal(cursor.exportId,work.exportId);
-            if(calls===2)throw Error('synthetic queue outage');
+            if(pumpCalls===2)throw Error('synthetic queue outage');
             return {offered:0,next:null};
           },
         },{pageSize:1,intervalMs:60000},()=>{});
         const first=pump.runOnce();
         assert.equal(pump.runOnce(),first);
         await Promise.resolve();
-        assert.equal(calls,1);
+        assert.equal(pumpCalls,1);
         release();
         assert.equal(await first,1);
         await assert.rejects(pump.runOnce(),/synthetic queue outage/);

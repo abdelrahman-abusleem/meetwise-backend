@@ -91,8 +91,10 @@ export class ProtectedTranscriptExportsController {
       throw new BadRequestException();
     const input = body as Record<string, unknown>;
     if (
-      !['TRANSCRIPT', 'SUMMARY', 'ANALYSIS'].includes(String(input.content)) ||
-      !['JSON', 'CSV', 'PDF'].includes(String(input.format))
+      typeof input.content !== 'string' ||
+      typeof input.format !== 'string' ||
+      !['TRANSCRIPT', 'SUMMARY', 'ANALYSIS'].includes(input.content) ||
+      !['JSON', 'CSV', 'PDF'].includes(input.format)
     )
       throw new BadRequestException();
     if (

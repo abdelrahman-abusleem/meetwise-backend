@@ -130,7 +130,7 @@ export class ProtectedTranscriptExportModule {
             config: ProtectedTranscriptWorkerModuleConfig,
             dispatcher: ProtectedTranscriptExportDispatcher,
           ) => {
-            if (!config.dispatch) return null;
+            if (!config.dispatch) return Object.freeze({});
             const logger = new Logger(ProtectedTranscriptExportPump.name);
             return new ProtectedTranscriptExportPump(
               dispatcher,
