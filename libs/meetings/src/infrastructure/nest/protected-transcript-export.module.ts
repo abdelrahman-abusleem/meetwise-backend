@@ -105,7 +105,10 @@ export class ProtectedTranscriptExportModule {
         ProtectedTranscriptExportProcessor,
         {
           provide: ProtectedTranscriptExportDispatcher,
-          inject: [configToken, getQueueToken(PROTECTED_TRANSCRIPT_EXPORT_QUEUE)],
+          inject: [
+            configToken,
+            getQueueToken(PROTECTED_TRANSCRIPT_EXPORT_QUEUE),
+          ],
           useFactory: (
             config: ProtectedTranscriptExportRuntimeConfig,
             queue: Queue<unknown>,
