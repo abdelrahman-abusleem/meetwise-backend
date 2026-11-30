@@ -53,7 +53,7 @@ function bind(config: ProtectedTranscriptHttpConfig): HttpBinding {
     throw new Error('protected-export-pin-selector-required');
   return Object.freeze({
     runtime: composeProtectedTranscriptExportRuntime(config),
-    selectPin: config.selectPin,
+    selectPin: config.selectPin.bind(config),
   });
 }
 const identity = (actor: AuthenticatedUser, exportId: string) => ({
