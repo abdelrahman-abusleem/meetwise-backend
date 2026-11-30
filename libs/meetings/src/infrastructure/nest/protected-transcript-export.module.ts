@@ -4,7 +4,7 @@ import {
   Processor,
   WorkerHost,
 } from '@nestjs/bullmq';
-import { Inject, Module } from '@nestjs/common';
+import { Inject, Logger, Module } from '@nestjs/common';
 import type { DynamicModule } from '@nestjs/common';
 import { Job, Queue, UnrecoverableError } from 'bullmq';
 import {
@@ -18,6 +18,15 @@ import {
   PROTECTED_TRANSCRIPT_EXPORT_QUEUE,
   ProtectedTranscriptExportDispatcher,
 } from '../export/protected-transcript-export-dispatcher';
+
+import {
+  ProtectedTranscriptExportPump,
+  type ProtectedExportPumpConfig,
+} from '../export/protected-transcript-export-pump';
+
+export interface ProtectedTranscriptWorkerModuleConfig extends ProtectedTranscriptExportRuntimeConfig {
+  readonly dispatch?: ProtectedExportPumpConfig;
+}
 
 export { PROTECTED_TRANSCRIPT_EXPORT_JOB, PROTECTED_TRANSCRIPT_EXPORT_QUEUE };
 export const PROTECTED_TRANSCRIPT_EXPORT_RUNTIME = Symbol(
@@ -82,7 +91,7 @@ export class ProtectedTranscriptExportProcessor extends WorkerHost {
 @Module({})
 export class ProtectedTranscriptExportModule {
   static registerAsync(
-    options: WorkerBindingFactory<ProtectedTranscriptExportRuntimeConfig>,
+    options: WorkerBindingFactory<ProtectedTranscriptWorkerModuleConfig>,
   ): DynamicModule {
     const configToken = Symbol('meetwise.protected-transcript-export.config');
     return {
@@ -113,6 +122,22 @@ export class ProtectedTranscriptExportModule {
             config: ProtectedTranscriptExportRuntimeConfig,
             queue: Queue<unknown>,
           ) => new ProtectedTranscriptExportDispatcher(config.runner, queue),
+        },
+        {
+          provide: ProtectedTranscriptExportPump,
+          inject: [configToken, ProtectedTranscriptExportDispatcher],
+          useFactory: (
+            config: ProtectedTranscriptWorkerModuleConfig,
+            dispatcher: ProtectedTranscriptExportDispatcher,
+          ) => {
+            if (!config.dispatch) return Object.freeze({});
+            const logger = new Logger(ProtectedTranscriptExportPump.name);
+            return new ProtectedTranscriptExportPump(
+              dispatcher,
+              config.dispatch,
+              () => logger.error('Protected export dispatch unavailable'),
+            );
+          },
         },
       ],
       exports: [

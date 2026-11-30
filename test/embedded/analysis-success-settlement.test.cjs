@@ -3108,6 +3108,31 @@ test('durable export execution fences READY and FAILED by current attempt and so
         assert.deepEqual(offered.map(x=>x.data),[{exportId:work.exportId},{exportId:work.exportId}]);
         assert.equal(offered[0].options.jobId,offered[1].options.jobId);
         assert.equal(offered[0].options.removeOnFail,false);
+        const {ProtectedTranscriptExportPump}=require('../../libs/meetings/src/infrastructure/export/protected-transcript-export-pump.ts');
+        let pumpCalls=0,release;
+        const pump=new ProtectedTranscriptExportPump({
+          async dispatchPage(limit,cursor) {
+            assert.equal(limit,1);
+            pumpCalls++;
+            if(pumpCalls===1){
+              assert.equal(cursor,null);
+              await new Promise(resolve=>{release=resolve});
+              return {offered:1,next:{createdAt:new Date(0),exportId:work.exportId}};
+            }
+            assert.equal(cursor.exportId,work.exportId);
+            if(pumpCalls===2)throw Error('synthetic queue outage');
+            return {offered:0,next:null};
+          },
+        },{pageSize:1,intervalMs:60000},()=>{});
+        const first=pump.runOnce();
+        assert.equal(pump.runOnce(),first);
+        await Promise.resolve();
+        assert.equal(pumpCalls,1);
+        release();
+        assert.equal(await first,1);
+        await assert.rejects(pump.runOnce(),/synthetic queue outage/);
+        assert.equal(await pump.runOnce(),0);
+        await pump.onModuleDestroy();
         assert.equal((await view(work)).status,'QUEUED');
 
         expiry=new Date(Date.now()+60_000).toISOString();
@@ -3116,6 +3141,13 @@ test('durable export execution fences READY and FAILED by current attempt and so
         permitted=true;
         assert.equal(await runtime.runTurn({exportId:work.exportId}),'ACK');
         assert.equal((await view(work)).status,'READY');
+        const meta=await runtime.requests.metadata({...actor,exportId:work.exportId});
+        assert.equal(meta.status,'READY');
+        assert.deepEqual(Object.keys(meta).sort(),['expiresAt','id','status']);
+        assert.equal(await runtime.requests.metadata({...actor,exportId:work.exportId,actorId:randomUUID()}),null);
+        permitted=false;
+        assert.equal(await runtime.requests.metadata({...actor,exportId:work.exportId}),null);
+        permitted=true;
         expiry=null;
         assert.equal(await runtime.runTurn({exportId:work.exportId}),'ACK');
         assert.deepEqual(JSON.parse(Buffer.from((await runtime.delivery.deliver({...actor,exportId:work.exportId})).bytes).toString()),result.rows);
