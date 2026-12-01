@@ -247,6 +247,11 @@ export class PostgresExportDownloadStore {
       (meeting.visibility !== 'PRIVATE' && meeting.visibility !== 'DEPARTMENT')
     )
       return null;
+    const department = one(
+      await tx.$queryRaw`SELECT id FROM departments WHERE id=${meeting.departmentId}::uuid AND kind=${meeting.kind}::"DepartmentKind" AND status='ACTIVE' FOR SHARE`,
+    );
+    if (!department) return null;
+    if (department.id !== meeting.departmentId) throw new Error(CORRUPT);
     const membership = one(
       await tx.$queryRaw`SELECT id FROM department_memberships WHERE department_id=${meeting.departmentId}::uuid AND user_id=${actor.actorId}::uuid AND revoked_at IS NULL FOR UPDATE`,
     );

@@ -98,7 +98,7 @@ export class PostgresTranscriptExportRequests implements TranscriptExportAdmissi
       input.pin.revision <= 0 ||
       input.pin.revision > 2147483647 ||
       !hash(input.pin.snapshotHash) ||
-      !['JSON', 'CSV', 'PDF'].includes(input.format) ||
+      (input.format !== 'JSON' && input.format !== 'CSV') ||
       typeof input.idempotencyKey !== 'string' ||
       !input.idempotencyKey.trim() ||
       input.idempotencyKey.length > 128
@@ -303,6 +303,11 @@ export class PostgresTranscriptExportRequests implements TranscriptExportAdmissi
       (meeting.visibility !== 'PRIVATE' && meeting.visibility !== 'DEPARTMENT')
     )
       return null;
+    const department = one(
+      await tx.$queryRaw`SELECT id FROM departments WHERE id=${meeting.departmentId}::uuid AND kind=${meeting.kind}::"DepartmentKind" AND status='ACTIVE' FOR SHARE`,
+    );
+    if (!department) return null;
+    if (department.id !== meeting.departmentId) throw new Error(CORRUPT);
     const membership = one(
       await tx.$queryRaw`SELECT id FROM department_memberships WHERE department_id=${meeting.departmentId}::uuid AND user_id=${actorId}::uuid AND revoked_at IS NULL FOR UPDATE`,
     );

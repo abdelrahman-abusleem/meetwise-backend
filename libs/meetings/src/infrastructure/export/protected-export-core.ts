@@ -60,6 +60,12 @@ async function lockExportAuthority(
     !UUID.test(meeting.departmentId)
   )
     return null;
+  const department = single(
+    await read.$queryRaw`SELECT id FROM departments WHERE id=${meeting.departmentId}::uuid AND kind=${meeting.kind}::"DepartmentKind" AND status='ACTIVE' FOR SHARE`,
+  );
+  if (!department) return null;
+  if (department.id !== meeting.departmentId)
+    throw new Error('protected-export-authority-corrupt');
   const member = single(
     await read.$queryRaw`SELECT id FROM department_memberships WHERE department_id=${meeting.departmentId}::uuid AND user_id=${context.requesterId}::uuid AND revoked_at IS NULL FOR UPDATE`,
   );
