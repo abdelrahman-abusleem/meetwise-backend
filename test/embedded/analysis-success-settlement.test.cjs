@@ -3063,6 +3063,7 @@ test('durable export execution fences READY and FAILED by current attempt and so
         permitted=true;
         const created=await requests.create(request);
         assert.equal(created.created,true);
+        await assert.rejects(requests.create({...request,format:'PDF',idempotencyKey:randomUUID()}),/transcript-export-request-invalid/);
         assert.deepEqual(await requests.create(request),{exportId:created.exportId,created:false});
         assert.equal(await requests.create({...request,format:'CSV'}),null);
         await assert.rejects(db.query('UPDATE transcript_export_pins SET revision=2 WHERE export_id=$1',[created.exportId]),/immutable/);
@@ -3141,6 +3142,15 @@ test('durable export execution fences READY and FAILED by current attempt and so
         permitted=true;
         assert.equal(await runtime.runTurn({exportId:work.exportId}),'ACK');
         assert.equal((await view(work)).status,'READY');
+        const blocked=await runtime.requests.create({...request,idempotencyKey:randomUUID()});
+        await db.query("UPDATE departments SET status='DISABLED' WHERE id=$1",[departmentId]);
+        assert.equal(await runtime.requests.create({...request,idempotencyKey:randomUUID()}),null);
+        assert.equal(await runtime.requests.metadata({...actor,exportId:work.exportId}),null);
+        assert.equal(await runtime.delivery.deliver({...actor,exportId:work.exportId}),null);
+        assert.equal(await runtime.runTurn({exportId:blocked.exportId}),'DEFER');
+        assert.equal((await view(blocked)).status,'QUEUED');
+        await db.query("UPDATE departments SET status='ACTIVE' WHERE id=$1",[departmentId]);
+        assert.equal(await runtime.runTurn({exportId:blocked.exportId}),'ACK');
         const meta=await runtime.requests.metadata({...actor,exportId:work.exportId});
         assert.equal(meta.status,'READY');
         assert.deepEqual(Object.keys(meta).sort(),['expiresAt','id','status']);
