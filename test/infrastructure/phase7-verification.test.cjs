@@ -60,3 +60,24 @@ test('timeouts, missing subprocess results, signals and cleanup errors never pas
   });
   assert.equal(report.stages.stage, 'FAIL');
 });
+
+test('invalid verification plans fail before executing any stage', async () => {
+  const valid = { id: 'first', requires: [] };
+  for (const invalid of [
+    [valid, { id: 'first', requires: [] }],
+    [valid, { id: 'second', requires: ['missing'] }],
+    [{ id: 'first', requires: ['first'] }],
+    [{ id: 'first', requires: ['later'] }, { id: 'later', requires: [] }],
+    [{ id: '', requires: [] }],
+    [{ id: 'first', requires: null }],
+  ]) {
+    let calls = 0;
+    const report = await runPlan(invalid, async () => {
+      calls += 1;
+      return { status: 0 };
+    });
+    assert.equal(report.passed, false);
+    assert.equal(calls, 0);
+    assert.deepEqual(report.stages, {});
+  }
+});

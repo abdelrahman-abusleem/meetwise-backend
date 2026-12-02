@@ -57,6 +57,22 @@ function buildPlan(scripts, infrastructureFiles) {
 }
 
 async function runPlan(plan, execute) {
+  // Validate the entire ordered plan before starting any subprocess. Duplicate
+  // IDs could otherwise overwrite a failed result with a later passing one.
+  const seen = new Set();
+  for (const stage of plan) {
+    if (
+      !stage ||
+      typeof stage.id !== 'string' ||
+      !stage.id.trim() ||
+      seen.has(stage.id) ||
+      !Array.isArray(stage.requires) ||
+      stage.requires.some((id) => !seen.has(id))
+    ) {
+      return { passed: false, stages: {} };
+    }
+    seen.add(stage.id);
+  }
   const results = new Map();
   for (const stage of plan) {
     if (stage.requires.some((id) => results.get(id) !== 'PASS')) {
