@@ -60,10 +60,7 @@ export interface AnalysisExecutionBindings {
 }
 
 export type AnalysisTurnVerdict =
-  | 'ACK'
-  | 'DEFER'
-  | 'RECONCILIATION_REQUIRED'
-  | 'REFUSED';
+  'ACK' | 'DEFER' | 'RECONCILIATION_REQUIRED' | 'REFUSED';
 
 const INVALID = 'analysis-execution-config-invalid';
 const CORRUPT = 'analysis-execution-row-invalid';

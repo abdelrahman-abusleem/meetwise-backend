@@ -24,10 +24,12 @@ export class PostgresAnalysisReconciliationStore {
   async listStale(
     limit: number,
     afterRunId: string | null = null,
-  ): Promise<Readonly<{
-    items: readonly StaleAnalysisAttempt[];
-    next: string | null;
-  }>> {
+  ): Promise<
+    Readonly<{
+      items: readonly StaleAnalysisAttempt[];
+      next: string | null;
+    }>
+  > {
     if (
       !Number.isSafeInteger(limit) ||
       limit < 1 ||
