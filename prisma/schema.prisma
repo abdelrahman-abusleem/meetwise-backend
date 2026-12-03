@@ -195,6 +195,7 @@ model Department {
   memberships DepartmentMembership[]
   membershipEvents MembershipEvent[]
   meetings Meeting[]
+  externalExecutionRoutes ExternalExecutionRoute[]
 
   @@map("departments")
 }
@@ -862,6 +863,8 @@ model ApprovedPayloadSnapshot {
  immutableAt DateTime @default(now()) @map("immutable_at") @db.Timestamptz(3)
  approval ApprovalDecision @relation(fields:[approvalDecisionId,itemId,approvedRevision],references:[id,itemId,approvedItemVersion],onDelete:Restrict,onUpdate:NoAction,map:"approved_payload_decision_fkey")
  @@unique([approvalDecisionId,itemId,approvedRevision])
+ executions Execution[]
+ @@unique([id,itemId,approvedRevision],map:"approved_payload_execution_context_key")
  @@map("approved_payload_snapshots")
 }
 model ReviewRejection {
@@ -960,4 +963,46 @@ model AnalysisOutputContent {
  run AnalysisRun @relation(fields:[runId],references:[id],onDelete:Restrict,onUpdate:NoAction)
  @@index([runId,attemptId,expectedVersion],map:"analysis_output_contents_attempt_idx")
  @@map("analysis_output_contents")
+}
+
+model ExternalExecutionRoute {
+ id String @id @db.Uuid
+ departmentId String @map("department_id") @db.Uuid
+ connectionId String @map("connection_id") @db.Uuid
+ destination String
+ targetKey String @map("target_key")
+ enabled Boolean @default(false)
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ department Department @relation(fields:[departmentId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ executions Execution[]
+ @@unique([connectionId,destination,targetKey],map:"external_route_target_key")
+ @@unique([id,connectionId,destination,targetKey],map:"external_route_identity_key")
+ @@map("external_execution_routes")
+}
+
+model Execution {
+ id String @id @db.Uuid
+ approvedSnapshotId String @map("approved_snapshot_id") @db.Uuid
+ analysisItemId String @map("analysis_item_id") @db.Uuid
+ approvedRevision Int @map("approved_revision")
+ routeId String @map("route_id") @db.Uuid
+ connectionId String @map("connection_id") @db.Uuid
+ destination String
+ targetKey String @map("target_key")
+ operation String
+ status String @default("PENDING")
+ attemptCount Int @default(0) @map("attempt_count")
+ version Int @default(0)
+ activeAttemptId String? @map("active_attempt_id") @db.Uuid
+ leaseToken String? @map("lease_token") @db.Uuid
+ leasedUntil DateTime? @map("leased_until") @db.Timestamptz(3)
+ externalId String? @map("external_id")
+ externalUrl String? @map("external_url")
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ snapshot ApprovedPayloadSnapshot @relation(fields:[approvedSnapshotId,analysisItemId,approvedRevision],references:[id,itemId,approvedRevision],onDelete:Restrict,onUpdate:NoAction,map:"execution_snapshot_context_fkey")
+ route ExternalExecutionRoute @relation(fields:[routeId,connectionId,destination,targetKey],references:[id,connectionId,destination,targetKey],onDelete:Restrict,onUpdate:NoAction,map:"execution_route_context_fkey")
+ @@unique([analysisItemId,approvedRevision,connectionId,destination,operation],map:"execution_snapshot_route_key")
+ @@unique([analysisItemId,connectionId,destination,targetKey],map:"execution_canonical_create_key")
+ @@index([status,leasedUntil,id],map:"executions_status_lease_idx")
+ @@map("executions")
 }
