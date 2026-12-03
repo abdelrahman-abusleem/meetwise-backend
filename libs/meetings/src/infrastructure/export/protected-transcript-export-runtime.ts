@@ -9,6 +9,7 @@ import {
   type TranscriptPurposeAuthority,
 } from './postgres-transcript-export-requests';
 import { PostgresTranscriptExportSnapshot } from './postgres-transcript-export-snapshot';
+import { PostgresProtectedExportReconciliationStore } from './postgres-protected-export-reconciliation.store';
 import { TranscriptProtectedExportSource } from './transcript-protected-export-source';
 
 export interface TranscriptExportExpiryAuthority {
@@ -128,6 +129,7 @@ export function composeProtectedTranscriptExportRuntime(
   return Object.freeze({
     requests,
     delivery: core.delivery,
+    reconciliation: new PostgresProtectedExportReconciliationStore(config.runner),
     runTurn,
   });
 }
