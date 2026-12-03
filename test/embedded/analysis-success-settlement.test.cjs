@@ -3244,3 +3244,53 @@ test('durable export execution fences READY and FAILED by current attempt and so
     await db.close();
   }
 });
+
+test('durable transcript readiness creates a single initial run and recovers denied admission', async () => {
+  const db = new PGlite();
+  try {
+    for (const name of versions) await db.exec(sql(name));
+    const f = await seed(db);
+    const { PostgresInitialAnalysisStore } = require('../../libs/meetings/src/infrastructure/analysis/postgres-initial-analysis.store.ts');
+    const { InitialAnalysisPump } = require('../../libs/meetings/src/infrastructure/analysis/initial-analysis-pump.ts');
+    const ids = [randomUUID(), randomUUID()].sort();
+    for (const id of ids) {
+      await db.query(
+        "INSERT INTO outbox_events(id,type,aggregate_type,aggregate_id,aggregate_version,payload) VALUES($1,'transcript.revision_ready.v1','Meeting',$2,1,$3::jsonb)",
+        [id, f.meetingId, JSON.stringify({ meetingId: f.meetingId, transcriptId: f.transcriptId, revision: 1 })],
+      );
+    }
+    let allow = false;
+    const store = new PostgresInitialAnalysisStore(runner(db), {
+      async authorize(read, source) {
+        assert.equal(read.$executeRaw, undefined);
+        assert.equal(source.transcriptId, f.transcriptId);
+        assert.equal(source.snapshotHash, hash);
+        return allow ? {
+          templateVersion: 'test-template',
+          promptVersion: 'test-prompt',
+          schemaVersion: 'test-schema',
+          modelId: 'synthetic-no-provider',
+          analysisLanguage: 'en',
+        } : null;
+      },
+    });
+    const pump = new InitialAnalysisPump(runner(db), store, { pageSize: 1, intervalMs: 60000 }, () => {});
+    assert.deepEqual(await pump.runOnce(), { created: 0, replayed: 0, deferred: 1, failed: 0 });
+    assert.deepEqual(await rows(db, "SELECT id FROM inbox_receipts WHERE consumer='analysis-initial-request'"), []);
+    allow = true;
+    assert.deepEqual(await pump.runOnce(), { created: 1, replayed: 0, deferred: 0, failed: 0 });
+    // Complete the cursor cycle; the originally denied event is still durable.
+    assert.deepEqual(await pump.runOnce(), { created: 0, replayed: 0, deferred: 0, failed: 0 });
+    assert.deepEqual(await pump.runOnce(), { created: 0, replayed: 1, deferred: 0, failed: 0 });
+    const receipts = await rows(db, "SELECT event_id,outcome FROM inbox_receipts WHERE consumer='analysis-initial-request' ORDER BY event_id");
+    assert.equal(receipts.length, 2);
+    assert.equal(receipts[0].outcome, receipts[1].outcome);
+    assert.notEqual(receipts[0].outcome, f.runId);
+    assert.deepEqual(await rows(db, "SELECT payload FROM outbox_events WHERE type='analysis.requested.v1'"), [{ payload: { runId: receipts[0].outcome } }]);
+    assert.deepEqual(await store.consume(ids[0]), { kind: 'REPLAYED', runId: receipts[0].outcome });
+    await pump.onModuleDestroy();
+    await assert.rejects(pump.runOnce(), /initial-analysis-pump-stopped/);
+  } finally {
+    await db.close();
+  }
+});
