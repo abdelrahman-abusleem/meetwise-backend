@@ -137,7 +137,8 @@ export class PostgresExternalExecutionStore {
   ): Promise<ExecutionFacts> {
     if (!id(context?.executionId)) throw new Error(INVALID);
     const row = one(
-      await this.runner.$queryRaw`SELECT id,status,attempt_count AS "attemptCount",operation,destination,target_key AS "targetKey",external_id AS "externalId",external_url AS "externalUrl" FROM executions WHERE id=${context.executionId}::uuid`,
+      await this.runner
+        .$queryRaw`SELECT id,status,attempt_count AS "attemptCount",operation,destination,target_key AS "targetKey",external_id AS "externalId",external_url AS "externalUrl" FROM executions WHERE id=${context.executionId}::uuid`,
     );
     if (!row)
       return {
@@ -330,8 +331,10 @@ export class PostgresExternalExecutionStore {
     const reason = request.reason ?? null;
     if (
       (status === 'SUCCEEDED'
-        ? !text(externalId) || externalId.length > 256 ||
-          (externalUrl !== null && (!text(externalUrl) || externalUrl.length > 2048))
+        ? !text(externalId) ||
+          externalId.length > 256 ||
+          (externalUrl !== null &&
+            (!text(externalUrl) || externalUrl.length > 2048))
         : externalId !== null || externalUrl !== null) ||
       (status === 'RETRYABLE_FAILED' || status === 'PERMANENT_FAILED'
         ? !text(reason) || !CODE.test(reason)
@@ -405,9 +408,14 @@ export class PostgresExternalExecutionStore {
     const externalUrl = request.externalUrl ?? null;
     if (
       found
-        ? !text(externalId) || externalId.length > 256 ||
-          (externalUrl !== null && (!text(externalUrl) || externalUrl.length > 2048))
-        : externalId !== null || externalUrl !== null || !text(request.reason) || !CODE.test(request.reason)
+        ? !text(externalId) ||
+          externalId.length > 256 ||
+          (externalUrl !== null &&
+            (!text(externalUrl) || externalUrl.length > 2048))
+        : externalId !== null ||
+          externalUrl !== null ||
+          !text(request.reason) ||
+          !CODE.test(request.reason)
     )
       throw new Error(INVALID);
     const changed = one(

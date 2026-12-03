@@ -25,11 +25,7 @@ export interface ExecutionProviderBindings {
 }
 
 export type ExecutionTurnVerdict =
-  | 'ACK'
-  | 'DEFER'
-  | 'RETRY_REQUIRED'
-  | 'RECONCILIATION_REQUIRED'
-  | 'REFUSED';
+  'ACK' | 'DEFER' | 'RETRY_REQUIRED' | 'RECONCILIATION_REQUIRED' | 'REFUSED';
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 type Outcome = Pick<
   ExecutionSettleRequest,
@@ -46,7 +42,9 @@ function outcome(value: unknown): Outcome {
       typeof result.externalId !== 'string' ||
       !result.externalId.trim() ||
       result.externalId.length > 256 ||
-      /[\x00-\x1f\x7f]/.test(result.externalId)
+      Array.from(result.externalId).some(
+        (char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127,
+      )
     )
       return unknownEffect;
     let url: string | undefined;
