@@ -204,9 +204,9 @@ describe('Notification queue delivery (owned PG and Redis)', () => {
         await expect(
           malformed.waitUntilFinished(ownedEvents, 5000),
         ).rejects.toThrow('notification-delivery-job-refused');
-        expect((await ownedQueue.getJob(malformed.id ?? ''))?.attemptsMade).toBe(
-          1,
-        );
+        expect(
+          (await ownedQueue.getJob(malformed.id ?? ''))?.attemptsMade,
+        ).toBe(1);
         expect(sent).toHaveLength(2);
       } catch (error) {
         errors.push(error);
