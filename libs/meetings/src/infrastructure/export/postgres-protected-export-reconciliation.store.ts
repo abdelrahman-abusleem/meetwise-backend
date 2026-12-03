@@ -16,8 +16,7 @@ export class PostgresProtectedExportReconciliationStore {
   constructor(
     private readonly read: Pick<ExportDownloadSqlClient, '$queryRaw'>,
   ) {
-    if (!read || typeof read.$queryRaw !== 'function')
-      throw new Error(INVALID);
+    if (!read || typeof read.$queryRaw !== 'function') throw new Error(INVALID);
   }
 
   async listStale(
@@ -49,8 +48,7 @@ export class PostgresProtectedExportReconciliationStore {
         AND (${afterExportId}::uuid IS NULL OR e.id>${afterExportId}::uuid)
       ORDER BY e.id LIMIT ${limit}::integer
     `;
-    if (!Array.isArray(rows) || rows.length > limit)
-      throw new Error(CORRUPT);
+    if (!Array.isArray(rows) || rows.length > limit) throw new Error(CORRUPT);
     let previous = afterExportId;
     const items = rows.map((raw: unknown) => {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw))

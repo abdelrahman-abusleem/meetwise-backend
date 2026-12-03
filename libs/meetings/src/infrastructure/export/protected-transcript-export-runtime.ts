@@ -129,7 +129,9 @@ export function composeProtectedTranscriptExportRuntime(
   return Object.freeze({
     requests,
     delivery: core.delivery,
-    reconciliation: new PostgresProtectedExportReconciliationStore(config.runner),
+    reconciliation: new PostgresProtectedExportReconciliationStore(
+      config.runner,
+    ),
     runTurn,
   });
 }
