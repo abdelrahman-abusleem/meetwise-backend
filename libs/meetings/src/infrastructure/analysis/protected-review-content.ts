@@ -27,7 +27,7 @@ export interface ReviewContentPolicy {
   authorize(
     read: Read,
     context: ReviewItemContext,
-    purpose: 'READ' | 'APPROVE',
+    purpose: 'READ' | 'APPROVE' | 'REJECT',
   ): Promise<boolean>;
   duplicateComplete(read: Read, command: ApprovalCommand): Promise<boolean>;
 }

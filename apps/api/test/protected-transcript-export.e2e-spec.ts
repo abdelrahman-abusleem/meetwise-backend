@@ -45,6 +45,7 @@ import { AnalysisContentEnvelope } from '../../../libs/meetings/src/infrastructu
 import { PostgresAnalysisOutputContentStore } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-content.store';
 import { PostgresAnalysisOutputAdmission } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-admission';
 import { ProtectedReviewContent } from '../../../libs/meetings/src/infrastructure/analysis/protected-review-content';
+import { ReviewRejectionEnvelope } from '../../../libs/meetings/src/infrastructure/analysis/review-rejection-envelope';
 import { ProtectedExecutionAdmission } from '../../../libs/external-actions/src/infrastructure/protected-execution-admission';
 import { BoundIssueProviderRegistry } from '../../../libs/external-actions/src/infrastructure/bound-issue-provider';
 import {
@@ -388,6 +389,16 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
                 useFactory: () => ({
                   runner,
                   content: protectedReviewContent,
+                  rejection: {
+                    envelope: new ReviewRejectionEnvelope(
+                      {
+                        activeVersion: () => 'test-rejection',
+                        keyFor: () => Buffer.alloc(32, 77),
+                      },
+                      4096,
+                    ),
+                    maxReasonBytes: 4096,
+                  },
                   policy: {
                     authorize: (_read, context) =>
                       Promise.resolve(
@@ -653,6 +664,12 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
                                   body: marker,
                                   evidence: [{ segmentId, quote: marker }],
                                 },
+                                {
+                                  kind: 'ACTION_ITEM',
+                                  title: marker + ' rejected',
+                                  body: marker,
+                                  evidence: [{ segmentId, quote: marker }],
+                                },
                               ],
                             }),
                           },
@@ -833,7 +850,11 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
               [runId],
             )
           ).rows,
-        ).toEqual([{ status: 'PENDING' }, { status: 'PENDING' }]);
+        ).toEqual([
+          { status: 'PENDING' },
+          { status: 'PENDING' },
+          { status: 'PENDING' },
+        ]);
         const encryptedOutput = await pool.query<{ purpose: string }>(
           'SELECT purpose,encrypted_content FROM analysis_output_contents WHERE run_id=$1 ORDER BY purpose',
           [runId],
@@ -841,9 +862,12 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         expect(encryptedOutput.rows.map((row) => row.purpose)).toEqual([
           'BODY',
           'BODY',
+          'BODY',
           'MANIFEST',
           'QUOTE',
           'QUOTE',
+          'QUOTE',
+          'TITLE',
           'TITLE',
           'TITLE',
         ]);
@@ -853,10 +877,10 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           [runId],
         );
         const itemId = itemRows.rows.find((row) => row.kind === 'DECISION')?.id;
-        const actionId = itemRows.rows.find(
-          (row) => row.kind === 'ACTION_ITEM',
-        )?.id;
-        if (!itemId || !actionId)
+        const actionIds = itemRows.rows
+          .filter((row) => row.kind === 'ACTION_ITEM')
+          .map((row) => row.id);
+        if (!itemId || actionIds.length !== 2)
           throw new Error('Synthetic review items missing');
         const reviewUrl =
           '/meetings/' + meetingId + '/analysis/items/' + itemId;
@@ -919,6 +943,44 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         expect((await reviewGet().expect(200)).body).toMatchObject({
           status: 'APPROVED',
         });
+        let actionId: string | undefined;
+        let rejectedId: string | undefined;
+        for (const id of actionIds) {
+          const response = await request(server)
+            .get('/meetings/' + meetingId + '/analysis/items/' + id)
+            .set('Cookie', approverCookies)
+            .expect(200);
+          const title = (response.body as { title: string }).title;
+          if (title === marker + ' action') actionId = id;
+          if (title === marker + ' rejected') rejectedId = id;
+        }
+        if (!actionId || !rejectedId) throw new Error('Review fixtures missing');
+        const rejectUrl =
+          '/meetings/' + meetingId + '/analysis/items/' + rejectedId + '/reject';
+        const reject = (reason: string, expectedVersion = 0) =>
+          request(server)
+            .post(rejectUrl)
+            .set('Cookie', approverCookies)
+            .set('Origin', origin)
+            .send({ reason, expectedVersion });
+        const rejectionReason = 'Synthetic confidential rejection reason';
+        await authenticated
+          .post(rejectUrl)
+          .send({ reason: rejectionReason, expectedVersion: 0 })
+          .expect(404);
+        await reject(rejectionReason, 1).expect(409);
+        const rejected = await reject(rejectionReason).expect(200);
+        expect(rejected.body).toMatchObject({ kind: 'REJECTED' });
+        expect((await reject(rejectionReason).expect(200)).body).toMatchObject({
+          ...(rejected.body as object),
+          kind: 'REPLAYED',
+        });
+        await reject('different reason').expect(409);
+        const reasons = await pool.query(
+          'SELECT encrypted_reason FROM review_rejection_contents',
+        );
+        expect(reasons.rows).toHaveLength(1);
+        expect(JSON.stringify(reasons.rows)).not.toContain(rejectionReason);
         const actionUrl =
           '/meetings/' + meetingId + '/analysis/items/' + actionId + '/approve';
         const externalKey = randomUUID();
@@ -967,6 +1029,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         expect(issueCalls).toBe(1);
         executionAllowed = false;
         reviewAllowed = false;
+        await reject(rejectionReason).expect(404);
         await reviewGet().expect(404);
         await approve(approval).expect(404);
         reviewAllowed = true;

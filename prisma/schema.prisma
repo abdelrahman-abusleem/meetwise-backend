@@ -876,6 +876,7 @@ model ReviewRejection {
  recordedAt DateTime @default(now()) @map("recorded_at") @db.Timestamptz(3)
  item AnalysisItem @relation(fields:[itemId],references:[id],onDelete:Restrict,onUpdate:NoAction)
  actor User @relation(fields:[actorId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ content ReviewRejectionContent?
  @@map("review_rejections")
 }
 model ItemEvidence {
@@ -1024,4 +1025,12 @@ model ExecutionAttempt {
  @@unique([executionId,attemptNumber],map:"execution_attempt_number_key")
  @@unique([executionId,id,attemptNumber,leaseToken],map:"execution_attempt_fence_key")
  @@map("execution_attempts")
+}
+
+model ReviewRejectionContent {
+ rejectionId String @id @map("rejection_id") @db.Uuid
+ encryptedReason Json @map("encrypted_reason")
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ rejection ReviewRejection @relation(fields:[rejectionId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ @@map("review_rejection_contents")
 }
