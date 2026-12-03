@@ -1,3 +1,5 @@
+import type { ExecutionProviderBindings } from './external-execution-runtime';
+import type { ExecutionSnapshotIdentity } from './postgres-external-execution.store';
 import { createHmac } from 'node:crypto';
 import type {
   DispatchAttemptOutcome,
@@ -369,5 +371,68 @@ export class BoundIssueProvider implements ExternalExecutionProviderPort {
     } catch {
       return UNCERTAIN;
     }
+  }
+}
+
+export interface IssueRouteBinding {
+  readonly routeId: string;
+  readonly connectionId: string;
+  readonly departmentId: string;
+  readonly config: IssueProviderConfig;
+}
+
+// Deployment-owned binding inventory. A stored route cannot silently use a
+// different connection's credentials even if both target the same project.
+export class BoundIssueProviderRegistry implements ExecutionProviderBindings {
+  private readonly routes = new Map<
+    string,
+    Readonly<{
+      connectionId: string;
+      departmentId: string;
+      destination: 'github' | 'jira';
+      targetKey: string;
+      provider: BoundIssueProvider;
+    }>
+  >();
+
+  constructor(
+    bindings: readonly IssueRouteBinding[],
+    transport: typeof fetch = fetch,
+  ) {
+    if (!Array.isArray(bindings) || bindings.length > 1000)
+      throw new Error(INVALID);
+    for (const binding of bindings as readonly IssueRouteBinding[]) {
+      if (
+        !binding ||
+        !UUID.test(binding.routeId) ||
+        !UUID.test(binding.connectionId) ||
+        !UUID.test(binding.departmentId) ||
+        this.routes.has(binding.routeId)
+      )
+        throw new Error(INVALID);
+      const provider = new BoundIssueProvider(binding.config, transport);
+      this.routes.set(
+        binding.routeId,
+        Object.freeze({
+          connectionId: binding.connectionId,
+          departmentId: binding.departmentId,
+          destination: binding.config.destination,
+          targetKey: binding.config.targetKey,
+          provider,
+        }),
+      );
+    }
+  }
+
+  select(identity: ExecutionSnapshotIdentity): BoundIssueProvider | null {
+    if (!identity) return null;
+    const route = this.routes.get(identity.routeId);
+    return route &&
+      route.connectionId === identity.connectionId &&
+      route.departmentId === identity.departmentId &&
+      route.destination === identity.destination &&
+      route.targetKey === identity.targetKey
+      ? route.provider
+      : null;
   }
 }

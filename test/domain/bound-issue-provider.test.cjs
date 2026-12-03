@@ -120,3 +120,15 @@ test('lost response and ambiguous HTTP errors are never treated as retry permiss
     assert.equal(calls,1);
   }
 });
+
+test('provider registry cannot cross department, connection, route or target boundaries', () => {
+  const {BoundIssueProviderRegistry}=require('../../libs/external-actions/src/infrastructure/bound-issue-provider.ts');
+  const binding={routeId:randomUUID(),connectionId:randomUUID(),departmentId:randomUUID(),config:gh};
+  const registry=new BoundIssueProviderRegistry([binding],()=>{throw Error('unexpected network')});
+  const identity={...binding,destination:'github',targetKey:gh.targetKey};
+  assert.ok(registry.select(identity));
+  for(const key of ['routeId','connectionId','departmentId','destination','targetKey']){
+    assert.equal(registry.select({...identity,[key]:randomUUID()}),null);
+  }
+  assert.throws(()=>new BoundIssueProviderRegistry([binding,binding]),/config-invalid/);
+});
