@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Logger, Module } from '@nestjs/common';
 import type { DynamicModule } from '@nestjs/common';
 import { OutboxDispatchService } from '../../application/outbox-dispatch.service';
 import { PostgresOutboxDispatchRepository } from '../outbox/postgres-outbox-dispatch.repository';
@@ -6,11 +6,16 @@ import type { OutboxRawSqlTransactionRunner } from '../outbox/postgres-outbox-di
 import { BullmqOutboxDispatcherPublisher } from '../outbox/bullmq-outbox-dispatch-publisher';
 import type { OutboxQueueLike } from '../outbox/bullmq-outbox-dispatch-publisher';
 import type { WorkerBindingFactory } from './worker-composition.module';
+import {
+  OutboxDispatchPump,
+  type OutboxDispatchPumpConfig,
+} from './outbox-dispatch-pump';
 
 export interface OutboxDispatchBindings {
   readonly runner: OutboxRawSqlTransactionRunner;
   readonly queue: OutboxQueueLike;
   readonly jobName: string;
+  readonly dispatch?: OutboxDispatchPumpConfig;
 }
 
 function compose(config: OutboxDispatchBindings): OutboxDispatchService {
@@ -45,6 +50,20 @@ export class OutboxDispatchModule {
           provide: OutboxDispatchService,
           inject: [configToken],
           useFactory: compose,
+        },
+        {
+          provide: OutboxDispatchPump,
+          inject: [configToken, OutboxDispatchService],
+          useFactory: (
+            config: OutboxDispatchBindings,
+            service: OutboxDispatchService,
+          ) => {
+            if (config.dispatch === undefined) return Object.freeze({});
+            const logger = new Logger(OutboxDispatchPump.name);
+            return new OutboxDispatchPump(service, config.dispatch, () =>
+              logger.error('Outbox dispatch unavailable'),
+            );
+          },
         },
       ],
       exports: [OutboxDispatchService],
