@@ -12,6 +12,10 @@ import {
   ProtectedTranscriptExportModule,
   type ProtectedTranscriptWorkerModuleConfig,
 } from '../../../libs/meetings/src/infrastructure/nest/protected-transcript-export.module';
+import {
+  InitialAnalysisModule,
+  type InitialAnalysisBindings,
+} from '../../../libs/meetings/src/infrastructure/nest/initial-analysis.module';
 import type { WorkerBindingFactory } from '../../../libs/meetings/src/infrastructure/nest/worker-composition.module';
 import {
   TranscriptWorkerModule,
@@ -23,6 +27,7 @@ export interface Phase7RuntimeBindings {
   readonly protectedExport: WorkerBindingFactory<ProtectedTranscriptWorkerModuleConfig>;
   readonly notification: WorkerBindingFactory<NotificationDeliveryQueueConfig>;
   readonly outbox: WorkerBindingFactory<OutboxDispatchBindings>;
+  readonly initialAnalysis?: WorkerBindingFactory<InitialAnalysisBindings>;
 }
 
 // No implicit activation: each feature needs explicitly supplied bindings.
@@ -46,6 +51,8 @@ export class Phase7RuntimeModule {
       NotificationDeliveryQueueModule.registerAsync(bindings.notification),
       OutboxDispatchModule.registerAsync(bindings.outbox),
     ];
+    if (bindings.initialAnalysis)
+      imports.push(InitialAnalysisModule.registerAsync(bindings.initialAnalysis));
     return {
       module: Phase7RuntimeModule,
       imports,
@@ -54,6 +61,7 @@ export class Phase7RuntimeModule {
         ProtectedTranscriptExportModule,
         NotificationDeliveryQueueModule,
         OutboxDispatchModule,
+        ...(bindings.initialAnalysis ? [InitialAnalysisModule] : []),
       ],
     };
   }
