@@ -3341,6 +3341,9 @@ test('analysis execution commits repair budget before model calls and settles ex
         },
       },
     });
+    assert.equal(await runtime.runTurn(f.runId),'REFUSED');
+    assert.deepEqual(calls,[]);
+    await event(db,'analysis.requested.v1','AnalysisRun',f.runId,0,{runId:f.runId});
     assert.equal(await runtime.runTurn(f.runId),'ACK');
     assert.deepEqual(calls,[0,1,2,3]);
     assert.deepEqual(await rows(db,'SELECT state,version,repair_count FROM analysis_runs WHERE id=$1',[f.runId]),[{state:'NEEDS_REVIEW',version:5,repair_count:3}]);
@@ -3355,6 +3358,45 @@ test('analysis execution commits repair budget before model calls and settles ex
     await db.query("UPDATE analysis_runs SET state='RUNNING',attempt_id=$2,leased_until=clock_timestamp()-INTERVAL '1 second' WHERE id=$1",[staleId,randomUUID()]);
     assert.equal(await runtime.runTurn(staleId),'RECONCILIATION_REQUIRED');
     assert.deepEqual(calls,[0,1,2,3]);
+    const { PostgresAnalysisReconciliationStore } = require('../../libs/meetings/src/infrastructure/analysis/postgres-analysis-reconciliation.store.ts');
+    const reconciliation = new PostgresAnalysisReconciliationStore(runner(db));
+    const stalePage=await reconciliation.listStale(1);
+    assert.equal(stalePage.items.length,1);
+    assert.equal(stalePage.items[0].runId,staleId);
+    assert.equal(stalePage.next,staleId);
+    assert.deepEqual(await reconciliation.listStale(1,stalePage.next),{items:[],next:null});
+    assert.deepEqual(await reconciliation.listStale(10),{items:stalePage.items,next:null});
+    await assert.rejects(reconciliation.listStale(0),/analysis-reconciliation-invalid/);
+    assert.deepEqual(await rows(db,'SELECT state FROM analysis_runs WHERE id=$1',[staleId]),[{state:'RUNNING'}]);
+
+    const fresh = async () => {
+      const runId=randomUUID();
+      await db.query("INSERT INTO analysis_runs(id,meeting_id,transcript_id,transcript_revision,transcript_snapshot_hash,input_fingerprint,template_version,prompt_version,schema_version,model_id,analysis_language) SELECT $1,meeting_id,transcript_id,transcript_revision,transcript_snapshot_hash,input_fingerprint,template_version,prompt_version,schema_version,model_id,analysis_language FROM analysis_runs WHERE id=$2",[runId,f.runId]);
+      await event(db,'analysis.requested.v1','AnalysisRun',runId,0,{runId});
+      return runId;
+    };
+    let providerCalls=0;
+    const failing=(allow)=>new AnalysisExecutionRuntime({
+      runner:runner(db),leaseSeconds:60,failureEnvelope:envelope,
+      admission:{prepare:async()=>allow?{input:'synthetic'}:null},
+      model:{invoke:async()=>{providerCalls++;throw Error('private provider content');}},
+      output:{stage:async()=>{throw Error('must not stage');},resolve:async()=>null},
+    });
+    const denied=await fresh();
+    assert.equal(await failing(false).runTurn(denied),'ACK');
+    assert.equal(providerCalls,0);
+    const failed=await fresh();
+    assert.equal(await failing(true).runTurn(failed),'ACK');
+    assert.equal(providerCalls,1);
+    assert.equal(await failing(true).runTurn(failed),'ACK');
+    assert.equal(providerCalls,1);
+    for (const [runId,reason] of [[denied,'analysis-source-not-authorized'],[failed,'analysis-model-call-failed']]){
+      const [record]=await rows(db,"SELECT r.state,r.failure_reason_encrypted_ref AS ref,c.attempt_id,c.expected_version,c.encrypted_reason FROM analysis_runs r JOIN analysis_failure_contents c ON c.id::text=r.failure_reason_encrypted_ref WHERE r.id=$1",[runId]);
+      assert.equal(record.state,'FAILED');
+      assert.equal(envelope.open(record.encrypted_reason,{runId,attemptId:record.attempt_id,expectedVersion:record.expected_version,reasonRef:record.ref}),reason);
+      assert.ok(!JSON.stringify(record).includes('private provider content'));
+    }
+
   } finally {
     await db.close();
   }
