@@ -24,6 +24,7 @@
     "../libs/meetings/src/infrastructure/analysis/postgres-analysis-failure-reason.store.ts",
     "../libs/meetings/src/infrastructure/analysis/postgres-protected-failure-completion.ts",
     "../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-content.store.ts",
-    "../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-admission.ts"
+    "../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-admission.ts",
+    "../libs/meetings/src/infrastructure/analysis/gemini-analysis-model.ts"
   ]
 }
