@@ -30,9 +30,7 @@ import {
   PROTECTED_TRANSCRIPT_EXPORT_QUEUE,
   ProtectedTranscriptExportModule,
 } from '../../../libs/meetings/src/infrastructure/nest/protected-transcript-export.module';
-import {
-  ProtectedTranscriptExportsModule,
-} from '../src/modules/meetings/protected-transcript-exports.module';
+import { ProtectedTranscriptExportsModule } from '../src/modules/meetings/protected-transcript-exports.module';
 import type {
   AuthenticatedRequest,
   AuthenticatedUser,
@@ -463,10 +461,16 @@ describe('Outbox durable redrive (owned PG and Redis)', () => {
         await runner.$executeRaw`INSERT INTO outbox_events(id,type,aggregate_id,aggregate_version,payload)
           VALUES(${eventId}::uuid,'meeting.created.v1',${meetingId}::uuid,0,
             jsonb_build_object('meetingId',${meetingId}::text))`;
-        const ownedQueue = new Queue<unknown>(queueName, { connection, prefix });
+        const ownedQueue = new Queue<unknown>(queueName, {
+          connection,
+          prefix,
+        });
         queue = ownedQueue;
         events = new QueueEvents(queueName, { connection, prefix });
-        await Promise.all([ownedQueue.waitUntilReady(), events.waitUntilReady()]);
+        await Promise.all([
+          ownedQueue.waitUntilReady(),
+          events.waitUntilReady(),
+        ]);
         let loseAck = true;
         const calls: string[] = [];
         const jobName = 'synthetic-event.v1';
@@ -529,7 +533,10 @@ describe('Outbox durable redrive (owned PG and Redis)', () => {
         const recovered = await module
           .get(OutboxDispatchService)
           .dispatchDueTurn(turn());
-        expect(recovered).toMatchObject({ kind: 'DISPATCH_TURN', dispatched: 1 });
+        expect(recovered).toMatchObject({
+          kind: 'DISPATCH_TURN',
+          dispatched: 1,
+        });
         expect(calls).toEqual([queueJobId(eventId), queueJobId(eventId)]);
         expect(await ownedQueue.getWaitingCount()).toBe(1);
         expect(
@@ -570,7 +577,8 @@ describe('Outbox durable redrive (owned PG and Redis)', () => {
         expect(consumed).toBe(1);
         expect(await job.getState()).toBe('completed');
         expect(
-          (await module.get(OutboxDispatchService).dispatchDueTurn(turn())).kind,
+          (await module.get(OutboxDispatchService).dispatchDueTurn(turn()))
+            .kind,
         ).toBe('IDLE');
       } catch (error) {
         errors.push(error);
