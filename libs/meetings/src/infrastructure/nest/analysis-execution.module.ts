@@ -12,6 +12,7 @@ import {
   type AnalysisExecutionBindings,
   type AnalysisTurnVerdict,
 } from '../analysis/analysis-execution-runtime';
+import { PostgresAnalysisReconciliationStore } from '../analysis/postgres-analysis-reconciliation.store';
 import type { AnalysisRunSqlClient } from '../analysis/postgres-analysis-run-lease.store';
 import type { WorkerBindingFactory } from './worker-composition.module';
 
@@ -195,6 +196,12 @@ export class AnalysisExecutionModule {
         },
         AnalysisExecutionProcessor,
         {
+          provide: PostgresAnalysisReconciliationStore,
+          inject: [token],
+          useFactory: (config: AnalysisWorkerBindings) =>
+            new PostgresAnalysisReconciliationStore(config.runner),
+        },
+        {
           provide: AnalysisExecutionDispatcher,
           inject: [token, getQueueToken(ANALYSIS_EXECUTION_QUEUE)],
           useFactory: (
@@ -212,7 +219,11 @@ export class AnalysisExecutionModule {
           },
         },
       ],
-      exports: [AnalysisExecutionRuntime, AnalysisExecutionDispatcher],
+      exports: [
+        AnalysisExecutionRuntime,
+        AnalysisExecutionDispatcher,
+        PostgresAnalysisReconciliationStore,
+      ],
     };
   }
 }

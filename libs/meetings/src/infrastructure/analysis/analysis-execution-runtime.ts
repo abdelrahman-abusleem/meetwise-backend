@@ -159,10 +159,7 @@ export class AnalysisExecutionRuntime {
         return this.fail(command, 'analysis-model-call-failed');
       }
       const current = await this.lease.getRunStateFacts(command);
-      if (
-        !current.leaseCurrent ||
-        current.version !== command.expectedVersion
-      )
+      if (!current.leaseCurrent || current.version !== command.expectedVersion)
         return 'RECONCILIATION_REQUIRED';
       const outcome = await this.bindings.output.stage(
         prepared.identity,
@@ -201,14 +198,17 @@ export class AnalysisExecutionRuntime {
   ): Promise<AnalysisTurnVerdict | 'QUEUED'> {
     const row = one(
       await this.bindings.runner.$queryRaw`
-        SELECT state, leased_until>clock_timestamp() AS "active"
-        FROM analysis_runs WHERE id=${runId}::uuid
+        SELECT r.state, r.leased_until>clock_timestamp() AS "active",
+          EXISTS (SELECT 1 FROM outbox_events e WHERE e.aggregate_id=r.id
+            AND e.aggregate_type='AnalysisRun' AND e.type='analysis.requested.v1'
+            AND e.event_version=1) AS "requested"
+        FROM analysis_runs r WHERE r.id=${runId}::uuid
       `,
     );
     if (!row) return 'REFUSED';
     switch (row.state) {
       case 'QUEUED':
-        return 'QUEUED';
+        return row.requested === true ? 'QUEUED' : 'REFUSED';
       case 'RUNNING':
         return row.active === true ? 'DEFER' : 'RECONCILIATION_REQUIRED';
       case 'VALIDATED':
