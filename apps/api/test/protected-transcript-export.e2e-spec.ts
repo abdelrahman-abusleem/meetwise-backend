@@ -654,7 +654,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
             )
           ).rows,
         ).toEqual([{ status: 'PENDING' }]);
-        const encryptedOutput = await pool.query(
+        const encryptedOutput = await pool.query<{ purpose: string }>(
           'SELECT purpose,encrypted_content FROM analysis_output_contents WHERE run_id=$1 ORDER BY purpose',
           [runId],
         );
