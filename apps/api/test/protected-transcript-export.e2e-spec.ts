@@ -33,6 +33,7 @@ import {
   PROTECTED_TRANSCRIPT_EXPORT_JOB,
   PROTECTED_TRANSCRIPT_EXPORT_QUEUE,
 } from '../../../libs/meetings/src/infrastructure/nest/protected-transcript-export.module';
+import { PostgresInitialAnalysisStore } from '../../../libs/meetings/src/infrastructure/analysis/postgres-initial-analysis.store';
 import { ApiModule } from '../src/api.module';
 import { PasswordHasherService } from '../src/modules/auth/services/password-hasher.service';
 import { TranscriptWorkerModule } from '../../worker/src/transcript-worker.module';
@@ -413,6 +414,63 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         }
         if (!wakeup) throw new Error('Readiness outbox not dispatched');
         expect(JSON.stringify(wakeup.data)).not.toContain(marker);
+        const settings = {
+          templateVersion: 'test-template',
+          promptVersion: 'test-prompt',
+          schemaVersion: 'test-schema',
+          modelId: 'synthetic-no-provider',
+          analysisLanguage: 'en',
+        };
+        let allowAnalysis = false;
+        const analysis = new PostgresInitialAnalysisStore(runner, {
+          authorize: (_read, source) => {
+            expect(source).toEqual({
+              eventId: readyEventId,
+              meetingId,
+              transcriptId,
+              transcriptRevision: revision,
+              snapshotHash,
+            });
+            return Promise.resolve(allowAnalysis ? settings : null);
+          },
+        });
+        expect(await analysis.consume(readyEventId)).toEqual({
+          kind: 'REFUSED',
+        });
+        allowAnalysis = true;
+        const admissions = await Promise.all([
+          analysis.consume(readyEventId),
+          analysis.consume(readyEventId),
+        ]);
+        expect(admissions.map((result) => result.kind).sort()).toEqual([
+          'CREATED',
+          'REPLAYED',
+        ]);
+        const created = admissions.find((result) => result.kind === 'CREATED');
+        if (!created || created.kind !== 'CREATED')
+          throw new Error('Initial analysis run unavailable');
+        const runId = created.runId;
+        expect(
+          (
+            await pool.query(
+              'SELECT id,state,version,repair_count FROM analysis_runs WHERE meeting_id=$1',
+              [meetingId],
+            )
+          ).rows,
+        ).toEqual([{ id: runId, state: 'QUEUED', version: 0, repair_count: 0 }]);
+        expect(
+          (
+            await pool.query(
+              "SELECT payload FROM outbox_events WHERE aggregate_id=$1 AND type='analysis.requested.v1'",
+              [runId],
+            )
+          ).rows,
+        ).toEqual([{ payload: { runId } }]);
+        expect(await analysis.consume(readyEventId)).toEqual({
+          kind: 'REPLAYED',
+          runId,
+        });
+
         const dispatcher = worker.get(ProtectedTranscriptExportDispatcher);
         const jobId = 'protected-export-' + exportId;
         const deadline = Date.now() + 5000;
