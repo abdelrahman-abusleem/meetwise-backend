@@ -26,6 +26,10 @@ import {
   ProtectedTranscriptExportsModule,
   type ProtectedTranscriptHttpConfig,
 } from './modules/meetings/protected-transcript-exports.module';
+import {
+  ProtectedAnalysisReviewModule,
+  type ProtectedAnalysisReviewConfig,
+} from './modules/meetings/protected-analysis-review.module';
 import type { WorkerBindingFactory } from '../../../libs/meetings/src/infrastructure/nest/worker-composition.module';
 
 @Module({
@@ -48,10 +52,14 @@ import type { WorkerBindingFactory } from '../../../libs/meetings/src/infrastruc
 export class ApiModule implements NestModule {
   static registerPhase7(
     exports: WorkerBindingFactory<ProtectedTranscriptHttpConfig>,
+    review?: WorkerBindingFactory<ProtectedAnalysisReviewConfig>,
   ): DynamicModule {
     return {
       module: ApiModule,
-      imports: [ProtectedTranscriptExportsModule.registerAsync(exports)],
+      imports: [
+        ProtectedTranscriptExportsModule.registerAsync(exports),
+        ...(review ? [ProtectedAnalysisReviewModule.registerAsync(review)] : []),
+      ],
     };
   }
 

@@ -227,7 +227,10 @@ export class BoundIssueProvider implements ExternalExecutionProviderPort {
       !NUMBER.test(row.key.slice(this.config.targetKey.length + 1))
     )
       return null;
-    return { externalId: row.id, externalUrl: this.base + '/browse/' + row.key };
+    return {
+      externalId: row.id,
+      externalUrl: this.base + '/browse/' + row.key,
+    };
   }
 
   async executeDispatch(
@@ -261,10 +264,7 @@ export class BoundIssueProvider implements ExternalExecutionProviderPort {
                 type: 'doc',
                 version: 1,
                 content: [
-                  ...payload.body
-                    .split(/\r?\n/)
-                    .filter(Boolean)
-                    .map(paragraph),
+                  ...payload.body.split(/\r?\n/).filter(Boolean).map(paragraph),
                   paragraph(marker),
                 ],
               },
