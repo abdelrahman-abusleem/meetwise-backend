@@ -293,3 +293,87 @@ test('two importing features in the same Nest container receive separate configu
     await module.close();
   }
 });
+
+const { OutboxDispatchPump } = require('../../libs/meetings/src/infrastructure/nest/outbox-dispatch-pump.ts');
+const pumpConfig = { batchLimit: 1, leaseSeconds: 20, intervalMs: 60000 };
+
+test('explicit dispatch binding starts the actual outbox module lifecycle', async () => {
+  const f = fixture();
+  const module = await compile({ ...f.config, dispatch: pumpConfig });
+  try {
+    assert.equal(f.calls.length, 0);
+    const pump = module.get(OutboxDispatchPump);
+    assert.ok(pump instanceof OutboxDispatchPump);
+    await module.init();
+    await pump.runOnce();
+    assert.equal(f.calls.filter((c) => c.kind === 'publish').length, 1);
+    assert.equal(f.calls.filter((c) => c.kind === 'mark').length, 1);
+    await module.close();
+    await assert.rejects(pump.runOnce(), /outbox-pump-stopped/);
+  } finally {
+    await module.close();
+  }
+});
+
+test('invalid explicitly supplied scheduling refuses before any IO', async () => {
+  for (const dispatch of [null, {}, {...pumpConfig, batchLimit: 0}, {...pumpConfig, leaseSeconds: 0}, {...pumpConfig, intervalMs: 0}]) {
+    const f = fixture();
+    await assert.rejects(compile({...f.config, dispatch}), /outbox-pump-config-invalid/);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+test('pump coalesces turns, drains in-flight work and refuses post-shutdown work', async () => {
+  let calls = 0, release, stopped = false;
+  const idle = { kind: 'IDLE', claimToken: ID, claimedCount: 0 };
+  const pump = new OutboxDispatchPump({
+    async dispatchDueTurn(fact) {
+      calls++;
+      assert.equal(fact.batchLimit, 1);
+      assert.equal(fact.leaseSeconds, 20);
+      assert.equal(new Date(fact.dispatchedAt).toISOString(), fact.dispatchedAt);
+      await new Promise(resolve => { release = resolve; });
+      return idle;
+    },
+  }, pumpConfig, () => {});
+  pump.onModuleInit();
+  pump.onModuleInit();
+  const turn = pump.runOnce();
+  assert.equal(turn, pump.runOnce());
+  await Promise.resolve();
+  assert.equal(calls, 1);
+  const closing = pump.onModuleDestroy().then(() => { stopped = true; });
+  await assert.rejects(pump.runOnce(), /outbox-pump-stopped/);
+  pump.onModuleInit();
+  assert.equal(stopped, false);
+  release();
+  assert.deepEqual(await turn, idle);
+  await closing;
+  assert.equal(stopped, true);
+  assert.equal(calls, 1);
+});
+
+test('pump reports refused or partially failed turns without exposing causes', async () => {
+  for (const outcome of [
+    { kind: 'REFUSED' },
+    { kind: 'DISPATCH_TURN', publishFailed: 1, markRefused: 0 },
+    { kind: 'DISPATCH_TURN', publishFailed: 0, markRefused: 1 },
+    null,
+  ]) {
+    let reports = 0;
+    const pump = new OutboxDispatchPump({
+      async dispatchDueTurn() {
+        if (!outcome) throw Error('synthetic-private-cause');
+        return outcome;
+      },
+    }, pumpConfig, (...args) => {
+      assert.deepEqual(args, []);
+      reports++;
+    });
+    pump.onModuleInit();
+    await pump.runOnce().catch(() => {});
+    await Promise.resolve();
+    await pump.onModuleDestroy();
+    assert.equal(reports, 1);
+  }
+});
