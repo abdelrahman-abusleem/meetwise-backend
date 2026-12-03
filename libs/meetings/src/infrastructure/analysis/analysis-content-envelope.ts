@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { decrypt, encrypt } from '../envelope-crypto';
+
 export interface AnalysisContentIdentity {
   readonly runId: string;
   readonly attemptId: string;
@@ -36,7 +37,7 @@ const fields = [
 ];
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const KEY_VERSION = /^[a-zA-Z0-9_.-]{1,128}$/;
-const UNAVAILABLE = 'analysis-content-content-unavailable';
+const UNAVAILABLE = 'analysis-content-unavailable';
 
 export function requireContentBinding(binding: AnalysisContentIdentity): void {
   if (
