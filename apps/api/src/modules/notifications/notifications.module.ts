@@ -49,10 +49,7 @@ function pageQuery(input: Record<string, unknown>) {
     throw new BadRequestException('Invalid notification query');
   let after: string | undefined;
   if (cursor !== undefined) {
-    if (
-      typeof cursor !== 'string' ||
-      !/^[a-zA-Z0-9_-]{1,172}$/.test(cursor)
-    )
+    if (typeof cursor !== 'string' || !/^[a-zA-Z0-9_-]{1,172}$/.test(cursor))
       throw new BadRequestException('Invalid cursor');
     const decoded = Buffer.from(cursor, 'base64url').toString('utf8');
     if (

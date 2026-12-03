@@ -1331,13 +1331,13 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
         .set('Origin', site);
     await mark(ownerCookies, own[0]).expect(404);
     await mark(memberCookies, foreign).expect(404);
-    await mark(memberCookies, own[0]!, 'https://evil.invalid').expect(403);
-    await mark(memberCookies, own[0]!).expect(204);
+    await mark(memberCookies, own[0], 'https://evil.invalid').expect(403);
+    await mark(memberCookies, own[0]).expect(204);
     const seen = await db.notification.findUniqueOrThrow({
       where: { id: own[0] },
     });
     expect(seen.seenAt).not.toBeNull();
-    await mark(memberCookies, own[0]!).expect(204);
+    await mark(memberCookies, own[0]).expect(204);
     expect(
       await db.notification.findUniqueOrThrow({ where: { id: own[0] } }),
     ).toEqual(seen);
