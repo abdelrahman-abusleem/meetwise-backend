@@ -2,7 +2,10 @@ import { Module } from '@nestjs/common';
 import type { DynamicModule } from '@nestjs/common';
 
 import { ConfigModule } from '@meetwise/infrastructure/config';
-import { DatabaseModule, PrismaService } from '@meetwise/infrastructure/database';
+import {
+  DatabaseModule,
+  PrismaService,
+} from '@meetwise/infrastructure/database';
 import { MailModule } from '@meetwise/infrastructure/mail';
 import { QueueModule } from '@meetwise/infrastructure/queue';
 import { RedisModule } from '@meetwise/infrastructure/redis';
