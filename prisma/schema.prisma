@@ -706,6 +706,7 @@ model TranscriptProcessingAudit {
 
 model AnalysisRun {
  failureContents AnalysisFailureContent[]
+ outputContents AnalysisOutputContent[]
  reanalysisSources AnalysisReanalysisRequest[] @relation("ReanalysisSource")
  reanalysisResult AnalysisReanalysisRequest? @relation("ReanalysisResult")
  @@unique([id,meetingId],map:"analysis_runs_meeting_key")
@@ -946,4 +947,17 @@ model ExportDownloadAudit {
  request ExportRequest @relation(fields:[exportId,meetingId,requesterId],references:[id,meetingId,requesterId],onDelete:Restrict,onUpdate:NoAction,map:"export_download_audit_context_fkey")
  @@index([exportId,createdAt],map:"export_download_audit_export_idx")
  @@map("export_download_audit")
+}
+
+model AnalysisOutputContent {
+ id String @id @db.Uuid
+ runId String @map("run_id") @db.Uuid
+ attemptId String @map("attempt_id") @db.Uuid
+ expectedVersion Int @map("expected_version")
+ purpose String
+ encryptedContent Json @map("encrypted_content")
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ run AnalysisRun @relation(fields:[runId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ @@index([runId,attemptId,expectedVersion],map:"analysis_output_contents_attempt_idx")
+ @@map("analysis_output_contents")
 }

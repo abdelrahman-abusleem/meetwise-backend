@@ -3401,3 +3401,53 @@ test('analysis execution commits repair budget before model calls and settles ex
     await db.close();
   }
 });
+
+test('protected analysis output content is encrypted, atomic and attempt-bound', async () => {
+  const db = new PGlite();
+  try {
+    for (const name of versions) await db.exec(sql(name));
+    const f = await seed(db);
+    const { AnalysisContentEnvelope } = require('../../libs/meetings/src/infrastructure/analysis/analysis-content-envelope.ts');
+    const { PostgresAnalysisOutputContentStore } = require('../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-content.store.ts');
+    const keys = { activeVersion: () => 'fixture', keyFor: () => Buffer.alloc(32, 22) };
+    const envelope = new AnalysisContentEnvelope(keys, 4096);
+    const store = new PostgresAnalysisOutputContentStore(runner(db), envelope);
+    const attempt = { runId: f.runId, attemptId: f.attemptId, expectedVersion: 2 };
+    const parts = [
+      { purpose: 'TITLE', text: 'synthetic private title' },
+      { purpose: 'BODY', text: 'synthetic private body' },
+      { purpose: 'QUOTE', text: 'synthetic private quote' },
+    ];
+    assert.equal(await store.stage(attempt, parts), null);
+    await claim(db, f);
+    assert.equal(await store.stage({ ...attempt, expectedVersion: 1 }, parts), null);
+    await assert.rejects(store.stage(attempt, [parts[0], { purpose: 'BODY', text: '' }]), /analysis-content-unavailable/);
+    assert.deepEqual(await rows(db, 'SELECT id FROM analysis_output_contents'), []);
+    const refs = await store.stage(attempt, parts);
+    assert.equal(refs.length, 3);
+    assert.equal(new Set(refs.map(ref => ref.contentRef)).size, 3);
+    const stored = await rows(db, 'SELECT * FROM analysis_output_contents');
+    assert.equal(stored.length, 3);
+    assert.ok(!JSON.stringify(stored).includes('synthetic private'));
+    const restarted = new PostgresAnalysisOutputContentStore(runner(db), new AnalysisContentEnvelope(keys, 4096));
+    await runner(db).$transaction(async read => {
+      for (let i = 0; i < refs.length; i++)
+        assert.equal(await restarted.open(read, refs[i]), parts[i].text);
+      assert.equal(await restarted.open(read, { ...refs[0], purpose: 'BODY' }), null);
+      assert.equal(await restarted.open(read, { ...refs[0], attemptId: randomUUID() }), null);
+      assert.equal(await restarted.open(read, { ...refs[0], expectedVersion: 1 }), null);
+    });
+    const record = stored.find(row => row.id === refs[0].contentRef);
+    assert.throws(() => envelope.open(record.encrypted_content, refs[1]), /analysis-content-unavailable/);
+    assert.throws(() => envelope.open({ ...record.encrypted_content, tag: 'AAAAAAAAAAAAAAAAAAAAAA==' }, refs[0]), /analysis-content-unavailable/);
+    await assert.rejects(db.query("UPDATE analysis_output_contents SET purpose='BODY' WHERE id=$1", [refs[0].contentRef]), /immutable/);
+    // A database failure during the second insert must roll back the first.
+    await db.exec("CREATE FUNCTION reject_test_output_body() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.purpose='BODY' THEN RAISE EXCEPTION 'fixture rejection'; END IF; RETURN NEW; END; $$; CREATE TRIGGER reject_test_output BEFORE INSERT ON analysis_output_contents FOR EACH ROW EXECUTE FUNCTION reject_test_output_body();");
+    await assert.rejects(store.stage(attempt, parts), /fixture rejection/);
+    assert.equal((await rows(db, 'SELECT id FROM analysis_output_contents')).length, 3);
+    await db.query("UPDATE analysis_runs SET leased_until=clock_timestamp()-INTERVAL '1 second' WHERE id=$1", [f.runId]);
+    assert.equal(await store.stage(attempt, parts), null);
+  } finally {
+    await db.close();
+  }
+});

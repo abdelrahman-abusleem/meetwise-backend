@@ -22,6 +22,7 @@
     "../libs/meetings/src/infrastructure/analysis/bulk-approval-preview.ts",
     "../libs/meetings/src/infrastructure/analysis/postgres-bulk-approval.store.ts",
     "../libs/meetings/src/infrastructure/analysis/postgres-analysis-failure-reason.store.ts",
-    "../libs/meetings/src/infrastructure/analysis/postgres-protected-failure-completion.ts"
+    "../libs/meetings/src/infrastructure/analysis/postgres-protected-failure-completion.ts",
+    "../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-content.store.ts"
   ]
 }
