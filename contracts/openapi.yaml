@@ -3329,7 +3329,29 @@ paths:
         - Notifications
       summary: List current user notifications
       operationId: get_notifications
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      description: Recipient-scoped metadata only. Current session and active actor are checked in the transaction. No notification body or protected meeting content is returned. Responses use Cache-Control no-store.
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            pattern: '^[a-zA-Z0-9_-]{1,172}$'
+        - name: unread
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
       responses:
         '200':
           description: Success
@@ -3338,59 +3360,29 @@ paths:
               schema:
                 $ref: '#/components/schemas/NotificationPage'
         '400':
-          description: Bad request
+          description: Invalid query or cursor
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Not found
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '500':
+          description: Internal server error
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version mismatch
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
   /notifications/{notificationId}/read:
@@ -3399,78 +3391,52 @@ paths:
         - Notifications
       summary: Mark notification read
       operationId: post_notifications_notificationId_read
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      description: Idempotently marks only the signed-in recipient's notification as read. Foreign and missing IDs both return 404. Responses use Cache-Control no-store.
       responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationAccepted'
-        '400':
-          description: Bad request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+        '204':
+          description: Marked read or already read; no response body.
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
-          description: Forbidden
+          description: Forbidden or untrusted Origin
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
-          description: Not found
+          description: Missing or inaccessible notification
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '500':
+          description: Internal server error
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version mismatch
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
         - name: notificationId
           in: path
           required: true
           schema:
             type: string
-            format: uuid
+            pattern: '^(?:[a-zA-Z0-9_-]{1,128}|fnv1a64:[a-f0-9]{16})$'
   /webhooks/vexa:
     post:
       tags:
@@ -7272,15 +7238,25 @@ components:
           format: uuid
     NotificationPage:
       type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
       properties:
         items:
           type: array
+          maxItems: 100
           items:
             type: object
+            additionalProperties: false
+            required:
+              - id
+              - kind
+              - read
             properties:
               id:
                 type: string
-                format: uuid
+                pattern: '^(?:[a-zA-Z0-9_-]{1,128}|fnv1a64:[a-f0-9]{16})$'
               kind:
                 type: string
               read:

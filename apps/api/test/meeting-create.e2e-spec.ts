@@ -1342,6 +1342,7 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
     const first = await list(memberCookies, '?limit=2&unread=true')
       .expect('Cache-Control', 'no-store')
       .expect(200);
+    assertHttpContract('/notifications', 'get', 200, first.body);
     const page = first.body as {
       items: { id: string; kind: string; read: boolean }[];
       nextCursor: string;
@@ -1369,10 +1370,22 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
         .post('/notifications/' + id + '/read')
         .set('Cookie', cookies)
         .set('Origin', site);
-    await mark(ownerCookies, own[0]).expect(404);
+    const denied = await mark(ownerCookies, own[0]).expect(404);
+    assertHttpContract(
+      '/notifications/{notificationId}/read',
+      'post',
+      404,
+      denied.body,
+    );
     await mark(memberCookies, foreign).expect(404);
     await mark(memberCookies, own[0], 'https://evil.invalid').expect(403);
-    await mark(memberCookies, own[0]).expect(204);
+    const marked = await mark(memberCookies, own[0]).expect(204);
+    assertHttpContract(
+      '/notifications/{notificationId}/read',
+      'post',
+      204,
+      marked.text,
+    );
     const seen = await db.notification.findUniqueOrThrow({
       where: { id: own[0] },
     });
