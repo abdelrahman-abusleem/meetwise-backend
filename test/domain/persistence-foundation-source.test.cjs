@@ -35,7 +35,7 @@ function table(name) {
 }
 function values(constraint, source = sql) {
   const match = source.match(
-    new RegExp(constraint + ' CHECK\\([^;]+? IN \\(([^)]+)\\)'),
+    new RegExp(constraint + ' CHECK\\s*\\([^;]+? IN \\(([^)]+)\\)'),
   );
   assert.ok(match, constraint);
   return [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
