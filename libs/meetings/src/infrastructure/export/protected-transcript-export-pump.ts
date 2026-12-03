@@ -13,6 +13,7 @@ export interface ProtectedExportPumpConfig {
 export class ProtectedTranscriptExportPump {
   private timer: ReturnType<typeof setInterval> | undefined;
   private inFlight: Promise<number> | undefined;
+  private stopped = false;
   private cursor: ProtectedExportDispatchCursor | null = null;
   private readonly pageSize: number;
   private readonly intervalMs: number;
@@ -43,6 +44,8 @@ export class ProtectedTranscriptExportPump {
   }
 
   runOnce(): Promise<number> {
+    if (this.stopped)
+      return Promise.reject(new Error('protected-export-pump-stopped'));
     if (this.inFlight) return this.inFlight;
     const work = Promise.resolve()
       .then(() => this.dispatcher.dispatchPage(this.pageSize, this.cursor))
@@ -58,8 +61,9 @@ export class ProtectedTranscriptExportPump {
   }
 
   onModuleInit(): void {
-    if (this.timer) return;
+    if (this.stopped || this.timer) return;
     const tick = () => {
+      if (this.stopped) return;
       void this.runOnce().catch(() => {
         try {
           this.onUnavailable();
@@ -74,6 +78,7 @@ export class ProtectedTranscriptExportPump {
   }
 
   async onModuleDestroy(): Promise<void> {
+    this.stopped = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
     try {

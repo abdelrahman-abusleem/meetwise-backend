@@ -3134,6 +3134,32 @@ test('durable export execution fences READY and FAILED by current attempt and so
         await assert.rejects(pump.runOnce(),/synthetic queue outage/);
         assert.equal(await pump.runOnce(),0);
         await pump.onModuleDestroy();
+        await assert.rejects(pump.runOnce(),/protected-export-pump-stopped/);
+        pump.onModuleInit();
+        await Promise.resolve();
+        assert.equal(pumpCalls,3);
+
+        let releaseShutdown, shutdownCalls=0, shutdownDone=false;
+        const draining=new ProtectedTranscriptExportPump({
+          async dispatchPage() {
+            shutdownCalls++;
+            await new Promise(resolve=>{releaseShutdown=resolve});
+            return {offered:1,next:null};
+          },
+        },{pageSize:1,intervalMs:60000},()=>{});
+        draining.onModuleInit();
+        draining.onModuleInit();
+        await Promise.resolve();
+        assert.equal(shutdownCalls,1);
+        const stopping=draining.onModuleDestroy().then(()=>{shutdownDone=true;});
+        await assert.rejects(draining.runOnce(),/protected-export-pump-stopped/);
+        draining.onModuleInit();
+        assert.equal(shutdownDone,false);
+        releaseShutdown();
+        await stopping;
+        assert.equal(shutdownDone,true);
+        await draining.onModuleDestroy();
+        assert.equal(shutdownCalls,1);
         assert.equal((await view(work)).status,'QUEUED');
 
         expiry=new Date(Date.now()+60_000).toISOString();
