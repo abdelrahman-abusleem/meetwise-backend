@@ -11,6 +11,7 @@
   "include": [
     "../libs/meetings/src/infrastructure/nest/worker-composition.module.ts",
     "../libs/meetings/src/infrastructure/nest/outbox-dispatch.module.ts",
-    "../libs/meetings/src/infrastructure/nest/protected-transcript-export.module.ts"
+    "../libs/meetings/src/infrastructure/nest/protected-transcript-export.module.ts",
+    "../libs/meetings/src/infrastructure/nest/notification-delivery-queue.module.ts"
   ]
 }
