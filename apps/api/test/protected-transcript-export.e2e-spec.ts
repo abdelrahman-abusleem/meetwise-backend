@@ -1,10 +1,13 @@
 import { BullModule } from '@nestjs/bullmq';
-import { Module } from '@nestjs/common';
-import type { ExecutionContext, INestApplication } from '@nestjs/common';
+import type { INestApplication } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
-import { SystemRole } from '@meetwise/infrastructure/database';
+import { PrismaService } from '@meetwise/infrastructure/database';
+import { QUEUE_NAMES } from '@meetwise/infrastructure/queue';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { PrismaClient } from '../../../generated/prisma/client';
+import cookieParser from 'cookie-parser';
 import { Queue, QueueEvents, Worker } from 'bullmq';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -29,21 +32,11 @@ import { ProtectedExportRedrive } from '../../../libs/meetings/src/infrastructur
 import {
   PROTECTED_TRANSCRIPT_EXPORT_JOB,
   PROTECTED_TRANSCRIPT_EXPORT_QUEUE,
-  ProtectedTranscriptExportModule,
 } from '../../../libs/meetings/src/infrastructure/nest/protected-transcript-export.module';
-import { ProtectedTranscriptExportsModule } from '../src/modules/meetings/protected-transcript-exports.module';
-import type {
-  AuthenticatedRequest,
-  AuthenticatedUser,
-} from '../src/modules/auth/auth.types';
-import { AccessTokenGuard } from '../src/modules/auth/guards/access-token.guard';
-import { AuthOriginGuard } from '../src/modules/auth/guards/auth-origin.guard';
-import { AuthModule } from '../src/modules/auth/auth.module';
-
-// Only authentication is replaced in this owned fixture. The HTTP module,
-// its config factory and the worker module are the production implementations.
-@Module({})
-class FixtureAuthModule {}
+import { ApiModule } from '../src/api.module';
+import { PasswordHasherService } from '../src/modules/auth/services/password-hasher.service';
+import { TranscriptWorkerModule } from '../../worker/src/transcript-worker.module';
+import { Phase7RuntimeModule } from '../../worker/src/phase7-runtime.module';
 
 function sqlClient(db: Pool | PoolClient): ExportDownloadSqlClient {
   const query = (strings: TemplateStringsArray, values: readonly unknown[]) =>
@@ -83,12 +76,9 @@ function transactionRunner(pool: Pool): ExportDownloadSqlRunner {
   };
 }
 
-const digest = (value: unknown) =>
-  createHash('sha256').update(JSON.stringify(value)).digest('hex');
-
 describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
   it(
-    'creates, dispatches, generates and audits a protected export; rechecks revocation',
+    'ingests a durable transcript, authenticates, dispatches and audits a protected export; rechecks revocation',
     async () => {
       const database = await createIsolatedSessionDatabase();
       const pool = new Pool({
@@ -98,7 +88,14 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         connectionTimeoutMillis: 2000,
         query_timeout: 10000,
       });
+      const prisma = new PrismaClient({
+        adapter: new PrismaPg({ connectionString: database.connectionString }),
+      });
       let directory: string | undefined;
+      let transcriptWorker: TestingModule | undefined;
+      let transcriptQueue: Queue<unknown> | undefined;
+      let transcriptEvents: QueueEvents | undefined;
+      let outboxQueue: Queue<unknown> | undefined;
       let app: INestApplication | undefined;
       let worker: TestingModule | undefined;
       let queue: Queue<unknown> | undefined;
@@ -127,20 +124,12 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         });
         await Promise.all([queue.waitUntilReady(), events.waitUntilReady()]);
         const userId = randomUUID();
-        const familyId = randomUUID();
         const departmentId = randomUUID();
         const meetingId = randomUUID();
         const botId = randomUUID();
         const eventId = randomUUID();
-        const segmentId = randomUUID();
-        const transcriptId = randomUUID();
-        const actor: AuthenticatedUser = {
-          id: userId,
-          familyId,
-          email: userId + '@example.invalid',
-          role: SystemRole.MEMBER,
-          tokenVersion: 0,
-        };
+        const completionId = randomUUID();
+        const email = userId + '@example.invalid';
         const marker = 'synthetic protected transcript';
         const encryption = new TranscriptEnvelope({
           activeVersion: () => 'test-only',
@@ -166,35 +155,110 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           },
         );
         const runner = transactionRunner(pool);
-        const snapshotHash = await runner.$transaction(async (tx) => {
+        const completion = encryption.seal(
+          JSON.stringify({ kind: 'PROVIDER_COMPLETION' }),
+          {
+            recordId: completionId,
+            purpose: 'transcript-inbox',
+            meetingId,
+            botSessionId: botId,
+          },
+        );
+        await runner.$transaction(async (tx) => {
           await tx.$executeRaw`SET CONSTRAINTS ALL DEFERRED`;
-          await tx.$executeRaw`INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES(${userId}::uuid,${actor.email},'Synthetic member','MEMBER','unusable',clock_timestamp())`;
-          await tx.$executeRaw`INSERT INTO auth_sessions(id,user_id,refresh_hash,token_version,expires_at,updated_at) VALUES(${familyId}::uuid,${userId}::uuid,${familyId},0,clock_timestamp()+INTERVAL '1 hour',clock_timestamp())`;
+          await tx.$executeRaw`INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES(${userId}::uuid,${email},'Synthetic member','MEMBER','unusable',clock_timestamp())`;
           await tx.$executeRaw`INSERT INTO departments(id,kind,status) VALUES(${departmentId}::uuid,'TECH','ACTIVE')`;
           await tx.$executeRaw`INSERT INTO department_memberships(id,department_id,user_id,role) VALUES(${randomUUID()}::uuid,${departmentId}::uuid,${userId}::uuid,'MEMBER')`;
-          await tx.$executeRaw`INSERT INTO meetings(id,kind,department_id,visibility,title,created_by_id,meeting_admin_id) VALUES(${meetingId}::uuid,'TECH',${departmentId}::uuid,'PRIVATE','Synthetic meeting',${userId}::uuid,${userId}::uuid)`;
+          await tx.$executeRaw`INSERT INTO meetings(id,kind,department_id,visibility,title,created_by_id,meeting_admin_id,lifecycle) VALUES(${meetingId}::uuid,'TECH',${departmentId}::uuid,'PRIVATE','Synthetic meeting',${userId}::uuid,${userId}::uuid,'IN_PROGRESS')`;
           await tx.$executeRaw`INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES(${meetingId}::uuid,${userId}::uuid,'MEETING_ADMIN',true)`;
           await tx.$executeRaw`INSERT INTO bot_sessions(id,meeting_id,schedule_version) VALUES(${botId}::uuid,${meetingId}::uuid,0)`;
-          await tx.$executeRaw`INSERT INTO transcript_inbox(id,meeting_id,bot_session_id,provider,provider_event_id,verified_at,verifier_version,encrypted_event) VALUES(${eventId}::uuid,${meetingId}::uuid,${botId}::uuid,'synthetic',${eventId},clock_timestamp(),'test',${JSON.stringify(encrypted)}::jsonb)`;
-          const [stored] =
-            await tx.$queryRaw`SELECT encrypted_event AS "event" FROM transcript_inbox WHERE id=${eventId}::uuid`;
-          const contentHash = digest((stored as { event: unknown }).event);
-          const snapshot = digest([
-            {
-              id: segmentId,
-              eventId,
-              ordinal: 0,
-              contentHash,
-              startMs: '0',
-              endMs: '10',
-            },
-          ]);
-          await tx.$executeRaw`INSERT INTO transcript_segments(id,meeting_id,bot_session_id,event_id,ordinal,start_ms,end_ms,content_hash,dedupe_hash) VALUES(${segmentId}::uuid,${meetingId}::uuid,${botId}::uuid,${eventId}::uuid,0,0,10,${contentHash},${contentHash})`;
-          await tx.$executeRaw`INSERT INTO transcripts(id,meeting_id,bot_session_id,revision,state,is_partial,snapshot_hash) VALUES(${transcriptId}::uuid,${meetingId}::uuid,${botId}::uuid,1,'COMPLETE',false,${snapshot})`;
-          await tx.$executeRaw`INSERT INTO transcript_revision_segments(transcript_id,meeting_id,segment_id,ordinal) VALUES(${transcriptId}::uuid,${meetingId}::uuid,${segmentId}::uuid,0)`;
-          return snapshot;
+          await tx.$executeRaw`INSERT INTO transcript_inbox(id,meeting_id,bot_session_id,provider,provider_event_id,verified_at,verifier_version,encrypted_event,created_at) VALUES(${eventId}::uuid,${meetingId}::uuid,${botId}::uuid,'synthetic',${eventId},clock_timestamp(),'test',${JSON.stringify(encrypted)}::jsonb,clock_timestamp()-INTERVAL '1 second')`;
+          await tx.$executeRaw`INSERT INTO transcript_inbox(id,meeting_id,bot_session_id,provider,provider_event_id,verified_at,verifier_version,encrypted_event) VALUES(${completionId}::uuid,${meetingId}::uuid,${botId}::uuid,'synthetic',${completionId},clock_timestamp(),'test',${JSON.stringify(completion)}::jsonb)`;
         });
-        const pin = { meetingId, transcriptId, revision: 1, snapshotHash };
+        const inboxQueue = new Queue<unknown>(QUEUE_NAMES.TRANSCRIPT, {
+          connection,
+          prefix,
+        });
+        transcriptQueue = inboxQueue;
+        const inboxEvents = new QueueEvents(QUEUE_NAMES.TRANSCRIPT, {
+          connection,
+          prefix,
+        });
+        transcriptEvents = inboxEvents;
+        await Promise.all([
+          inboxQueue.waitUntilReady(),
+          inboxEvents.waitUntilReady(),
+        ]);
+        const transcriptBinding = {
+          database: prisma,
+          encryption,
+          intervalMs: 60000,
+        };
+        expect(await inboxQueue.getWaitingCount()).toBe(0);
+        transcriptWorker = await Test.createTestingModule({
+          imports: [
+            BullModule.forRoot({ connection, prefix }),
+            TranscriptWorkerModule.registerAsync({
+              useFactory: () => transcriptBinding,
+            }),
+          ],
+        }).compile();
+        await transcriptWorker.init();
+        const waitForInboxJob = async (id: string) => {
+          const deadline = Date.now() + 5000;
+          let job = await inboxQueue.getJob('transcript-' + id);
+          while (!job && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            job = await inboxQueue.getJob('transcript-' + id);
+          }
+          if (!job) throw new Error('Durable transcript inbox not dispatched');
+          expect(job.data).toEqual({ eventId: id });
+          await job.waitUntilFinished(inboxEvents, 5000);
+          return job;
+        };
+        const ingested = await waitForInboxJob(eventId);
+        await waitForInboxJob(completionId);
+        // Redis job loss must not duplicate a committed segment.
+        await ingested.remove();
+        const replay = await inboxQueue.add(
+          'ingest-inbox.v1',
+          { eventId },
+          { jobId: 'transcript-' + eventId },
+        );
+        await replay.waitUntilFinished(inboxEvents, 5000);
+        const rows = await pool.query<{
+          transcriptId: string;
+          segmentId: string;
+          revision: number;
+          snapshotHash: string;
+        }>(
+          'SELECT t.id AS "transcriptId",s.id AS "segmentId",t.revision,t.snapshot_hash AS "snapshotHash" FROM transcripts t JOIN transcript_revision_segments s ON s.transcript_id=t.id WHERE t.meeting_id=$1 AND t.state=\'COMPLETE\'',
+          [meetingId],
+        );
+        expect(rows.rows).toHaveLength(1);
+        const { transcriptId, segmentId, revision, snapshotHash } = rows.rows[0];
+        expect(revision).toBe(1);
+        expect(snapshotHash).toMatch(/^[a-f0-9]{64}$/);
+        expect(
+          (
+            await pool.query<{ count: string }>(
+              'SELECT count(*)::text AS count FROM transcript_inbox_receipts',
+            )
+          ).rows[0]?.count,
+        ).toBe('2');
+        const readiness = await pool.query<{ id: string; payload: unknown }>(
+          "SELECT id,payload FROM outbox_events WHERE type='transcript.revision_ready.v1' AND aggregate_id=$1",
+          [meetingId],
+        );
+        expect(readiness.rows).toHaveLength(1);
+        expect(readiness.rows[0].payload).toEqual({
+          meetingId,
+          transcriptId,
+          revision,
+        });
+        await transcriptWorker.close();
+        transcriptWorker = undefined;
+        const pin = { meetingId, transcriptId, revision, snapshotHash };
         let permitted = true;
         let expiryAvailable = true;
         const config = {
@@ -223,34 +287,62 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         };
         const module = await Test.createTestingModule({
           imports: [
-            ProtectedTranscriptExportsModule.registerAsync({
+            ApiModule.registerPhase7({
               useFactory: () => ({
                 ...config,
-                selectPin: () => Promise.resolve(pin),
+                selectPin: (actor, requestedMeetingId) =>
+                  Promise.resolve(
+                    actor.id === userId && requestedMeetingId === meetingId
+                      ? pin
+                      : null,
+                  ),
               }),
             }),
           ],
         })
-          .overrideModule(AuthModule)
-          .useModule(FixtureAuthModule)
-          .overrideGuard(AccessTokenGuard)
-          .useValue({
-            canActivate(context: ExecutionContext) {
-              context.switchToHttp().getRequest<AuthenticatedRequest>().user =
-                actor;
-              return true;
-            },
-          })
-          .overrideGuard(AuthOriginGuard)
-          .useValue({ canActivate: () => true })
+          .overrideProvider(PrismaService)
+          .useValue(prisma)
           .compile();
         app = module.createNestApplication();
         app.useLogger(false);
+        app.use(cookieParser());
         await app.init();
         const server = app.getHttpServer() as Server;
+        const password = 'Synthetic-protected-export-password-482!';
+        const hash = await app.get(PasswordHasherService).hash(password);
+        await pool.query('UPDATE users SET password_hash=$1 WHERE id=$2', [
+          hash,
+          userId,
+        ]);
+        const origin = 'http://127.0.0.1:1';
+        const login = await request(server)
+          .post('/auth/login')
+          .set('Origin', origin)
+          .send({ email, password })
+          .expect(200);
+        const values: unknown = login.headers['set-cookie'];
+        if (
+          !Array.isArray(values) ||
+          !values.every((value) => typeof value === 'string')
+        )
+          throw new Error('Synthetic session cookies unavailable');
+        const cookies = values.map((value: string) => value.split(';')[0]);
+        const authenticated = {
+          get: (path: string) =>
+            request(server).get(path).set('Cookie', cookies),
+          post: (path: string) =>
+            request(server)
+              .post(path)
+              .set('Cookie', cookies)
+              .set('Origin', origin),
+        };
+        await request(server)
+          .post('/meetings/' + meetingId + '/exports')
+          .send({ content: 'TRANSCRIPT', format: 'JSON' })
+          .expect(401);
         const key = randomUUID();
         const submit = () =>
-          request(server)
+          authenticated
             .post('/meetings/' + meetingId + '/exports')
             .set('Idempotency-Key', key)
             .send({ content: 'TRANSCRIPT', format: 'JSON' });
@@ -265,24 +357,64 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         });
         expect((await submit().expect(202)).body).toEqual(body);
         const url = '/exports/' + exportId;
-        await request(server)
+        await authenticated
           .get(url + '/download')
           .expect(404);
         expect(await queue.getWaitingCount()).toBe(0);
         // The durable request is committed while no worker exists. Start a
         // separate Nest context and let its configured pump discover the work.
+        const eventQueue = new Queue<unknown>('phase7-outbox', {
+          connection,
+          prefix,
+        });
+        outboxQueue = eventQueue;
         worker = await Test.createTestingModule({
           imports: [
             BullModule.forRoot({ connection, prefix }),
-            ProtectedTranscriptExportModule.registerAsync({
-              useFactory: () => ({
-                ...config,
-                dispatch: { pageSize: 20, intervalMs: 60000 },
-              }),
+            Phase7RuntimeModule.register({
+              transcript: { useFactory: () => transcriptBinding },
+              protectedExport: {
+                useFactory: () => ({
+                  ...config,
+                  dispatch: { pageSize: 20, intervalMs: 60000 },
+                }),
+              },
+              notification: {
+                useFactory: () => ({
+                  runner,
+                  transporter: {
+                    sendMail: () =>
+                      Promise.reject(new Error('Unexpected SMTP send')),
+                  },
+                  fromAddress: 'fixture@example.invalid',
+                  retryPolicy: null,
+                }),
+              },
+              outbox: {
+                useFactory: () => ({
+                  runner,
+                  queue: eventQueue,
+                  jobName: 'dispatch.v1',
+                  dispatch: {
+                    batchLimit: 20,
+                    leaseSeconds: 60,
+                    intervalMs: 60000,
+                  },
+                }),
+              },
             }),
           ],
         }).compile();
         await worker.init();
+        const readyEventId = readiness.rows[0].id;
+        const publishDeadline = Date.now() + 5000;
+        let wakeup = await eventQueue.getJob(queueJobId(readyEventId));
+        while (!wakeup && Date.now() < publishDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          wakeup = await eventQueue.getJob(queueJobId(readyEventId));
+        }
+        if (!wakeup) throw new Error('Readiness outbox not dispatched');
+        expect(JSON.stringify(wakeup.data)).not.toContain(marker);
         const dispatcher = worker.get(ProtectedTranscriptExportDispatcher);
         const jobId = 'protected-export-' + exportId;
         const deadline = Date.now() + 5000;
@@ -295,7 +427,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         expect(job.data).toEqual({ exportId });
         await job.waitUntilFinished(events, 5000);
         expect(await job.getState()).toBe('completed');
-        const metadata = await request(server).get(url).expect(200);
+        const metadata = await authenticated.get(url).expect(200);
         expect(metadata.body).toEqual({
           id: exportId,
           status: 'READY',
@@ -304,7 +436,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         expect(await readFile(join(directory, exportId), 'utf8')).not.toContain(
           marker,
         );
-        const download = await request(server)
+        const download = await authenticated
           .get(url + '/download')
           .expect('Cache-Control', 'no-store')
           .expect(200);
@@ -323,7 +455,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         // A refused expiry lookup leaves a durable queued request and a
         // retained failed job. Only explicit recovery may wake it again.
         expiryAvailable = false;
-        const deferredResponse = await request(server)
+        const deferredResponse = await authenticated
           .post('/meetings/' + meetingId + '/exports')
           .set('Idempotency-Key', randomUUID())
           .send({ content: 'TRANSCRIPT', format: 'JSON' })
@@ -361,13 +493,13 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
             )
           ).rows[0],
         ).toEqual({ count: 1 });
-        await request(server)
+        await authenticated
           .get('/exports/' + deferredId + '/download')
           .expect(200);
 
         // A persisted expired attempt represents an unknown storage effect
         // after worker loss, not a failed generation eligible for retry.
-        const staleResponse = await request(server)
+        const staleResponse = await authenticated
           .post('/meetings/' + meetingId + '/exports')
           .set('Idempotency-Key', randomUUID())
           .send({ content: 'TRANSCRIPT', format: 'JSON' })
@@ -403,13 +535,13 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         expect(retained?.attemptsMade).toBe(1);
         expect(await redrive.redriveDeferred(staleId)).toBe('NOT_ELIGIBLE');
         const staleUrl = '/exports/' + staleId;
-        const staleMetadata = await request(server).get(staleUrl).expect(200);
+        const staleMetadata = await authenticated.get(staleUrl).expect(200);
         expect(staleMetadata.body).toEqual({
           id: staleId,
           status: 'RUNNING',
           expiresAt: null,
         });
-        await request(server)
+        await authenticated
           .get(staleUrl + '/download')
           .expect(404);
         await expect(readFile(join(directory, staleId))).rejects.toMatchObject({
@@ -427,8 +559,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           inventory.items,
         );
         permitted = false;
-        await request(server).get(url).expect(404);
-        await request(server)
+        await authenticated.get(url).expect(404);
+        await authenticated
           .get(url + '/download')
           .expect(404);
         permitted = true;
@@ -436,17 +568,33 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           'UPDATE meeting_access SET can_read_transcript=false WHERE meeting_id=$1 AND user_id=$2',
           [meetingId, userId],
         );
-        await request(server)
+        await authenticated
           .get(url + '/download')
           .expect(404);
         expect(await count()).toBe('1');
+        await pool.query(
+          'UPDATE auth_sessions SET revoked_at=clock_timestamp() WHERE user_id=$1',
+          [userId],
+        );
+        await authenticated.get(url).expect(401);
       } catch (error) {
         errors.push(error);
       } finally {
         for (const close of [
           async () => app?.close(),
           async () => worker?.close(),
+          async () => transcriptWorker?.close(),
+          async () => transcriptEvents?.close(),
           async () => events?.close(),
+          async () => {
+            for (const owned of [transcriptQueue, outboxQueue]) {
+              if (!owned) continue;
+              if (owned.opts.prefix !== prefix)
+                throw new Error('Queue fixture ownership mismatch');
+              await owned.obliterate({ force: true });
+              await owned.close();
+            }
+          },
           async () => {
             if (!queue) return;
             if (
@@ -457,6 +605,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
             await queue.obliterate({ force: true });
           },
           async () => queue?.close(),
+          async () => prisma.$disconnect(),
           async () => pool.end(),
           () => database.dispose(),
           async () => {
@@ -474,7 +623,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
       if (errors.length)
         throw new AggregateError(errors, 'Protected export E2E failed');
     },
-    SESSION_SETUP_TIMEOUT_MS + 30000,
+    SESSION_SETUP_TIMEOUT_MS + 60000,
   );
 });
 
