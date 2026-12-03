@@ -1,6 +1,7 @@
 import { BullModule } from '@nestjs/bullmq';
+import { Module } from '@nestjs/common';
 import type { ExecutionContext, INestApplication } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
+import { Test, type TestingModule } from '@nestjs/testing';
 import { SystemRole } from '@meetwise/infrastructure/database';
 import { Queue, QueueEvents } from 'bullmq';
 import { createHash, randomUUID } from 'node:crypto';
@@ -27,8 +28,7 @@ import {
   ProtectedTranscriptExportModule,
 } from '../../../libs/meetings/src/infrastructure/nest/protected-transcript-export.module';
 import {
-  PROTECTED_TRANSCRIPT_HTTP,
-  ProtectedTranscriptExportsController,
+  ProtectedTranscriptExportsModule,
 } from '../src/modules/meetings/protected-transcript-exports.module';
 import type {
   AuthenticatedRequest,
@@ -36,6 +36,12 @@ import type {
 } from '../src/modules/auth/auth.types';
 import { AccessTokenGuard } from '../src/modules/auth/guards/access-token.guard';
 import { AuthOriginGuard } from '../src/modules/auth/guards/auth-origin.guard';
+import { AuthModule } from '../src/modules/auth/auth.module';
+
+// Only authentication is replaced in this owned fixture. The HTTP module,
+// its config factory and the worker module are the production implementations.
+@Module({})
+class FixtureAuthModule {}
 
 function sqlClient(db: Pool | PoolClient): ExportDownloadSqlClient {
   const query = (strings: TemplateStringsArray, values: readonly unknown[]) =>
@@ -92,6 +98,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
       });
       let directory: string | undefined;
       let app: INestApplication | undefined;
+      let worker: TestingModule | undefined;
       let queue: Queue<unknown> | undefined;
       let events: QueueEvents | undefined;
       const prefix = 'mw-protected-e2e-' + randomUUID();
@@ -207,25 +214,18 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
               Promise.resolve(new Date(Date.now() + 120000).toISOString()),
           },
         };
-        const runtime = composeProtectedTranscriptExportRuntime(config);
         const module = await Test.createTestingModule({
           imports: [
-            BullModule.forRoot({ connection, prefix }),
-            ProtectedTranscriptExportModule.registerAsync({
-              useFactory: () => config,
+            ProtectedTranscriptExportsModule.registerAsync({
+              useFactory: () => ({
+                ...config,
+                selectPin: () => Promise.resolve(pin),
+              }),
             }),
           ],
-          controllers: [ProtectedTranscriptExportsController],
-          providers: [
-            {
-              provide: PROTECTED_TRANSCRIPT_HTTP,
-              useValue: {
-                runtime,
-                selectPin: () => Promise.resolve(pin),
-              },
-            },
-          ],
         })
+          .overrideModule(AuthModule)
+          .useModule(FixtureAuthModule)
           .overrideGuard(AccessTokenGuard)
           .useValue({
             canActivate(context: ExecutionContext) {
@@ -261,9 +261,29 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         await request(server)
           .get(url + '/download')
           .expect(404);
-        const dispatcher = module.get(ProtectedTranscriptExportDispatcher);
-        expect((await dispatcher.dispatchPage(20)).offered).toBe(1);
-        const job = await queue.getJob('protected-export-' + exportId);
+        expect(await queue.getWaitingCount()).toBe(0);
+        // The durable request is committed while no worker exists. Start a
+        // separate Nest context and let its configured pump discover the work.
+        worker = await Test.createTestingModule({
+          imports: [
+            BullModule.forRoot({ connection, prefix }),
+            ProtectedTranscriptExportModule.registerAsync({
+              useFactory: () => ({
+                ...config,
+                dispatch: { pageSize: 20, intervalMs: 60000 },
+              }),
+            }),
+          ],
+        }).compile();
+        await worker.init();
+        const dispatcher = worker.get(ProtectedTranscriptExportDispatcher);
+        const jobId = 'protected-export-' + exportId;
+        const deadline = Date.now() + 5000;
+        let job = await queue.getJob(jobId);
+        while (!job && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          job = await queue.getJob(jobId);
+        }
         if (!job) throw new Error('Committed request did not wake worker');
         expect(job.data).toEqual({ exportId });
         await job.waitUntilFinished(events, 5000);
@@ -372,6 +392,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
       } finally {
         for (const close of [
           async () => app?.close(),
+          async () => worker?.close(),
           async () => events?.close(),
           async () => {
             if (!queue) return;

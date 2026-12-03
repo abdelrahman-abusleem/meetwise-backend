@@ -42,8 +42,7 @@ export class OutboxDispatchPump {
   }
 
   runOnce(): Promise<OutboxDispatchTurnOutcome> {
-    if (this.stopped)
-      return Promise.reject(new Error('outbox-pump-stopped'));
+    if (this.stopped) return Promise.reject(new Error('outbox-pump-stopped'));
     if (this.inFlight) return this.inFlight;
     const work = Promise.resolve()
       .then(() =>
