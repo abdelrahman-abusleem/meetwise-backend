@@ -1004,5 +1004,24 @@ model Execution {
  @@unique([analysisItemId,approvedRevision,connectionId,destination,operation],map:"execution_snapshot_route_key")
  @@unique([analysisItemId,connectionId,destination,targetKey],map:"execution_canonical_create_key")
  @@index([status,leasedUntil,id],map:"executions_status_lease_idx")
+ attempts ExecutionAttempt[] @relation("ExecutionAttempts")
+ activeAttempt ExecutionAttempt? @relation("ActiveExecutionAttempt",fields:[id,activeAttemptId,attemptCount,leaseToken],references:[executionId,id,attemptNumber,leaseToken],onDelete:Restrict,onUpdate:NoAction,map:"execution_active_attempt_fkey")
  @@map("executions")
+}
+
+model ExecutionAttempt {
+ id String @id @db.Uuid
+ executionId String @map("execution_id") @db.Uuid
+ attemptNumber Int @map("attempt_number")
+ leaseToken String @unique @map("lease_token") @db.Uuid
+ leasedUntil DateTime @map("leased_until") @db.Timestamptz(3)
+ startedAt DateTime @default(now()) @map("started_at") @db.Timestamptz(3)
+ outcome String @default("DISPATCHING")
+ settledAt DateTime? @map("settled_at") @db.Timestamptz(3)
+ reasonCode String? @map("reason_code")
+ execution Execution @relation("ExecutionAttempts",fields:[executionId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ activeExecutions Execution[] @relation("ActiveExecutionAttempt")
+ @@unique([executionId,attemptNumber],map:"execution_attempt_number_key")
+ @@unique([executionId,id,attemptNumber,leaseToken],map:"execution_attempt_fence_key")
+ @@map("execution_attempts")
 }

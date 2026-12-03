@@ -245,7 +245,8 @@ export class PostgresExternalCreateApprovalStore {
         generateExecution: true,
         meetingKind: facts.meetingKind,
       });
-      if (!decision.ok) throw new Error('external-create-approval-policy-refused');
+      if (!decision.ok)
+        throw new Error('external-create-approval-policy-refused');
       let reviewerId: string | null = null;
       if (current.version > 0) {
         const revision = one(
