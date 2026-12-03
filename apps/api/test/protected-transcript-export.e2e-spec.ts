@@ -41,7 +41,9 @@ import {
   AnalysisExecutionRedrive,
 } from '../../../libs/meetings/src/infrastructure/nest/analysis-execution.module';
 import { AnalysisFailureEnvelope } from '../../../libs/meetings/src/infrastructure/analysis/analysis-failure-envelope';
-import type { ProtectedSettlementOutput } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-success-settlement.store';
+import { AnalysisContentEnvelope } from '../../../libs/meetings/src/infrastructure/analysis/analysis-content-envelope';
+import { PostgresAnalysisOutputContentStore } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-content.store';
+import { PostgresAnalysisOutputAdmission } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-admission';
 import { PostgresTranscriptExportSnapshot } from '../../../libs/meetings/src/infrastructure/export/postgres-transcript-export-snapshot';
 import { ApiModule } from '../src/api.module';
 import { PasswordHasherService } from '../src/modules/auth/services/password-hasher.service';
@@ -395,11 +397,38 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         ]);
         let modelCalls = 0;
         let failBeforeClaim = true;
-        let staged: ProtectedSettlementOutput | undefined;
         const snapshotReader = new PostgresTranscriptExportSnapshot(
           encryption,
           4096,
         );
+        const outputStore = new PostgresAnalysisOutputContentStore(
+          runner,
+          new AnalysisContentEnvelope(
+            {
+              activeVersion: () => 'test-output',
+              keyFor: () => Buffer.alloc(32, 57),
+            },
+            16384,
+          ),
+        );
+        const outputSchema = {
+          schemaVersion: 'test-schema',
+          allowedKinds: ['DECISION'],
+          maxItems: 10,
+          maxEvidencePerItem: 5,
+          maxTextBytes: 4096,
+          async readSource(
+            read: Pick<ExportDownloadSqlClient, '$queryRaw'>,
+          ) {
+            const source = await snapshotReader.read(read, pin);
+            return source
+              ? source.rows.map((row) => ({
+                  segmentId: String(row.segmentId),
+                  text: String(row.text),
+                }))
+              : null;
+          },
+        };
         worker = await Test.createTestingModule({
           imports: [
             BullModule.forRoot({ connection, prefix }),
@@ -415,7 +444,9 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
                         query.join('').includes('AS "active"')
                       ) {
                         failBeforeClaim = false;
-                        return Promise.reject(new Error('Synthetic SQL outage'));
+                        return Promise.reject(
+                          new Error('Synthetic SQL outage'),
+                        );
                       }
                       return runner.$queryRaw(query, ...values);
                     },
@@ -448,43 +479,22 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
                           text: marker,
                         },
                       ]);
-                      return Promise.resolve({ decision: marker });
-                    },
-                  },
-                  output: {
-                    stage(identity, response) {
-                      expect(response).toEqual({ decision: marker });
-                      // Synthetic protected-output resolver, not a live
-                      // model or production encrypted output store.
-                      staged = {
-                        ...identity,
-                        outcome: 'VALIDATED',
-                        schemaValidated: true,
-                        repairPhaseConcluded: true,
+                      return Promise.resolve({
                         items: [
                           {
                             kind: 'DECISION',
-                            titleRef: randomUUID(),
-                            bodyRef: randomUUID(),
-                            schemaValidated: true,
-                            evidence: [
-                              {
-                                segmentId,
-                                quoteRef: randomUUID(),
-                                verified: true,
-                              },
-                            ],
+                            title: marker,
+                            body: marker,
+                            evidence: [{ segmentId, quote: marker }],
                           },
                         ],
-                      };
-                      return Promise.resolve('VALIDATED' as const);
-                    },
-                    resolve(_read, identity) {
-                      return Promise.resolve(
-                        staged?.runId === identity.runId ? staged : null,
-                      );
+                      });
                     },
                   },
+                  output: new PostgresAnalysisOutputAdmission(
+                    outputStore,
+                    outputSchema,
+                  ),
                   dispatch: { pageSize: 20, intervalMs: 60000 },
                 }),
               },
@@ -611,9 +621,11 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           'NOT_ELIGIBLE',
         );
         expect(await analysisRedrive.redriveUnclaimed(runId)).toBe('OFFERED');
-        const retried = await modelQueue.getJob('analysis-run-' + runId);
-        if (!retried) throw new Error('Analysis recovery job missing');
-        await retried.waitUntilFinished(modelEvents, 5000);
+        const retriedAnalysis = await modelQueue.getJob(
+          'analysis-run-' + runId,
+        );
+        if (!retriedAnalysis) throw new Error('Analysis recovery job missing');
+        await retriedAnalysis.waitUntilFinished(modelEvents, 5000);
         expect(await analysisRedrive.redriveUnclaimed(runId)).toBe(
           'NOT_ELIGIBLE',
         );
@@ -634,6 +646,17 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
             )
           ).rows,
         ).toEqual([{ status: 'PENDING' }]);
+        const encryptedOutput = await pool.query(
+          'SELECT purpose,encrypted_content FROM analysis_output_contents WHERE run_id=$1 ORDER BY purpose',
+          [runId],
+        );
+        expect(encryptedOutput.rows.map((row) => row.purpose)).toEqual([
+          'BODY',
+          'MANIFEST',
+          'QUOTE',
+          'TITLE',
+        ]);
+        expect(JSON.stringify(encryptedOutput.rows)).not.toContain(marker);
         // Redelivery after successful settlement cannot invoke a model again.
         await analysisJob.remove();
         const replayAnalysis = await modelQueue.add(

@@ -10,10 +10,15 @@ import type {
 } from './postgres-analysis-run-lease.store';
 
 type Attempt = Omit<AnalysisContentIdentity, 'contentRef' | 'purpose'>;
-type Purpose = AnalysisContentIdentity['purpose'];
+type Purpose = Exclude<AnalysisContentIdentity['purpose'], 'MANIFEST'>;
 export interface AnalysisContentPart {
   readonly purpose: Purpose;
   readonly text: string;
+}
+
+interface StagingPlan {
+  readonly parts: readonly AnalysisContentPart[];
+  readonly manifest?: (refs: readonly AnalysisContentIdentity[]) => string;
 }
 
 const CORRUPT = 'analysis-output-content-corrupt';
@@ -49,24 +54,20 @@ export class PostgresAnalysisOutputContentStore {
     attempt: Attempt,
     parts: readonly AnalysisContentPart[],
   ): Promise<readonly AnalysisContentIdentity[] | null> {
-    if (
-      !attempt ||
-      !Array.isArray(parts) ||
-      parts.length < 1 ||
-      parts.length > MAX_PARTS
-    )
-      throw new Error(CORRUPT);
-    const sealed = parts.map((part: AnalysisContentPart) => {
-      if (!part) throw new Error(CORRUPT);
-      const identity = Object.freeze({
-        runId: attempt.runId,
-        attemptId: attempt.attemptId,
-        expectedVersion: attempt.expectedVersion,
-        contentRef: randomUUID(),
-        purpose: part.purpose,
-      });
-      requireContentBinding(identity);
-      return { identity, ciphertext: this.envelope.seal(part.text, identity) };
+    return this.stagePrepared(attempt, () => Promise.resolve({ parts }));
+  }
+
+  async stagePrepared(
+    attempt: Attempt,
+    prepare: (
+      read: Pick<AnalysisRunSqlClient, '$queryRaw'>,
+    ) => Promise<StagingPlan | null>,
+  ): Promise<readonly AnalysisContentIdentity[] | null> {
+    if (!attempt || typeof prepare !== 'function') throw new Error(CORRUPT);
+    requireContentBinding({
+      ...attempt,
+      contentRef: randomUUID(),
+      purpose: 'MANIFEST',
     });
     const { runId, attemptId, expectedVersion } = attempt;
     return this.runner.$transaction(async (tx) => {
@@ -82,6 +83,33 @@ export class PostgresAnalysisOutputContentStore {
       );
       if (!current) return null;
       if (current.id !== runId) throw new Error(CORRUPT);
+      const plan = await prepare({
+        $queryRaw: (query, ...values) => tx.$queryRaw(query, ...values),
+      });
+      if (!plan) return null;
+      if (
+        !Array.isArray(plan.parts) ||
+        (!plan.parts.length && !plan.manifest) ||
+        plan.parts.length > MAX_PARTS
+      )
+        throw new Error(CORRUPT);
+      const seal = (purpose: AnalysisContentIdentity['purpose'], text: string) => {
+        const identity = Object.freeze({
+          runId,
+          attemptId,
+          expectedVersion,
+          contentRef: randomUUID(),
+          purpose,
+        });
+        return { identity, ciphertext: this.envelope.seal(text, identity) };
+      };
+      const sealed = plan.parts.map((part: AnalysisContentPart) => {
+        if (!part || !['TITLE', 'BODY', 'QUOTE'].includes(part.purpose))
+          throw new Error(CORRUPT);
+        return seal(part.purpose, part.text);
+      });
+      const refs = Object.freeze(sealed.map(({ identity }) => identity));
+      if (plan.manifest) sealed.push(seal('MANIFEST', plan.manifest(refs)));
       for (const { identity, ciphertext } of sealed) {
         const count = await tx.$executeRaw`
           INSERT INTO analysis_output_contents
@@ -98,7 +126,29 @@ export class PostgresAnalysisOutputContentStore {
       );
       if (!stillCurrent || stillCurrent.id !== runId)
         throw new Error('analysis-output-lease-lost');
-      return Object.freeze(sealed.map(({ identity }) => identity));
+      return refs;
+    });
+  }
+
+  async readManifest(
+    read: Pick<AnalysisRunSqlClient, '$queryRaw'>,
+    attempt: Attempt,
+  ): Promise<string | null> {
+    const { runId, attemptId, expectedVersion } = attempt;
+    const stored = one(
+      await read.$queryRaw`SELECT id,encrypted_content AS "encryptedContent"
+        FROM analysis_output_contents WHERE run_id=${runId}::uuid
+          AND attempt_id=${attemptId}::uuid AND expected_version=${expectedVersion}
+          AND purpose='MANIFEST' FOR SHARE`,
+    );
+    if (!stored) return null;
+    if (typeof stored.id !== 'string') throw new Error(CORRUPT);
+    return this.envelope.open(stored.encryptedContent, {
+      runId,
+      attemptId,
+      expectedVersion,
+      contentRef: stored.id,
+      purpose: 'MANIFEST',
     });
   }
 

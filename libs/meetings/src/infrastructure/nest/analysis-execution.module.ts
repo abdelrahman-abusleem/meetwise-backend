@@ -262,10 +262,8 @@ export class AnalysisExecutionModule {
         {
           provide: AnalysisExecutionRedrive,
           inject: [token, getQueueToken(ANALYSIS_EXECUTION_QUEUE)],
-          useFactory: (
-            config: AnalysisWorkerBindings,
-            queue: Queue<unknown>,
-          ) => new AnalysisExecutionRedrive(config.runner, queue),
+          useFactory: (config: AnalysisWorkerBindings, queue: Queue<unknown>) =>
+            new AnalysisExecutionRedrive(config.runner, queue),
         },
         {
           provide: PostgresAnalysisReconciliationStore,

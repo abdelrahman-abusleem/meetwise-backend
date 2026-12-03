@@ -6,7 +6,7 @@ export interface AnalysisContentIdentity {
   readonly attemptId: string;
   readonly expectedVersion: number;
   readonly contentRef: string;
-  readonly purpose: 'TITLE' | 'BODY' | 'QUOTE';
+  readonly purpose: 'TITLE' | 'BODY' | 'QUOTE' | 'MANIFEST';
 }
 
 export interface AnalysisContentKeys {
@@ -45,7 +45,7 @@ export function requireContentBinding(binding: AnalysisContentIdentity): void {
     ![binding.runId, binding.attemptId, binding.contentRef].every(
       (id) => typeof id === 'string' && UUID.test(id),
     ) ||
-    !['TITLE', 'BODY', 'QUOTE'].includes(binding.purpose) ||
+    !['TITLE', 'BODY', 'QUOTE', 'MANIFEST'].includes(binding.purpose) ||
     !Number.isSafeInteger(binding.expectedVersion) ||
     binding.expectedVersion < 0 ||
     binding.expectedVersion >= 2147483647
