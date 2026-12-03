@@ -536,7 +536,8 @@ test('lost receipt race mirrors the concurrent durable outcome verbatim', async 
     repo.hooks.onBeforeWriteInbox = undefined;
     repo.inbox.set(`${receipt.consumer}|${receipt.eventId}`, {
       ...receipt,
-      outcome: '{"stage":"READY","exportId":"exp-1"}',
+      outcome:
+        '{"stage":"READY","exportId":"exp-1","storageRef":"store://exp-1","byteLength":5}',
     });
   };
   const outcome = await h.service.processGenerationTurn(baseTurn());
@@ -839,5 +840,67 @@ test('turn outcomes are frozen with whitelisted key sets', async () => {
   ]);
   for (const key of Object.keys(outcome)) {
     assert.equal(allowed.has(key), true);
+  }
+});
+
+test('receipt replay refuses unexpected stages, payload fields and invalid metadata before claiming', async () => {
+  for (const outcome of [
+    { stage: 'ARBITRARY', exportId: 'exp-1' },
+    { stage: 'READY', exportId: 'exp-1' },
+    {
+      stage: 'READY',
+      exportId: 'exp-1',
+      storageRef: 'store://exp-1',
+      byteLength: 0,
+    },
+    {
+      stage: 'READY',
+      exportId: 'exp-1',
+      storageRef: 'store://exp-1',
+      byteLength: 5,
+      content: 'synthetic-private',
+    },
+    {
+      stage: 'CLAIM_REFUSED',
+      exportId: 'exp-1',
+      label: 'synthetic-private',
+    },
+    {
+      stage: 'FAILED:RENDER',
+      exportId: 'exp-1',
+      label: 'EXPORT_STORAGE_DECLINED',
+    },
+    {
+      stage: 'UNRESOLVED_STORAGE',
+      exportId: 'exp-1',
+      storageRef: 'store://exp-1',
+    },
+  ]) {
+    const h = buildHarness();
+    h.generationRepo.inbox.set(
+      `${EXPORT_GENERATION_CONSUMER}|evt-1`,
+      storedReceipt(outcome),
+    );
+    await assert.rejects(
+      h.service.processGenerationTurn(baseTurn()),
+      /receipt-identity-mismatch/,
+    );
+    assert.equal(h.exportRepo.calls.claim, 0);
+    assert.equal(h.generator.commands.length, 0);
+    assert.equal(h.objectStore.commands.length, 0);
+  }
+});
+
+test('malformed inbox write acknowledgement cannot report a completed export', async () => {
+  for (const response of [
+    { created: 'yes', outcome: null },
+    { created: true, outcome: 'unexpected' },
+  ]) {
+    const h = buildHarness();
+    h.generationRepo.writeInboxOutcome = async () => response;
+    await assert.rejects(
+      h.service.processGenerationTurn(baseTurn()),
+      /receipt-write-corrupt/,
+    );
   }
 });

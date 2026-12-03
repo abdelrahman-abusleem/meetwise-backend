@@ -171,6 +171,9 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
     await db.departmentMembership.deleteMany({
       where: { userId: { in: ids } },
     });
+    await db.notification.deleteMany({
+      where: { recipientUserId: { in: ids } },
+    });
     await db.authSession.deleteMany({ where: { userId: { in: ids } } });
     await db.user.deleteMany({ where: { id: { in: ids } } });
     await db.department.deleteMany({
@@ -472,7 +475,11 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
     ).toEqual([]);
     await decideCancellation(cookies, id, 'APPROVE', 0, key).expect(200);
   });
-  for (const method of ['appendAudit', 'appendOutbox'] as const)
+  for (const method of [
+    'appendAudit',
+    'appendOutbox',
+    'appendNotification',
+  ] as const)
     it(
       'cancellation decision rolls back request and meeting on ' +
         method +
@@ -614,6 +621,37 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
         },
       },
     ]);
+    const notes = await db.notification.findMany({
+      where: { resourceId: response.id as string },
+    });
+    expect(notes).toHaveLength(1);
+    const note = notes[0];
+    expect(note).toMatchObject({
+      recipientUserId: meeting.meetingAdminId,
+      kind: 'cancellation.requested.v1',
+      resourceId: response.id,
+      bodySafe: 'A meeting cancellation request requires a decision.',
+      state: 'UNREAD',
+      seenAt: null,
+    });
+    expect(note.id).toMatch(/^fnv1a64:[a-f0-9]{16}$/);
+    const recipient = await db.user.findUniqueOrThrow({
+      where: { id: note.recipientUserId },
+    });
+    const recipientCookies = await login(recipient.email);
+    const inbox = await request(server)
+      .get('/notifications')
+      .set('Cookie', recipientCookies)
+      .expect(200);
+    expect(inbox.body).toEqual({
+      items: [{ id: note.id, kind: note.kind, read: false }],
+      nextCursor: null,
+    });
+    await request(server)
+      .post('/notifications/' + note.id + '/read')
+      .set('Cookie', recipientCookies)
+      .set('Origin', origin)
+      .expect(204);
     expect(bodyOf(await read(cookies, meeting.id).expect(200))).toEqual(
       meeting,
     );
@@ -758,6 +796,11 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
         expect(
           await db.$queryRaw`SELECT id FROM outbox_events WHERE aggregate_id=${meeting.id}::uuid AND type='cancellation.requested.v1'`,
         ).toEqual([]);
+        expect(
+          await db.notification.count({
+            where: { recipientUserId: owner.id },
+          }),
+        ).toBe(0);
         failure.mockRestore();
         await cancelRequest(cookies, meeting.id, key).expect(201);
       },
@@ -1272,5 +1315,97 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
       [201, 409],
       [422, 200],
     ]).toContainEqual([creation.status, revocation.status]);
+  });
+
+  it('lists and marks only the signed-in recipient notifications through the root API', async () => {
+    const memberCookies = await login(member.email);
+    const ownerCookies = await login(owner.email);
+    const own = [randomUUID(), randomUUID(), randomUUID()].sort().reverse();
+    const foreign = randomUUID();
+    const timestamp = new Date();
+    await db.notification.createMany({
+      data: [...own, foreign].map((id) => ({
+        id,
+        recipientUserId: id === foreign ? owner.id : member.id,
+        kind: 'meeting.created.v1',
+        resourceId: randomUUID(),
+        bodySafe: 'Synthetic private marker',
+        state: 'UNREAD',
+        createdAt: timestamp,
+      })),
+    });
+    await request(server).get('/notifications').expect(401);
+    const list = (cookies: string[], query = '') =>
+      request(server)
+        .get('/notifications' + query)
+        .set('Cookie', cookies);
+    const first = await list(memberCookies, '?limit=2&unread=true')
+      .expect('Cache-Control', 'no-store')
+      .expect(200);
+    assertHttpContract('/notifications', 'get', 200, first.body);
+    const page = first.body as {
+      items: { id: string; kind: string; read: boolean }[];
+      nextCursor: string;
+    };
+    expect(page.items).toEqual(
+      own.slice(0, 2).map((id) => ({
+        id,
+        kind: 'meeting.created.v1',
+        read: false,
+      })),
+    );
+    const second = await list(
+      memberCookies,
+      '?limit=2&cursor=' + page.nextCursor,
+    ).expect(200);
+    expect(second.body).toEqual({
+      items: [{ id: own[2], kind: 'meeting.created.v1', read: false }],
+      nextCursor: null,
+    });
+    await list(ownerCookies, '?cursor=' + page.nextCursor).expect(400);
+    await list(memberCookies, '?limit=0').expect(400);
+    await list(memberCookies, '?recipientUserId=' + owner.id).expect(400);
+    const mark = (cookies: string[], id: string, site = origin) =>
+      request(server)
+        .post('/notifications/' + id + '/read')
+        .set('Cookie', cookies)
+        .set('Origin', site);
+    const denied = await mark(ownerCookies, own[0]).expect(404);
+    assertHttpContract(
+      '/notifications/{notificationId}/read',
+      'post',
+      404,
+      denied.body,
+    );
+    await mark(memberCookies, foreign).expect(404);
+    await mark(memberCookies, own[0], 'https://evil.invalid').expect(403);
+    const marked = await mark(memberCookies, own[0]).expect(204);
+    assertHttpContract(
+      '/notifications/{notificationId}/read',
+      'post',
+      204,
+      marked.text,
+    );
+    const seen = await db.notification.findUniqueOrThrow({
+      where: { id: own[0] },
+    });
+    expect(seen.seenAt).not.toBeNull();
+    await mark(memberCookies, own[0]).expect(204);
+    expect(
+      await db.notification.findUniqueOrThrow({ where: { id: own[0] } }),
+    ).toEqual(seen);
+    const unread = await list(memberCookies, '?unread=true').expect(200);
+    expect(unread.body).toEqual({
+      items: own.slice(1).map((id) => ({
+        id,
+        kind: 'meeting.created.v1',
+        read: false,
+      })),
+      nextCursor: null,
+    });
+    expect((await list(ownerCookies).expect(200)).body).toEqual({
+      items: [{ id: foreign, kind: 'meeting.created.v1', read: false }],
+      nextCursor: null,
+    });
   });
 });

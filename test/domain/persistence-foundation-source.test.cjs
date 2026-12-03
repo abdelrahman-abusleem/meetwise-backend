@@ -33,9 +33,9 @@ function table(name) {
   assert.ok(match, name);
   return match[1];
 }
-function values(constraint) {
-  const match = sql.match(
-    new RegExp(constraint + ' CHECK\\([^;]+? IN \\(([^)]+)\\)'),
+function values(constraint, source = sql) {
+  const match = source.match(
+    new RegExp(constraint + ' CHECK\\s*\\([^;]+? IN \\(([^)]+)\\)'),
   );
   assert.ok(match, constraint);
   return [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
@@ -98,7 +98,19 @@ test('notification and delivery identities preserve deterministic non-UUID keys'
   );
 });
 test('SQL vocabularies exactly match the existing approved policy sets', () => {
-  assert.deepEqual(values('notifications_kind_check'), [...NOTIFICATION_KINDS]);
+  const original = values('notifications_kind_check');
+  assert.deepEqual(original, NOTIFICATION_KINDS.filter(
+    (kind) => kind !== 'cancellation.requested.v1',
+  ));
+  const upgrade = fs.readFileSync(
+    path.join(root, 'prisma/migrations',
+      '20261203000000_cancellation_request_notifications', 'migration.sql'),
+    'utf8',
+  );
+  assert.match(upgrade, /ALTER TABLE notifications DROP CONSTRAINT notifications_kind_check/);
+  const effective = values('notifications_kind_check', upgrade);
+  assert.equal(new Set(effective).size, effective.length);
+  assert.deepEqual([...effective].sort(), [...NOTIFICATION_KINDS].sort());
   assert.deepEqual(values('notification_deliveries_channel_check'), [
     ...NOTIFICATION_CHANNELS,
   ]);

@@ -14,12 +14,23 @@ import { ExportGenerationWorkerRuntime } from '../export/export-generation-worke
 import { composeNotificationDeliveryCore } from '../notification/notification-delivery-core';
 import type { NotificationDeliveryCoreConfig } from '../notification/notification-delivery-core';
 import { NotificationDeliveryWorkerRuntime } from '../notification/notification-delivery-worker';
+import {
+  PostgresNotificationDeliveryRepository,
+  type NotificationRawSqlRunner,
+} from '../notification/postgres-notification-delivery.repository';
 
 export type WorkerBindingFactory<T> = Pick<
   FactoryProvider<T>,
   'useFactory' | 'inject'
 > &
   Pick<ModuleMetadata, 'imports'>;
+
+export interface PostgresNotificationDeliveryBindings extends Omit<
+  NotificationDeliveryCoreConfig,
+  'repository'
+> {
+  readonly runner: NotificationRawSqlRunner;
+}
 
 export interface ExportGenerationModuleConfig extends Omit<
   ExportGenerationCoreConfig,
@@ -134,6 +145,24 @@ export class ExportGenerationModule {
 
 @Module({})
 export class NotificationDeliveryModule {
+  static registerPostgresAsync(
+    options: WorkerBindingFactory<PostgresNotificationDeliveryBindings>,
+  ): DynamicModule {
+    return this.registerAsync({
+      ...options,
+      useFactory: async (...dependencies: unknown[]) => {
+        const config = await options.useFactory(...dependencies);
+        if (!config || typeof config !== 'object')
+          throw new Error('notification-postgres-config-required');
+        const { runner, ...deliveryConfig } = config;
+        return {
+          ...deliveryConfig,
+          repository: new PostgresNotificationDeliveryRepository({ runner }),
+        };
+      },
+    });
+  }
+
   static registerAsync(
     options: WorkerBindingFactory<NotificationDeliveryCoreConfig>,
   ): DynamicModule {

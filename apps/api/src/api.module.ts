@@ -1,4 +1,5 @@
 import {
+  type DynamicModule,
   MiddlewareConsumer,
   Module,
   NestModule,
@@ -20,6 +21,16 @@ import { SetupModule } from './modules/setup/setup.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { DepartmentMembershipsModule } from './modules/departments/department-memberships.module';
 import { MeetingsModule } from './modules/meetings/meetings.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
+import {
+  ProtectedTranscriptExportsModule,
+  type ProtectedTranscriptHttpConfig,
+} from './modules/meetings/protected-transcript-exports.module';
+import {
+  ProtectedAnalysisReviewModule,
+  type ProtectedAnalysisReviewConfig,
+} from './modules/meetings/protected-analysis-review.module';
+import type { WorkerBindingFactory } from '../../../libs/meetings/src/infrastructure/nest/worker-composition.module';
 
 @Module({
   imports: [
@@ -33,11 +44,27 @@ import { MeetingsModule } from './modules/meetings/meetings.module';
     AuthModule,
     DepartmentMembershipsModule,
     MeetingsModule,
+    NotificationsModule,
   ],
   controllers: [ApiController],
   providers: [ApiService, SystemQueueService],
 })
 export class ApiModule implements NestModule {
+  static registerPhase7(
+    exports: WorkerBindingFactory<ProtectedTranscriptHttpConfig>,
+    review?: WorkerBindingFactory<ProtectedAnalysisReviewConfig>,
+  ): DynamicModule {
+    return {
+      module: ApiModule,
+      imports: [
+        ProtectedTranscriptExportsModule.registerAsync(exports),
+        ...(review
+          ? [ProtectedAnalysisReviewModule.registerAsync(review)]
+          : []),
+      ],
+    };
+  }
+
   configure(consumer: MiddlewareConsumer): void {
     consumer
       .apply(HttpLoggingMiddleware)
