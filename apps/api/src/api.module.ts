@@ -20,6 +20,7 @@ import { SetupModule } from './modules/setup/setup.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { DepartmentMembershipsModule } from './modules/departments/department-memberships.module';
 import { MeetingsModule } from './modules/meetings/meetings.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
 
 @Module({
   imports: [
@@ -33,6 +34,7 @@ import { MeetingsModule } from './modules/meetings/meetings.module';
     AuthModule,
     DepartmentMembershipsModule,
     MeetingsModule,
+    NotificationsModule,
   ],
   controllers: [ApiController],
   providers: [ApiService, SystemQueueService],
