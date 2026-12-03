@@ -232,7 +232,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           revision: number;
           snapshotHash: string;
         }>(
-          'SELECT t.id AS "transcriptId",s.id AS "segmentId",t.revision,t.snapshot_hash AS "snapshotHash" FROM transcripts t JOIN transcript_revision_segments s ON s.transcript_id=t.id WHERE t.meeting_id=$1 AND t.state=\'COMPLETE\'',
+          'SELECT t.id AS "transcriptId",s.segment_id AS "segmentId",t.revision,t.snapshot_hash AS "snapshotHash" FROM transcripts t JOIN transcript_revision_segments s ON s.transcript_id=t.id WHERE t.meeting_id=$1 AND t.state=\'COMPLETE\'',
           [meetingId],
         );
         expect(rows.rows).toHaveLength(1);
@@ -357,9 +357,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         });
         expect((await submit().expect(202)).body).toEqual(body);
         const url = '/exports/' + exportId;
-        await authenticated
-          .get(url + '/download')
-          .expect(404);
+        await authenticated.get(url + '/download').expect(404);
         expect(await queue.getWaitingCount()).toBe(0);
         // The durable request is committed while no worker exists. Start a
         // separate Nest context and let its configured pump discover the work.
