@@ -30,6 +30,7 @@
     "../libs/meetings/src/infrastructure/analysis/postgres-external-create-approval.store.ts",
     "../libs/external-actions/src/infrastructure/postgres-external-execution.store.ts",
     "../libs/external-actions/src/infrastructure/external-execution-runtime.ts",
-    "../libs/external-actions/src/infrastructure/nest/external-execution.module.ts"
+    "../libs/external-actions/src/infrastructure/nest/external-execution.module.ts",
+    "../libs/external-actions/src/infrastructure/bound-issue-provider.ts"
   ]
 }
