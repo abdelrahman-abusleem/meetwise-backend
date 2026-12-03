@@ -158,8 +158,12 @@ export class PostgresAnalysisOutputAdmission implements AnalysisOutputAdmission 
   ): Promise<Verdict> {
     if (identity.schemaVersion !== this.schema.schemaVersion)
       throw new Error(INVALID);
-    let verdict: Verdict = 'FAILED';
+    const state: { verdict: Verdict; prepared: boolean } = {
+      verdict: 'FAILED',
+      prepared: false,
+    };
     const staged = await this.store.stagePrepared(identity, async (read) => {
+      state.prepared = true;
       const source = await this.source(read, identity);
       if (!source) return null;
       const root = record(response);
@@ -169,7 +173,7 @@ export class PostgresAnalysisOutputAdmission implements AnalysisOutputAdmission 
         !Array.isArray(root.items) ||
         root.items.length > this.schema.maxItems
       ) {
-        verdict = identity.repairCount < 3 ? 'REPAIR' : 'FAILED';
+        state.verdict = identity.repairCount < 3 ? 'REPAIR' : 'FAILED';
         return null;
       }
       const valid: Candidate[] = [];
@@ -179,7 +183,7 @@ export class PostgresAnalysisOutputAdmission implements AnalysisOutputAdmission 
       }
       if (valid.length !== root.items.length) {
         if (identity.repairCount < 3) {
-          verdict = 'REPAIR';
+          state.verdict = 'REPAIR';
           return null;
         }
         if (!valid.length) return null;
@@ -195,7 +199,7 @@ export class PostgresAnalysisOutputAdmission implements AnalysisOutputAdmission 
         for (const evidence of item.evidence)
           parts.push({ purpose: 'QUOTE', text: evidence.quote });
       }
-      verdict = outcome;
+      state.verdict = outcome;
       return {
         parts,
         manifest: (refs) => {
@@ -226,9 +230,12 @@ export class PostgresAnalysisOutputAdmission implements AnalysisOutputAdmission 
         },
       };
     });
-    if (!staged && (verdict as Verdict) !== 'REPAIR' && (verdict as Verdict) !== 'FAILED')
+    if (
+      !state.prepared ||
+      (!staged && state.verdict !== 'REPAIR' && state.verdict !== 'FAILED')
+    )
       throw new Error('analysis-output-lease-lost');
-    return verdict;
+    return state.verdict;
   }
 
   async resolve(
@@ -307,8 +314,7 @@ export class PostgresAnalysisOutputAdmission implements AnalysisOutputAdmission 
         )
           throw new Error(INVALID);
         const quote = await open(entry.quoteRef, 'QUOTE');
-        if (!source.get(entry.segmentId)?.includes(quote.text))
-          return null;
+        if (!source.get(entry.segmentId)?.includes(quote.text)) return null;
         evidence.push({
           segmentId: entry.segmentId,
           quoteRef: quote.ref,

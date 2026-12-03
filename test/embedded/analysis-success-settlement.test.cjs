@@ -3451,3 +3451,76 @@ test('protected analysis output content is encrypted, atomic and attempt-bound',
     await db.close();
   }
 });
+
+test('analysis output admission rejects fabricated evidence and preserves only verified partial results after bounded repair', async () => {
+  const db = new PGlite();
+  try {
+    for (const name of versions) await db.exec(sql(name));
+    const f = await seed(db);
+    const { AnalysisContentEnvelope } = require('../../libs/meetings/src/infrastructure/analysis/analysis-content-envelope.ts');
+    const { PostgresAnalysisOutputContentStore } = require('../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-content.store.ts');
+    const { PostgresAnalysisOutputAdmission } = require('../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-admission.ts');
+    const { AnalysisExecutionRuntime } = require('../../libs/meetings/src/infrastructure/analysis/analysis-execution-runtime.ts');
+    const { AnalysisFailureEnvelope } = require('../../libs/meetings/src/infrastructure/analysis/analysis-failure-envelope.ts');
+    const keys = { activeVersion: () => 'fixture', keyFor: () => Buffer.alloc(32, 17) };
+    const store = new PostgresAnalysisOutputContentStore(runner(db), new AnalysisContentEnvelope(keys, 16384));
+    let allowed = true;
+    const marker = 'exact synthetic meeting quote';
+    const schema = {
+      schemaVersion: 'test-schema',
+      allowedKinds: ['DECISION'],
+      maxItems: 10,
+      maxEvidencePerItem: 5,
+      maxTextBytes: 1024,
+      async readSource(read, identity) {
+        assert.equal(read.$executeRaw, undefined);
+        return allowed && identity.transcriptId === f.transcriptId && identity.snapshotHash === hash
+          ? [{ segmentId: f.segmentId, text: marker }] : null;
+      },
+    };
+    const admission = new PostgresAnalysisOutputAdmission(store, schema);
+    const valid = { kind: 'DECISION', title: marker, body: marker, evidence: [{ segmentId: f.segmentId, quote: marker }] };
+    const fabricated = { ...valid, evidence: [{ segmentId: f.segmentId, quote: 'not present' }] };
+    const foreign = { ...valid, evidence: [{ segmentId: randomUUID(), quote: marker }] };
+    const calls = [];
+    let lastIdentity;
+    const runtime = new AnalysisExecutionRuntime({
+      runner: runner(db), leaseSeconds: 60,
+      failureEnvelope: new AnalysisFailureEnvelope(keys, 4096),
+      admission: { prepare: async () => ({ input: marker }) },
+      model: {
+        async invoke(identity) {
+          lastIdentity = identity;
+          calls.push(identity.repairCount);
+          if (identity.repairCount === 0)
+            return { items: [valid], destination: 'untrusted' };
+          return { items: [valid, fabricated, foreign, { ...valid, destination: 'untrusted' }] };
+        },
+      },
+      output: admission,
+    });
+    await event(db, 'analysis.requested.v1', 'AnalysisRun', f.runId, 0, { runId: f.runId });
+    assert.equal(await runtime.runTurn(f.runId), 'ACK');
+    assert.deepEqual(calls, [0,1,2,3]);
+    assert.deepEqual(await rows(db, 'SELECT state,version,repair_count FROM analysis_runs WHERE id=$1', [f.runId]), [{ state: 'NEEDS_REVIEW', version: 5, repair_count: 3 }]);
+    assert.deepEqual(await rows(db, 'SELECT status FROM analysis_items WHERE run_id=$1', [f.runId]), [{ status: 'PENDING' }]);
+    const contents = await rows(db, 'SELECT purpose,encrypted_content FROM analysis_output_contents WHERE run_id=$1 ORDER BY purpose', [f.runId]);
+    assert.deepEqual(contents.map(row => row.purpose), ['BODY','MANIFEST','QUOTE','TITLE']);
+    assert.ok(!JSON.stringify(contents).includes(marker));
+    const restarted = new PostgresAnalysisOutputAdmission(
+      new PostgresAnalysisOutputContentStore(runner(db), new AnalysisContentEnvelope(keys, 16384)), schema);
+    await runner(db).$transaction(async read => {
+      const result = await restarted.resolve(read, lastIdentity);
+      assert.equal(result.outcome, 'NEEDS_REVIEW');
+      assert.equal(result.items.length, 1);
+      assert.equal(result.items[0].evidence[0].verified, true);
+      assert.equal(await restarted.resolve(read, { ...lastIdentity, expectedVersion: 1 }), null);
+      allowed = false;
+      assert.equal(await restarted.resolve(read, lastIdentity), null);
+    });
+    assert.equal(await runtime.runTurn(f.runId), 'ACK');
+    assert.deepEqual(calls,[0,1,2,3]);
+  } finally {
+    await db.close();
+  }
+});

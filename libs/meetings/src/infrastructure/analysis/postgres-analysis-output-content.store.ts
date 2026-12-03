@@ -93,7 +93,10 @@ export class PostgresAnalysisOutputContentStore {
         plan.parts.length > MAX_PARTS
       )
         throw new Error(CORRUPT);
-      const seal = (purpose: AnalysisContentIdentity['purpose'], text: string) => {
+      const seal = (
+        purpose: AnalysisContentIdentity['purpose'],
+        text: string,
+      ) => {
         const identity = Object.freeze({
           runId,
           attemptId,

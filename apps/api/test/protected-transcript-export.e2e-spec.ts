@@ -43,7 +43,10 @@ import {
 import { AnalysisFailureEnvelope } from '../../../libs/meetings/src/infrastructure/analysis/analysis-failure-envelope';
 import { AnalysisContentEnvelope } from '../../../libs/meetings/src/infrastructure/analysis/analysis-content-envelope';
 import { PostgresAnalysisOutputContentStore } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-content.store';
-import { PostgresAnalysisOutputAdmission } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-admission';
+import {
+  PostgresAnalysisOutputAdmission,
+  type AnalysisOutputSchema,
+} from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-admission';
 import { PostgresTranscriptExportSnapshot } from '../../../libs/meetings/src/infrastructure/export/postgres-transcript-export-snapshot';
 import { ApiModule } from '../src/api.module';
 import { PasswordHasherService } from '../src/modules/auth/services/password-hasher.service';
@@ -411,15 +414,20 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
             16384,
           ),
         );
-        const outputSchema = {
+        const outputSchema: AnalysisOutputSchema = {
           schemaVersion: 'test-schema',
           allowedKinds: ['DECISION'],
           maxItems: 10,
           maxEvidencePerItem: 5,
           maxTextBytes: 4096,
-          async readSource(
-            read: Pick<ExportDownloadSqlClient, '$queryRaw'>,
-          ) {
+          async readSource(read, identity) {
+            if (
+              identity.meetingId !== pin.meetingId ||
+              identity.transcriptId !== pin.transcriptId ||
+              identity.transcriptRevision !== pin.revision ||
+              identity.snapshotHash !== pin.snapshotHash
+            )
+              return null;
             const source = await snapshotReader.read(read, pin);
             return source
               ? source.rows.map((row) => ({
