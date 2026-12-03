@@ -9,7 +9,7 @@ import type {
   ExecutionState,
   UnknownResolutionRequest,
   UnknownResolutionResult,
-} from '../../application/execution-request.repository';
+} from '../application/execution-request.repository';
 import type {
   AnalysisRunSqlClient as Sql,
   AnalysisRunSqlRunner as Runner,
