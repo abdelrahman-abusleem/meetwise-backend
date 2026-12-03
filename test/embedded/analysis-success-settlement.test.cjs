@@ -3573,6 +3573,39 @@ test('external CREATE approval atomically commits a scoped immutable execution a
     await assert.rejects(db.query("INSERT INTO executions(id,approved_snapshot_id,analysis_item_id,approved_revision,route_id,connection_id,destination,target_key,operation) SELECT $1,approved_snapshot_id,analysis_item_id,approved_revision,route_id,connection_id,destination,target_key,operation FROM executions WHERE id=$2",[randomUUID(),created.executionId]),{code:'23505'});
     await assert.rejects(db.query("UPDATE external_execution_routes SET target_key='other/repo' WHERE id=$1",[routeId]),/immutable/);
     await assert.rejects(db.query("UPDATE executions SET target_key='other/repo' WHERE id=$1",[created.executionId]),/immutable/);
+    const {PostgresExternalExecutionStore}=require('../../libs/external-actions/src/infrastructure/postgres-external-execution.store.ts');
+    let loadAllowed=false;
+    const dispatch=new PostgresExternalExecutionStore(runner(db),{
+      async load(read,identity){
+        assert.equal(read.$executeRaw,undefined);
+        assert.equal(identity.snapshotId,created.snapshotId);
+        assert.equal(identity.connectionId,connectionId);
+        assert.equal(identity.bodyRef,bodyRef);
+        return loadAllowed?{payload:{title:'synthetic approved issue',body:'verified text'}}:null;
+      },
+    },{leaseSeconds:60,maxAttempts:3});
+    const ctx={executionId:created.executionId};
+    assert.equal((await dispatch.claimExecution(ctx)).refusal,'SNAPSHOT_DIVERGED');
+    loadAllowed=true;
+    const first=await dispatch.claimExecution(ctx);
+    assert.equal(first.claimed,true);
+    assert.equal(first.run.attemptCount,1);
+    assert.equal((await dispatch.claimExecution(ctx)).refusal,'CLAIM_RACE_LOST');
+    assert.equal((await dispatch.settleDispatchOutcome({...ctx,fence:{...first.fence,leaseToken:randomUUID()},command:'CONFIRM_SUCCESS',externalRef:'42'})).settled,false);
+    assert.equal((await dispatch.settleDispatchOutcome({...ctx,fence:first.fence,command:'MARK_UNKNOWN'})).settled,true);
+    assert.equal((await dispatch.claimExecution(ctx)).refusal,'CLAIM_RACE_LOST');
+    assert.equal((await dispatch.resolveUnknown({...ctx,expectedAttemptCount:0,command:'RESOLVE_UNKNOWN_FOUND',externalRef:'42'}).catch(()=>null)),null);
+    assert.equal((await dispatch.resolveUnknown({...ctx,expectedAttemptCount:2,command:'RESOLVE_UNKNOWN_FOUND',externalRef:'42'})).settled,false);
+    assert.equal((await dispatch.resolveUnknown({...ctx,expectedAttemptCount:1,command:'RESOLVE_UNKNOWN_NOT_EXECUTED',reason:'fixture-proven-no-effect'})).settled,true);
+    const second=await dispatch.claimExecution(ctx);
+    assert.equal(second.claimed,true);
+    assert.equal(second.run.attemptCount,2);
+    assert.equal((await dispatch.settleDispatchOutcome({...ctx,fence:first.fence,command:'CONFIRM_SUCCESS',externalRef:'42'})).settled,false);
+    assert.equal((await dispatch.settleDispatchOutcome({...ctx,fence:second.fence,command:'CONFIRM_SUCCESS',externalRef:'42',externalUrl:'https://github.com/fixture/repo/issues/42'})).settled,true);
+    assert.equal((await dispatch.getExecutionFacts(ctx)).status,'SUCCEEDED');
+    assert.equal((await dispatch.claimExecution(ctx)).refusal,'CLAIM_RACE_LOST');
+    assert.deepEqual(await rows(db,'SELECT attempt_number,outcome FROM execution_attempts ORDER BY attempt_number'),[{attempt_number:1,outcome:'UNKNOWN'},{attempt_number:2,outcome:'SUCCEEDED'}]);
+    await assert.rejects(db.query("UPDATE execution_attempts SET outcome='SUCCEEDED' WHERE id=$1",[first.fence.attemptId]),/immutable/);
     allowed=false;
     await assert.rejects(store.approve(command),/not-authorized/);
     assert.equal((await rows(db,'SELECT id FROM executions')).length,1);

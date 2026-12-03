@@ -27,6 +27,7 @@
     "../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-admission.ts",
     "../libs/meetings/src/infrastructure/analysis/gemini-analysis-model.ts",
     "../libs/meetings/src/infrastructure/analysis/compose-gemini-analysis-runtime.ts",
-    "../libs/meetings/src/infrastructure/analysis/postgres-external-create-approval.store.ts"
+    "../libs/meetings/src/infrastructure/analysis/postgres-external-create-approval.store.ts",
+    "../libs/external-actions/src/infrastructure/postgres-external-execution.store.ts"
   ]
 }
