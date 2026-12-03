@@ -146,6 +146,7 @@ export class CancellationRequestService {
             reason,
             identity,
             meeting.version,
+            meeting.meetingAdminId,
           );
           await this.assertSessionLive(tx, actor);
           return result;

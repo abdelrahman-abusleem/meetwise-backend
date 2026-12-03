@@ -13,6 +13,21 @@
     "../libs/meetings/src/application/export-object-store.port.ts",
     "../libs/meetings/src/application/export-json-csv-renderer.ts",
     "../libs/meetings/src/infrastructure/export/local-export-object-store.ts",
-    "../libs/meetings/src/infrastructure/export/export-artifact-adapters.ts"
+    "../libs/meetings/src/infrastructure/export/export-artifact-adapters.ts",
+    "../libs/meetings/src/infrastructure/export/postgres-export-download.store.ts",
+    "../libs/meetings/src/infrastructure/export/local-audited-export-delivery.ts",
+    "../libs/meetings/src/infrastructure/export/postgres-export-expiry.store.ts",
+    "../libs/meetings/src/infrastructure/export/postgres-export-execution.store.ts",
+    "../libs/meetings/src/infrastructure/export/fenced-export-generation.ts",
+    "../libs/meetings/src/infrastructure/export/encrypted-local-export-store.ts",
+    "../libs/meetings/src/infrastructure/export/encrypted-audited-export-delivery.ts",
+    "../libs/meetings/src/infrastructure/export/protected-export-core.ts",
+    "../libs/meetings/src/infrastructure/export/postgres-transcript-export-snapshot.ts",
+    "../libs/meetings/src/infrastructure/export/transcript-protected-export-source.ts",
+    "../libs/meetings/src/infrastructure/export/postgres-transcript-export-requests.ts",
+    "../libs/meetings/src/infrastructure/export/protected-transcript-export-runtime.ts",
+    "../libs/meetings/src/infrastructure/export/protected-transcript-export-dispatcher.ts",
+    "../libs/meetings/src/infrastructure/export/protected-transcript-export-pump.ts",
+    "../libs/meetings/src/infrastructure/export/postgres-protected-export-reconciliation.store.ts"
   ]
 }

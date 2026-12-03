@@ -1,4 +1,5 @@
 import { migrate as migrateProcess } from './migration-process.cjs';
+import { expectedCancellationUpgradeSnapshot } from './cancellation-upgrade-snapshot.cjs';
 import { SESSION_SETUP_TIMEOUT_MS } from '../e2e-budgets.cjs';
 export { SESSION_SETUP_TIMEOUT_MS };
 import assert from 'node:assert/strict';
@@ -21,6 +22,36 @@ const baselineMigrations = [
 ];
 
 const historicalMigrationDigests: Record<string, string> = {
+  '20261203050000_review_rejection_contents':
+    'f2ccd87dcad026cdc74c37cd8a74b9613b1e4468eeb413739cfd3a981af64d54',
+  '20261203040000_external_execution_attempts':
+    '55fc7593f91ba4ec570c4f8fdd8c175d28b708a6d3b96bb5f6ca78ba9387742d',
+  '20261203030000_external_execution_foundation':
+    '847a797e5f99726b648b5cd4a9972a2d70e27de2dac57ec3ada97ba237c211fd',
+  '20261203010000_analysis_output_contents':
+    'b5faf69aa8d28ea80a533614d6f436780f4398fc425fac938c4ab3436f331d8a',
+  '20261203020000_analysis_output_manifest':
+    'af2343edcc50e2091b55b6007ea808b77e0f48ca22be43f4765f33c72782ddf5',
+  '20261203000000_cancellation_request_notifications':
+    '404ec4f8c65f7c22fad8724be6f31a8e03802ec6601bd796efde0029458771fc',
+  '20261129080000_transcript_export_pins':
+    '0008d465b0887e02647861352b40d05a419f41d501557bea64fa7a44cb03b191',
+  '20261129070000_export_execution_attempts':
+    '753ad314295ed238df5a1c9a3614ecd06cb43831f19cd74405ff0e89fa0571f8',
+  '20261129060000_analysis_failure_contents':
+    '92a5af10ffc83b1f289f45f81ace24da01d97442fdf55724c34d531d30c35883',
+  '20261129050000_bulk_approval_receipts':
+    '6ef81d438dd9ed351959b42a14df7fc2422c971b91ff134c7b26a3da6d039b12',
+  '20261129040000_review_rejections':
+    '11f2f2e84dc50557efb8e2275f2512e4cf72446f8bdfb64665dbecc00fa612c1',
+  '20261129030000_analysis_review_approval':
+    '322e9f807e9c5273c61c39d8cd0dadd8c0a14dfaf2df8f70a2387cf203e14fbb',
+  '20261129020000_analysis_reanalysis_requests':
+    '4b777b16dd169e59eaa924e0a1fb65dae2033156069034cc59fd600b62bb0ecf',
+  '20261129010000_analysis_requested_outbox':
+    '2dbcc1dd5d44101c3285618656b9ee4ffd84d54fb814a87aa841f4acde87f9c5',
+  '20261129000000_analysis_finished_outbox':
+    'a9d86f1ebc9baa6aba525d0a86126bb98b1d715f4828ec2369d28a1d1f72c93f',
   '20261104020000_export_request_foundation':
     'c91f6c0e6521ddff80115e68a11822fe12ce5f70027f3a51896b7683405d991f',
   '20261104010000_analysis_item_evidence':
@@ -210,6 +241,49 @@ async function snapshot(pool: Pool): Promise<unknown> {
       "'settings', (SELECT jsonb_agg(to_jsonb(s) - 'bootstrap_token_hash' - 'bootstrap_expires_at' - 'bootstrap_consumed_at' - 'bot_display_version' - 'wizard_completed_at' - 'wizard_choice' ORDER BY id) FROM system_settings s)) AS snapshot",
   );
   return result.rows[0].snapshot;
+}
+
+// This suite owns a separate database in the verified disposable container.
+export async function createIsolatedSessionDatabase(): Promise<{
+  connectionString: string;
+  dispose(): void;
+}> {
+  const { containerId, url } = await identifyDisposablePostgres();
+  verifyHistoricalMigrationDigests();
+  const suffix = randomUUID().replaceAll('-', '');
+  const name = 'mw_analysis_' + suffix;
+  const folder = path.join(root, '.tmp', name);
+  mkdirSync(folder, { recursive: true });
+  const target = new URL(url);
+  target.pathname = '/' + name;
+  const dispose = () => {
+    if (!/^mw_analysis_[a-f0-9]{32}$/.test(name))
+      throw new Error('Refusing unknown cleanup target');
+    docker([
+      'exec',
+      containerId,
+      'dropdb',
+      '--if-exists',
+      '-U',
+      'postgres',
+      name,
+    ]);
+  };
+  docker(['exec', containerId, 'createdb', '-U', 'postgres', name]);
+  try {
+    await migrate(target, path.join(folder, 'migrate.log'));
+  } catch (error) {
+    try {
+      dispose();
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        'Isolated session database setup and cleanup failed',
+      );
+    }
+    throw error;
+  }
+  return { connectionString: target.toString(), dispose };
 }
 
 export async function prepareSessionDatabase(): Promise<void> {
@@ -642,9 +716,10 @@ export async function rehearseCancellationUpgrade(
         databaseUrl(names[0]),
         path.join(folder, 'upgrade-migrate.log'),
       );
+      const expectedAfter = expectedCancellationUpgradeSnapshot(before);
       assert.deepEqual(
         (await pool.query<{ data: unknown }>(snapshotSql)).rows[0].data,
-        before,
+        expectedAfter,
       );
       const client = await pool.connect();
       try {
@@ -671,7 +746,7 @@ export async function rehearseCancellationUpgrade(
       }
       assert.deepEqual(
         (await pool.query<{ data: unknown }>(snapshotSql)).rows[0].data,
-        before,
+        expectedAfter,
       );
       writeFileSync(
         path.join(folder, 'migration-evidence.json'),

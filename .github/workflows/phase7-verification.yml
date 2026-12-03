@@ -1,0 +1,38 @@
+name: Phase 7 verification
+on:
+  push:
+    branches:
+      - verification/phase-7
+  pull_request:
+    branches:
+      - feature/phase-7-export-settlement
+    paths:
+      - '.github/workflows/phase7-verification.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout exact source under verification
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 54f574c9b9620601f054ecab2d3792b5856cc165
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Confirm isolated source and Docker
+        run: |
+          test "$(git rev-parse HEAD)" = "54f574c9b9620601f054ecab2d3792b5856cc165"
+          docker version
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Pull pinned disposable fixture images
+        run: |
+          docker pull postgres@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+          docker pull redis@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+      - name: Verify Phase 7
+        run: npm run verify:phase7

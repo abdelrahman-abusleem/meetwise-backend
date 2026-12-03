@@ -91,6 +91,12 @@ model License {
 }
 
 model User {
+ bulkApprovals BulkApprovalReceipt[]
+ reviewRejections ReviewRejection[]
+ reviewRevisions ReviewRevision[]
+ approvalsAsReviewer ApprovalDecision[] @relation("ApprovalReviewer")
+ approvalsAsApprover ApprovalDecision[] @relation("ApprovalApprover")
+ reanalysisRequests AnalysisReanalysisRequest[]
  exports ExportRequest[]
   id               String   @id @default(uuid()) @db.Uuid
   email            String   @unique
@@ -189,6 +195,7 @@ model Department {
   memberships DepartmentMembership[]
   membershipEvents MembershipEvent[]
   meetings Meeting[]
+  externalExecutionRoutes ExternalExecutionRoute[]
 
   @@map("departments")
 }
@@ -396,6 +403,7 @@ model SetupOutbox {
 }
 
 model Meeting {
+ bulkApprovals BulkApprovalReceipt[]
  exports ExportRequest[]
  analysisRuns AnalysisRun[]
   id String @id @db.Uuid
@@ -628,6 +636,7 @@ model TranscriptInbox {
  @@map("transcript_inbox")
 }
 model Transcript {
+ exportPins TranscriptExportPin[]
  analysisRuns AnalysisRun[]
  @@unique([id,meetingId,revision,snapshotHash],map:"transcripts_analysis_snapshot_key")
  id String @id @db.Uuid
@@ -697,6 +706,11 @@ model TranscriptProcessingAudit {
 
 
 model AnalysisRun {
+ failureContents AnalysisFailureContent[]
+ outputContents AnalysisOutputContent[]
+ reanalysisSources AnalysisReanalysisRequest[] @relation("ReanalysisSource")
+ reanalysisResult AnalysisReanalysisRequest? @relation("ReanalysisResult")
+ @@unique([id,meetingId],map:"analysis_runs_meeting_key")
  items AnalysisItem[]
  @@unique([id,meetingId,transcriptId],map:"analysis_runs_item_context_key")
  id String @id @db.Uuid
@@ -726,6 +740,34 @@ model AnalysisRun {
  @@index([state,leasedUntil],map:"analysis_runs_state_lease_idx")
  @@map("analysis_runs")
 }
+model AnalysisReanalysisRequest {
+ meetingId String @map("meeting_id") @db.Uuid
+ actorId String @map("actor_id") @db.Uuid
+ requestHash String @map("request_hash") @db.VarChar(64)
+ requestDigest String @map("request_digest") @db.VarChar(64)
+ sourceRunId String @map("source_run_id") @db.Uuid
+ sourceState String @map("source_state")
+ sourceVersion Int @map("source_version")
+ newRunId String @map("new_run_id") @db.Uuid
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ actor User @relation(fields:[actorId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ source AnalysisRun @relation("ReanalysisSource",fields:[sourceRunId,meetingId],references:[id,meetingId],onDelete:Restrict,onUpdate:NoAction,map:"analysis_reanalysis_source_fkey")
+ result AnalysisRun @relation("ReanalysisResult",fields:[newRunId,meetingId],references:[id,meetingId],onDelete:Restrict,onUpdate:NoAction,map:"analysis_reanalysis_result_fkey")
+ @@id([meetingId,actorId,requestHash])
+ @@unique([newRunId,meetingId])
+ @@map("analysis_reanalysis_requests")
+}
+model AnalysisFailureContent {
+ id String @id @db.Uuid
+ runId String @map("run_id") @db.Uuid
+ attemptId String @map("attempt_id") @db.Uuid
+ expectedVersion Int @map("expected_version")
+ encryptedReason Json @map("encrypted_reason")
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ run AnalysisRun @relation(fields:[runId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ @@unique([runId,attemptId,expectedVersion],map:"analysis_failure_contents_identity_key")
+ @@map("analysis_failure_contents")
+}
 model AnalysisRunAudit {
  id String @id @db.Uuid
  runId String @map("run_id") @db.Uuid
@@ -743,6 +785,9 @@ model AnalysisRunAudit {
 
 
 model AnalysisItem {
+ rejection ReviewRejection?
+ reviewRevisions ReviewRevision[]
+ approvalDecisions ApprovalDecision[]
  id String @id @db.Uuid
  runId String @map("run_id") @db.Uuid
  meetingId String @map("meeting_id") @db.Uuid
@@ -759,6 +804,80 @@ model AnalysisItem {
  @@unique([id,meetingId,transcriptId])
  @@index([runId,status],map:"analysis_items_run_status_idx")
  @@map("analysis_items")
+}
+model BulkApprovalReceipt {
+ id String @id @db.Uuid
+ meetingId String @map("meeting_id") @db.Uuid
+ actorId String @map("actor_id") @db.Uuid
+ requestHash String @map("request_hash") @db.VarChar(64)
+ requestDigest String @map("request_digest") @db.VarChar(64)
+ result Json
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ meeting Meeting @relation(fields:[meetingId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ actor User @relation(fields:[actorId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ @@unique([meetingId,actorId,requestHash])
+ @@map("bulk_approval_receipts")
+}
+model ReviewRevision {
+ id String @id @db.Uuid
+ itemId String @map("item_id") @db.Uuid
+ version Int
+ editorId String @map("editor_id") @db.Uuid
+ snapshotRef String @map("snapshot_ref") @db.Uuid
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ item AnalysisItem @relation(fields:[itemId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ editor User @relation(fields:[editorId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ approvals ApprovalDecision[]
+ @@unique([itemId,version])
+ @@unique([itemId,version,editorId])
+ @@map("review_revisions")
+}
+model ApprovalDecision {
+ id String @id @db.Uuid
+ itemId String @map("item_id") @db.Uuid
+ approvedItemVersion Int @map("approved_item_version")
+ reviewerId String? @map("reviewer_id") @db.Uuid
+ approverId String @map("approver_id") @db.Uuid
+ decision String
+ duplicateDecision String @map("duplicate_decision")
+ requestHash String @map("request_hash") @db.VarChar(64)
+ requestDigest String @map("request_digest") @db.VarChar(64)
+ recordedAt DateTime @default(now()) @map("recorded_at") @db.Timestamptz(3)
+ item AnalysisItem @relation(fields:[itemId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ reviewer User? @relation("ApprovalReviewer",fields:[reviewerId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ approver User @relation("ApprovalApprover",fields:[approverId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ revision ReviewRevision? @relation(fields:[itemId,approvedItemVersion,reviewerId],references:[itemId,version,editorId],onDelete:Restrict,onUpdate:NoAction,map:"approval_decisions_review_fkey")
+ snapshot ApprovedPayloadSnapshot?
+ @@unique([itemId,approvedItemVersion])
+ @@unique([itemId,approverId,requestHash])
+ @@unique([id,itemId,approvedItemVersion])
+ @@map("approval_decisions")
+}
+model ApprovedPayloadSnapshot {
+ id String @id @db.Uuid
+ approvalDecisionId String @unique @map("approval_decision_id") @db.Uuid
+ itemId String @map("item_id") @db.Uuid
+ approvedRevision Int @map("approved_revision")
+ bodyEncryptedRef String @map("body_encrypted_ref") @db.Uuid
+ fingerprint String @db.VarChar(64)
+ immutableAt DateTime @default(now()) @map("immutable_at") @db.Timestamptz(3)
+ approval ApprovalDecision @relation(fields:[approvalDecisionId,itemId,approvedRevision],references:[id,itemId,approvedItemVersion],onDelete:Restrict,onUpdate:NoAction,map:"approved_payload_decision_fkey")
+ @@unique([approvalDecisionId,itemId,approvedRevision])
+ executions Execution[]
+ @@unique([id,itemId,approvedRevision],map:"approved_payload_execution_context_key")
+ @@map("approved_payload_snapshots")
+}
+model ReviewRejection {
+ id String @id @db.Uuid
+ itemId String @unique @map("item_id") @db.Uuid
+ itemVersion Int @map("item_version")
+ actorId String @map("actor_id") @db.Uuid
+ reasonRef String @map("reason_ref") @db.Uuid
+ recordedAt DateTime @default(now()) @map("recorded_at") @db.Timestamptz(3)
+ item AnalysisItem @relation(fields:[itemId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ actor User @relation(fields:[actorId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ content ReviewRejectionContent?
+ @@map("review_rejections")
 }
 model ItemEvidence {
  id String @id @db.Uuid
@@ -778,6 +897,8 @@ model ItemEvidence {
 
 
 model ExportRequest {
+ transcriptPin TranscriptExportPin?
+ executionAttempt ExportExecutionAttempt?
  id String @id @db.Uuid
  meetingId String @map("meeting_id") @db.Uuid
  requesterId String @map("requester_id") @db.Uuid
@@ -800,6 +921,27 @@ model ExportRequest {
  @@index([status,createdAt],map:"export_requests_status_created_idx")
  @@map("export_requests")
 }
+model TranscriptExportPin {
+ exportId String @id @map("export_id") @db.Uuid
+ meetingId String @map("meeting_id") @db.Uuid
+ requesterId String @map("requester_id") @db.Uuid
+ transcriptId String @map("transcript_id") @db.Uuid
+ revision Int
+ snapshotHash String @map("snapshot_hash") @db.VarChar(64)
+ request ExportRequest @relation(fields:[exportId,meetingId,requesterId],references:[id,meetingId,requesterId],onDelete:Restrict,onUpdate:NoAction)
+ transcript Transcript @relation(fields:[transcriptId,meetingId,revision,snapshotHash],references:[id,meetingId,revision,snapshotHash],onDelete:Restrict,onUpdate:NoAction)
+ @@unique([exportId,meetingId,requesterId])
+ @@map("transcript_export_pins")
+}
+model ExportExecutionAttempt {
+ exportId String @id @map("export_id") @db.Uuid
+ attemptId String @unique @map("attempt_id") @db.Uuid
+ sourceFingerprint String @map("source_fingerprint") @db.VarChar(64)
+ leasedUntil DateTime @map("leased_until") @db.Timestamptz(3)
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ request ExportRequest @relation(fields:[exportId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ @@map("export_execution_attempts")
+}
 model ExportDownloadAudit {
  id String @id @db.Uuid
  exportId String @map("export_id") @db.Uuid
@@ -809,4 +951,86 @@ model ExportDownloadAudit {
  request ExportRequest @relation(fields:[exportId,meetingId,requesterId],references:[id,meetingId,requesterId],onDelete:Restrict,onUpdate:NoAction,map:"export_download_audit_context_fkey")
  @@index([exportId,createdAt],map:"export_download_audit_export_idx")
  @@map("export_download_audit")
+}
+
+model AnalysisOutputContent {
+ id String @id @db.Uuid
+ runId String @map("run_id") @db.Uuid
+ attemptId String @map("attempt_id") @db.Uuid
+ expectedVersion Int @map("expected_version")
+ purpose String
+ encryptedContent Json @map("encrypted_content")
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ run AnalysisRun @relation(fields:[runId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ @@index([runId,attemptId,expectedVersion],map:"analysis_output_contents_attempt_idx")
+ @@map("analysis_output_contents")
+}
+
+model ExternalExecutionRoute {
+ id String @id @db.Uuid
+ departmentId String @map("department_id") @db.Uuid
+ connectionId String @map("connection_id") @db.Uuid
+ destination String
+ targetKey String @map("target_key")
+ enabled Boolean @default(false)
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ department Department @relation(fields:[departmentId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ executions Execution[]
+ @@unique([connectionId,destination,targetKey],map:"external_route_target_key")
+ @@unique([id,connectionId,destination,targetKey],map:"external_route_identity_key")
+ @@map("external_execution_routes")
+}
+
+model Execution {
+ id String @id @db.Uuid
+ approvedSnapshotId String @map("approved_snapshot_id") @db.Uuid
+ analysisItemId String @map("analysis_item_id") @db.Uuid
+ approvedRevision Int @map("approved_revision")
+ routeId String @map("route_id") @db.Uuid
+ connectionId String @map("connection_id") @db.Uuid
+ destination String
+ targetKey String @map("target_key")
+ operation String
+ status String @default("PENDING")
+ attemptCount Int @default(0) @map("attempt_count")
+ version Int @default(0)
+ activeAttemptId String? @map("active_attempt_id") @db.Uuid
+ leaseToken String? @map("lease_token") @db.Uuid
+ leasedUntil DateTime? @map("leased_until") @db.Timestamptz(3)
+ externalId String? @map("external_id")
+ externalUrl String? @map("external_url")
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ snapshot ApprovedPayloadSnapshot @relation(fields:[approvedSnapshotId,analysisItemId,approvedRevision],references:[id,itemId,approvedRevision],onDelete:Restrict,onUpdate:NoAction,map:"execution_snapshot_context_fkey")
+ route ExternalExecutionRoute @relation(fields:[routeId,connectionId,destination,targetKey],references:[id,connectionId,destination,targetKey],onDelete:Restrict,onUpdate:NoAction,map:"execution_route_context_fkey")
+ @@unique([analysisItemId,approvedRevision,connectionId,destination,operation],map:"execution_snapshot_route_key")
+ @@unique([analysisItemId,connectionId,destination,targetKey],map:"execution_canonical_create_key")
+ @@index([status,leasedUntil,id],map:"executions_status_lease_idx")
+ attempts ExecutionAttempt[] @relation("ExecutionAttempts")
+ activeAttempt ExecutionAttempt? @relation("ActiveExecutionAttempt",fields:[id,activeAttemptId,attemptCount,leaseToken],references:[executionId,id,attemptNumber,leaseToken],onDelete:Restrict,onUpdate:NoAction,map:"execution_active_attempt_fkey")
+ @@map("executions")
+}
+
+model ExecutionAttempt {
+ id String @id @db.Uuid
+ executionId String @map("execution_id") @db.Uuid
+ attemptNumber Int @map("attempt_number")
+ leaseToken String @unique @map("lease_token") @db.Uuid
+ leasedUntil DateTime @map("leased_until") @db.Timestamptz(3)
+ startedAt DateTime @default(now()) @map("started_at") @db.Timestamptz(3)
+ outcome String @default("DISPATCHING")
+ settledAt DateTime? @map("settled_at") @db.Timestamptz(3)
+ reasonCode String? @map("reason_code")
+ execution Execution @relation("ExecutionAttempts",fields:[executionId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ activeExecutions Execution[] @relation("ActiveExecutionAttempt")
+ @@unique([executionId,attemptNumber],map:"execution_attempt_number_key")
+ @@unique([executionId,id,attemptNumber,leaseToken],map:"execution_attempt_fence_key")
+ @@map("execution_attempts")
+}
+
+model ReviewRejectionContent {
+ rejectionId String @id @map("rejection_id") @db.Uuid
+ encryptedReason Json @map("encrypted_reason")
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ rejection ReviewRejection @relation(fields:[rejectionId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ @@map("review_rejection_contents")
 }
