@@ -23,7 +23,9 @@ export class ProtectedExportRedrive {
       throw new Error('protected-export-redrive-config-invalid');
   }
 
-  async redriveDeferred(exportId: string): Promise<ProtectedExportRedriveResult> {
+  async redriveDeferred(
+    exportId: string,
+  ): Promise<ProtectedExportRedriveResult> {
     if (typeof exportId !== 'string' || !UUID.test(exportId))
       throw new Error('protected-export-redrive-invalid');
     const jobId = 'protected-export-' + exportId;

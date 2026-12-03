@@ -333,16 +333,15 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         expect((await dispatcher.dispatchPage(20)).offered).toBe(1);
         const deferred = await queue.getJob(deferredJobId);
         if (!deferred) throw new Error('Deferred export job missing');
-        await expect(
-          deferred.waitUntilFinished(events, 5000),
-        ).rejects.toThrow('protected-export-deferred');
+        await expect(deferred.waitUntilFinished(events, 5000)).rejects.toThrow(
+          'protected-export-deferred',
+        );
         expect(await deferred.getState()).toBe('failed');
         expect(
           (
-            await pool.query(
-              'SELECT status FROM export_requests WHERE id=$1',
-              [deferredId],
-            )
+            await pool.query('SELECT status FROM export_requests WHERE id=$1', [
+              deferredId,
+            ])
           ).rows[0],
         ).toEqual({ status: 'QUEUED' });
         const redrive = worker.get(ProtectedExportRedrive);
