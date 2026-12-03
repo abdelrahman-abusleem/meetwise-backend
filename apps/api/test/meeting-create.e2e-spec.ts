@@ -475,7 +475,11 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
     ).toEqual([]);
     await decideCancellation(cookies, id, 'APPROVE', 0, key).expect(200);
   });
-  for (const method of ['appendAudit', 'appendOutbox'] as const)
+  for (const method of [
+    'appendAudit',
+    'appendOutbox',
+    'appendNotification',
+  ] as const)
     it(
       'cancellation decision rolls back request and meeting on ' +
         method +
@@ -617,6 +621,37 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
         },
       },
     ]);
+    const notes = await db.notification.findMany({
+      where: { resourceId: response.id as string },
+    });
+    expect(notes).toHaveLength(1);
+    const note = notes[0];
+    expect(note).toMatchObject({
+      recipientUserId: meeting.meetingAdminId,
+      kind: 'cancellation.requested.v1',
+      resourceId: response.id,
+      bodySafe: 'A meeting cancellation request requires a decision.',
+      state: 'UNREAD',
+      seenAt: null,
+    });
+    expect(note.id).toMatch(/^fnv1a64:[a-f0-9]{16}$/);
+    const recipient = await db.user.findUniqueOrThrow({
+      where: { id: note.recipientUserId },
+    });
+    const recipientCookies = await login(recipient.email);
+    const inbox = await request(server)
+      .get('/notifications')
+      .set('Cookie', recipientCookies)
+      .expect(200);
+    expect(inbox.body).toEqual({
+      items: [{ id: note.id, kind: note.kind, read: false }],
+      nextCursor: null,
+    });
+    await request(server)
+      .post('/notifications/' + note.id + '/read')
+      .set('Cookie', recipientCookies)
+      .set('Origin', origin)
+      .expect(204);
     expect(bodyOf(await read(cookies, meeting.id).expect(200))).toEqual(
       meeting,
     );
@@ -761,6 +796,11 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
         expect(
           await db.$queryRaw`SELECT id FROM outbox_events WHERE aggregate_id=${meeting.id}::uuid AND type='cancellation.requested.v1'`,
         ).toEqual([]);
+        expect(
+          await db.notification.count({
+            where: { recipientUserId: owner.id },
+          }),
+        ).toBe(0);
         failure.mockRestore();
         await cancelRequest(cookies, meeting.id, key).expect(201);
       },

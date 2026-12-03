@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@meetwise/infrastructure/database';
 import { randomUUID } from 'node:crypto';
+import { NotificationPolicy } from '../../../../../libs/meetings/src/domain/notification-create.policy';
 
 export interface CancellationRequestView {
   id: string;
@@ -39,13 +40,15 @@ export class CancellationRequestStore {
     reason: string,
     identity: { keyHash: string; payloadHash: string },
     meetingVersion: number,
+    meetingAdminId: string,
   ): Promise<CancellationRequestView> {
     const id = randomUUID();
     await tx.$executeRaw`
       INSERT INTO cancellation_requests(id,meeting_id,requested_by_id,reason)
       VALUES(${id}::uuid,${meetingId}::uuid,${actorId}::uuid,${reason})`;
     await this.appendAudit(tx, id, actorId);
-    await this.appendOutbox(tx, id, meetingId, meetingVersion);
+    const eventId = await this.appendOutbox(tx, id, meetingId, meetingVersion);
+    await this.appendNotification(tx, eventId, id, meetingAdminId);
     const response: CancellationRequestView = {
       id,
       meetingId,
@@ -75,8 +78,34 @@ export class CancellationRequestStore {
     meetingId: string,
     meetingVersion: number,
   ) {
+    const eventId = randomUUID();
     await tx.$executeRaw`
       INSERT INTO outbox_events(id,type,aggregate_id,aggregate_version,payload)
-      VALUES(${randomUUID()}::uuid,'cancellation.requested.v1',${meetingId}::uuid,${meetingVersion},${JSON.stringify({ meetingId, requestId })}::jsonb)`;
+      VALUES(${eventId}::uuid,'cancellation.requested.v1',${meetingId}::uuid,${meetingVersion},${JSON.stringify({ meetingId, requestId })}::jsonb)`;
+    return eventId;
+  }
+
+  async appendNotification(
+    tx: Prisma.TransactionClient,
+    eventId: string,
+    requestId: string,
+    recipientUserId: string,
+  ): Promise<void> {
+    const kind = 'cancellation.requested.v1';
+    const policy = new NotificationPolicy();
+    const id = policy.composeNotificationId(eventId, kind, recipientUserId);
+    // Only the locked meeting's current admin receives this durable inbox row.
+    // No meeting title, cancellation reason or transcript leaves the request.
+    await tx.notification.create({
+      data: {
+        id,
+        recipientUserId,
+        kind,
+        resourceId: requestId,
+        bodySafe: 'A meeting cancellation request requires a decision.',
+        state: policy.stateFor(null),
+        createdAt: new Date(),
+      },
+    });
   }
 }

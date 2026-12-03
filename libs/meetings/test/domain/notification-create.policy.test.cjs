@@ -48,6 +48,7 @@ test('the kind vocabulary is exactly the catalog rows that target Notification',
     [...NOTIFICATION_KINDS],
     [
       'meeting.created.v1',
+      'cancellation.requested.v1',
       'meeting.cancelled.v1',
       'meeting.manager_transferred.v1',
       'analysis.finished.v1',
