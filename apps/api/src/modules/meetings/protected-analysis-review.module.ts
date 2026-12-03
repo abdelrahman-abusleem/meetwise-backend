@@ -66,7 +66,8 @@ const context = (
   meetingId,
   itemId,
 });
-const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+const hash = (value: string) =>
+  createHash('sha256').update(value).digest('hex');
 
 @Controller('meetings/:meetingId/analysis/items/:itemId')
 @UseGuards(AccessTokenGuard, AuthOriginGuard)
