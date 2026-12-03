@@ -22,6 +22,7 @@ import type {
 import { composeProtectedTranscriptExportRuntime } from '../../../libs/meetings/src/infrastructure/export/protected-transcript-export-runtime';
 import { ProtectedTranscriptExportDispatcher } from '../../../libs/meetings/src/infrastructure/export/protected-transcript-export-dispatcher';
 import {
+  PROTECTED_TRANSCRIPT_EXPORT_JOB,
   PROTECTED_TRANSCRIPT_EXPORT_QUEUE,
   ProtectedTranscriptExportModule,
 } from '../../../libs/meetings/src/infrastructure/nest/protected-transcript-export.module';
@@ -291,6 +292,67 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
             )
           ).rows[0]?.count;
         expect(await count()).toBe('1');
+
+        // A persisted expired attempt represents an unknown storage effect
+        // after worker loss, not a failed generation eligible for retry.
+        const staleResponse = await request(server)
+          .post('/meetings/' + meetingId + '/exports')
+          .set('Idempotency-Key', randomUUID())
+          .send({ content: 'TRANSCRIPT', format: 'JSON' })
+          .expect(202);
+        const staleId = (staleResponse.body as { id: string }).id;
+        const staleAttempt = randomUUID();
+        await runner.$transaction(async (tx) => {
+          await tx.$executeRaw`INSERT INTO export_execution_attempts(export_id,attempt_id,source_fingerprint,created_at,leased_until)
+            VALUES(${staleId}::uuid,${staleAttempt}::uuid,${'a'.repeat(64)},clock_timestamp()-INTERVAL '2 minutes',clock_timestamp()-INTERVAL '1 minute')`;
+          await tx.$executeRaw`UPDATE export_requests SET status='RUNNING' WHERE id=${staleId}::uuid`;
+        });
+        const restarted = composeProtectedTranscriptExportRuntime(config);
+        const inventory = await restarted.reconciliation.listStale(20);
+        expect(inventory.items).toEqual([
+          {
+            exportId: staleId,
+            attemptId: staleAttempt,
+            leasedUntil: expect.any(String) as unknown,
+          },
+        ]);
+        expect(inventory.next).toBeNull();
+        expect((await dispatcher.dispatchPage(20)).offered).toBe(0);
+        const redelivery = await queue.add(
+          PROTECTED_TRANSCRIPT_EXPORT_JOB,
+          { exportId: staleId },
+          { jobId: 'protected-export-' + staleId, attempts: 3 },
+        );
+        await expect(
+          redelivery.waitUntilFinished(events, 5000),
+        ).rejects.toThrow('protected-export-reconciliation-required');
+        const retained = await queue.getJob('protected-export-' + staleId);
+        expect(await retained?.getState()).toBe('failed');
+        expect(retained?.attemptsMade).toBe(1);
+        const staleUrl = '/exports/' + staleId;
+        const staleMetadata = await request(server).get(staleUrl).expect(200);
+        expect(staleMetadata.body).toEqual({
+          id: staleId,
+          status: 'RUNNING',
+          expiresAt: null,
+        });
+        await request(server)
+          .get(staleUrl + '/download')
+          .expect(404);
+        await expect(readFile(join(directory, staleId))).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+        expect(
+          (
+            await pool.query<{ count: string }>(
+              'SELECT count(*)::text AS count FROM export_download_audit WHERE export_id=$1',
+              [staleId],
+            )
+          ).rows[0]?.count,
+        ).toBe('0');
+        expect((await restarted.reconciliation.listStale(20)).items).toEqual(
+          inventory.items,
+        );
         permitted = false;
         await request(server).get(url).expect(404);
         await request(server)
