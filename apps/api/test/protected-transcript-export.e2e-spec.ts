@@ -402,10 +402,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
             runner: {
               ...runner,
               $queryRaw(query, ...values) {
-                if (
-                  failBeforeClaim &&
-                  query.join('').includes('AS "active"')
-                ) {
+                if (failBeforeClaim && query.join('').includes('AS "active"')) {
                   failBeforeClaim = false;
                   return Promise.reject(new Error('Synthetic SQL outage'));
                 }
@@ -459,7 +456,9 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
               'https://generativelanguage.googleapis.com/v1beta/models/gemini-fixture:generateContent',
             );
             expect(init?.redirect).toBe('error');
-            const body: unknown = JSON.parse(String(init?.body));
+            if (typeof init?.body !== 'string')
+              throw new Error('Fixture Gemini request body unavailable');
+            const body: unknown = JSON.parse(init.body);
             expect(body).toMatchObject({
               contents: [
                 {

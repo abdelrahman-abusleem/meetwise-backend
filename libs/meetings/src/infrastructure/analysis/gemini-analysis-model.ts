@@ -85,7 +85,6 @@ export class GeminiAnalysisModel implements AnalysisModelPort {
   async invoke(
     identity: AnalysisExecutionIdentity,
     input: unknown,
-    _previousResponse: unknown,
   ): Promise<unknown> {
     const config = this.config;
     try {
@@ -255,12 +254,13 @@ export class GeminiAnalysisModel implements AnalysisModelPort {
         const result = await reader.read();
         if (result.done) break;
         bytes += result.value.byteLength;
-        if (bytes > this.config.maxResponseBytes)
-          throw new Error(UNAVAILABLE);
+        if (bytes > this.config.maxResponseBytes) throw new Error(UNAVAILABLE);
         chunks.push(Buffer.from(result.value));
       }
       signal.throwIfAborted();
-      const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const parsed: unknown = JSON.parse(
+        Buffer.concat(chunks).toString('utf8'),
+      );
       return parsed;
     } catch {
       await reader.cancel().catch(() => undefined);

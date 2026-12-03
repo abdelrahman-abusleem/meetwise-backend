@@ -140,7 +140,7 @@ export class PostgresInternalApprovalStore {
         throw new Error(CORRUPT);
       const replay = one(
         await tx.$queryRaw`
-        SELECT a.id AS "approvalId", s.id AS "snapshotId", a.approved_item_version AS "version", a.request_digest AS "digest"
+        SELECT a.id AS "approvalId", s.id AS "snapshotId", a.approved_item_version AS "version", a.request_digest AS "digest", a.duplicate_decision AS "choice"
         FROM approval_decisions a LEFT JOIN approved_payload_snapshots s ON s.approval_decision_id=a.id
         WHERE a.item_id=${command.itemId}::uuid AND a.approver_id=${command.actorId}::uuid AND a.request_hash=${command.requestHash}
       `,
@@ -153,6 +153,7 @@ export class PostgresInternalApprovalStore {
         )
           throw new Error(CORRUPT);
         if (
+          replay.choice !== 'KEEP_INTERNAL' ||
           replay.version !== command.expectedVersion ||
           replay.digest !== command.requestDigest
         )

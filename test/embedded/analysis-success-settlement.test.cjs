@@ -3524,3 +3524,57 @@ test('analysis output admission rejects fabricated evidence and preserves only v
     await db.close();
   }
 });
+
+test('external CREATE approval atomically commits a scoped immutable execution and ID-only outbox event', async () => {
+  const db = new PGlite();
+  try {
+    for (const name of versions) await db.exec(sql(name));
+    const f = await seed(db);
+    assert.equal((await settlement(db,f).store.settleRun(await claim(db,f))).settled,true);
+    const [{id:itemId}] = await rows(db,'SELECT id FROM analysis_items WHERE run_id=$1',[f.runId]);
+    const actorId=randomUUID(), familyId=randomUUID(), departmentId=randomUUID(), routeId=randomUUID(), connectionId=randomUUID();
+    await db.query("INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES($1,$2,'Synthetic approver','MEMBER','unusable',clock_timestamp())",[actorId,actorId+'@example.invalid']);
+    await db.query("INSERT INTO auth_sessions(id,user_id,refresh_hash,token_version,expires_at,updated_at) VALUES($1,$2,$1::uuid::text,0,clock_timestamp()+INTERVAL '1 hour',clock_timestamp())",[familyId,actorId]);
+    await db.query("INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES($1,$2,'APPROVER',true)",[f.meetingId,actorId]);
+    await db.query("INSERT INTO departments(id,kind,status) VALUES($1,'TECH','ACTIVE')",[departmentId]);
+    await db.query("INSERT INTO external_execution_routes(id,department_id,connection_id,destination,target_key) VALUES($1,$2,$3,'github','fixture/repo')",[routeId,departmentId,connectionId]);
+    const {PostgresExternalCreateApprovalStore}=require('../../libs/meetings/src/infrastructure/analysis/postgres-external-create-approval.store.ts');
+    let allowed=true, duplicateComplete=true;
+    const command={actorId,familyId,tokenVersion:0,meetingId:f.meetingId,itemId,expectedVersion:0,routeId,requestHash:'a'.repeat(64),requestDigest:'b'.repeat(64),choice:'CREATE_NEW'};
+    const bodyRef=randomUUID();
+    const store=new PostgresExternalCreateApprovalStore(runner(db),{
+      async authorize(read,cmd){assert.equal(read.$executeRaw,undefined); return allowed&&cmd.routeId===routeId;},
+      async snapshot(read){assert.equal(read.$executeRaw,undefined);return {bodyRef,fingerprint:'c'.repeat(64),duplicateDecisionComplete:duplicateComplete};},
+    });
+    await assert.rejects(store.approve(command),/not-authorized/);
+    // Change only the synthetic fixture's scope; production route creation has no such shortcut.
+    await db.query("UPDATE meetings SET kind='TECH',visibility='PRIVATE',department_id=$2 WHERE id=$1",[f.meetingId,departmentId]);
+    await assert.rejects(store.approve(command),/not-authorized/);
+    await db.query('UPDATE external_execution_routes SET enabled=true WHERE id=$1',[routeId]);
+    await db.query('UPDATE meeting_access SET can_read_transcript=false WHERE meeting_id=$1 AND user_id=$2',[f.meetingId,actorId]);
+    await assert.rejects(store.approve(command),/not-authorized/);
+    await db.query('UPDATE meeting_access SET can_read_transcript=true WHERE meeting_id=$1 AND user_id=$2',[f.meetingId,actorId]);
+    duplicateComplete=false;
+    await assert.rejects(store.approve(command),/policy-refused/);
+    duplicateComplete=true;
+    await db.exec("CREATE FUNCTION reject_fixture_execution_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.type='execution.requested.v1' THEN RAISE EXCEPTION 'fixture outbox failure'; END IF; RETURN NEW; END; $$; CREATE TRIGGER reject_fixture_execution_event BEFORE INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION reject_fixture_execution_event();");
+    await assert.rejects(store.approve(command),/fixture outbox failure/);
+    assert.deepEqual(await rows(db,'SELECT id FROM executions'),[]);
+    assert.deepEqual(await rows(db,'SELECT id FROM approval_decisions'),[]);
+    assert.deepEqual(await rows(db,'SELECT id FROM approved_payload_snapshots'),[]);
+    assert.deepEqual(await rows(db,'SELECT status FROM analysis_items WHERE id=$1',[itemId]),[{status:'PENDING'}]);
+    await db.exec('DROP TRIGGER reject_fixture_execution_event ON outbox_events');
+    const created=await store.approve(command);
+    assert.equal(created.kind,'APPROVED');
+    assert.deepEqual(await store.approve(command),{...created,kind:'REPLAYED'});
+    assert.deepEqual(await rows(db,'SELECT status,attempt_count,connection_id,route_id,approved_snapshot_id FROM executions WHERE id=$1',[created.executionId]),[{status:'PENDING',attempt_count:0,connection_id:connectionId,route_id:routeId,approved_snapshot_id:created.snapshotId}]);
+    assert.deepEqual(await rows(db,"SELECT payload FROM outbox_events WHERE type='execution.requested.v1'"),[{payload:{executionId:created.executionId}}]);
+    assert.deepEqual(await rows(db,'SELECT duplicate_decision FROM approval_decisions'),[{duplicate_decision:'CREATE_NEW'}]);
+    await assert.rejects(db.query("INSERT INTO executions(id,approved_snapshot_id,analysis_item_id,approved_revision,route_id,connection_id,destination,target_key,operation) SELECT $1,approved_snapshot_id,analysis_item_id,approved_revision,route_id,connection_id,destination,target_key,operation FROM executions WHERE id=$2",[randomUUID(),created.executionId]),{code:'23505'});
+    await assert.rejects(db.query("UPDATE external_execution_routes SET target_key='other/repo' WHERE id=$1",[routeId]),/immutable/);
+    await assert.rejects(db.query("UPDATE executions SET target_key='other/repo' WHERE id=$1",[created.executionId]),/immutable/);
+    allowed=false;
+    await assert.rejects(store.approve(command),/not-authorized/);
+    assert.equal((await rows(db,'SELECT id FROM executions')).length,1);
+  } finally {await db.close();}
+});
