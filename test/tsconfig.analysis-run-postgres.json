@@ -32,6 +32,7 @@
     "../libs/external-actions/src/infrastructure/external-execution-runtime.ts",
     "../libs/external-actions/src/infrastructure/nest/external-execution.module.ts",
     "../libs/external-actions/src/infrastructure/bound-issue-provider.ts",
-    "../libs/meetings/src/infrastructure/analysis/protected-review-content.ts"
+    "../libs/meetings/src/infrastructure/analysis/protected-review-content.ts",
+    "../libs/external-actions/src/infrastructure/protected-execution-admission.ts"
   ]
 }

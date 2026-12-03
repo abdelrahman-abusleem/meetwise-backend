@@ -45,6 +45,13 @@ import { AnalysisContentEnvelope } from '../../../libs/meetings/src/infrastructu
 import { PostgresAnalysisOutputContentStore } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-content.store';
 import { PostgresAnalysisOutputAdmission } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-admission';
 import { ProtectedReviewContent } from '../../../libs/meetings/src/infrastructure/analysis/protected-review-content';
+import { ProtectedExecutionAdmission } from '../../../libs/external-actions/src/infrastructure/protected-execution-admission';
+import { BoundIssueProviderRegistry } from '../../../libs/external-actions/src/infrastructure/bound-issue-provider';
+import {
+  EXTERNAL_EXECUTION_JOB,
+  EXTERNAL_EXECUTION_QUEUE,
+  ExternalExecutionDispatcher,
+} from '../../../libs/external-actions/src/infrastructure/nest/external-execution.module';
 import { PostgresTranscriptExportSnapshot } from '../../../libs/meetings/src/infrastructure/export/postgres-transcript-export-snapshot';
 import { composeGeminiAnalysisRuntime } from '../../../libs/meetings/src/infrastructure/analysis/compose-gemini-analysis-runtime';
 import { ApiModule } from '../src/api.module';
@@ -112,6 +119,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
       let outboxQueue: Queue<unknown> | undefined;
       let analysisQueue: Queue<unknown> | undefined;
       let analysisEvents: QueueEvents | undefined;
+      let executionQueue: Queue<unknown> | undefined;
+      let executionEvents: QueueEvents | undefined;
       let app: INestApplication | undefined;
       let worker: TestingModule | undefined;
       let queue: Queue<unknown> | undefined;
@@ -142,6 +151,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         const userId = randomUUID();
         const approverId = randomUUID();
         const approverEmail = approverId + '@example.invalid';
+        const routeId = randomUUID();
+        const connectionId = randomUUID();
         const departmentId = randomUUID();
         const meetingId = randomUUID();
         const botId = randomUUID();
@@ -192,6 +203,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           await tx.$executeRaw`INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES(${approverId}::uuid,${approverEmail},'Synthetic approver','MEMBER','unusable',clock_timestamp())`;
           await tx.$executeRaw`INSERT INTO department_memberships(id,department_id,user_id,role) VALUES(${randomUUID()}::uuid,${departmentId}::uuid,${approverId}::uuid,'MEMBER')`;
           await tx.$executeRaw`INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES(${meetingId}::uuid,${approverId}::uuid,'APPROVER',true)`;
+          await tx.$executeRaw`INSERT INTO external_execution_routes(id,department_id,connection_id,destination,target_key,enabled) VALUES(${routeId}::uuid,${departmentId}::uuid,${connectionId}::uuid,'github','fixture/repo',true)`;
           await tx.$executeRaw`INSERT INTO bot_sessions(id,meeting_id,schedule_version) VALUES(${botId}::uuid,${meetingId}::uuid,0)`;
           await tx.$executeRaw`INSERT INTO transcript_inbox(id,meeting_id,bot_session_id,provider,provider_event_id,verified_at,verifier_version,encrypted_event,created_at) VALUES(${eventId}::uuid,${meetingId}::uuid,${botId}::uuid,'synthetic',${eventId},clock_timestamp(),'test',${JSON.stringify(encrypted)}::jsonb,clock_timestamp()-INTERVAL '1 second')`;
           await tx.$executeRaw`INSERT INTO transcript_inbox(id,meeting_id,bot_session_id,provider,provider_event_id,verified_at,verifier_version,encrypted_event) VALUES(${completionId}::uuid,${meetingId}::uuid,${botId}::uuid,'synthetic',${completionId},clock_timestamp(),'test',${JSON.stringify(completion)}::jsonb)`;
@@ -303,7 +315,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           reviewContentStore,
           {
             schemaVersion: 'test-schema',
-            allowedKinds: ['DECISION'],
+            allowedKinds: ['DECISION', 'ACTION_ITEM'],
             maxItems: 10,
             maxEvidencePerItem: 5,
             maxTextBytes: 4096,
@@ -328,6 +340,11 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
               });
             },
           },
+        );
+        const protectedReviewContent = new ProtectedReviewContent(
+          reviewContentStore,
+          reviewResolver,
+          Buffer.alloc(32, 75),
         );
         const config = {
           runner,
@@ -370,11 +387,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
               {
                 useFactory: () => ({
                   runner,
-                  content: new ProtectedReviewContent(
-                    reviewContentStore,
-                    reviewResolver,
-                    Buffer.alloc(32, 75),
-                  ),
+                  content: protectedReviewContent,
                   policy: {
                     authorize: (_read, context) =>
                       Promise.resolve(
@@ -473,6 +486,68 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           modelQueue.waitUntilReady(),
           modelEvents.waitUntilReady(),
         ]);
+        const issueQueue = new Queue<unknown>(EXTERNAL_EXECUTION_QUEUE, {
+          connection,
+          prefix,
+        });
+        executionQueue = issueQueue;
+        const issueEvents = new QueueEvents(EXTERNAL_EXECUTION_QUEUE, {
+          connection,
+          prefix,
+        });
+        executionEvents = issueEvents;
+        await Promise.all([
+          issueQueue.waitUntilReady(),
+          issueEvents.waitUntilReady(),
+        ]);
+        let executionAllowed = false;
+        let issueCalls = 0;
+        const providers = new BoundIssueProviderRegistry(
+          [
+            {
+              routeId,
+              connectionId,
+              departmentId,
+              config: {
+                destination: 'github',
+                targetKey: 'fixture/repo',
+                token: 'fixture-not-real',
+                creatorId: '123',
+                apiVersion: '2026-03-10',
+                correlationKey: Buffer.alloc(32, 76),
+                timeoutMs: 5000,
+                maxRequestBytes: 16384,
+                maxResponseBytes: 16384,
+              },
+            },
+          ],
+          (url, init) => {
+            issueCalls++;
+            expect(url).toBe('https://api.github.com/repos/fixture/repo/issues');
+            expect(init?.method).toBe('POST');
+            if (typeof init?.body !== 'string')
+              throw new Error('Synthetic issue body missing');
+            const body = JSON.parse(init.body) as {
+              title: string;
+              body: string;
+            };
+            expect(body.title).toBe(marker + ' action');
+            expect(body.body).toMatch(
+              /^synthetic protected transcript\n\nmeetwise-execution:[a-f0-9]{64}$/,
+            );
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  number: 42,
+                  body: body.body,
+                  user: { id: 123 },
+                  html_url: 'https://github.com/fixture/repo/issues/42',
+                }),
+                { status: 201 },
+              ),
+            );
+          },
+        );
         let modelCalls = 0;
         let failBeforeClaim = true;
         let allowAnalysis = false;
@@ -518,7 +593,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
               templateVersion: 'test-template',
               promptVersion: 'test-prompt',
               schemaVersion: 'test-schema',
-              allowedKinds: ['DECISION'],
+              allowedKinds: ['DECISION', 'ACTION_ITEM'],
               maxItems: 10,
               maxEvidencePerItem: 5,
               maxOutputTokens: 1024,
@@ -570,6 +645,12 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
                                   body: marker,
                                   evidence: [{ segmentId, quote: marker }],
                                 },
+                                {
+                                  kind: 'ACTION_ITEM',
+                                  title: marker + ' action',
+                                  body: marker,
+                                  evidence: [{ segmentId, quote: marker }],
+                                },
                               ],
                             }),
                           },
@@ -593,6 +674,29 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
               analysisExecution: {
                 useFactory: () => ({
                   ...analysisBindings.analysisExecution,
+                  dispatch: { pageSize: 20, intervalMs: 60000 },
+                }),
+              },
+              externalExecution: {
+                useFactory: () => ({
+                  runner,
+                  admission: new ProtectedExecutionAdmission(
+                    protectedReviewContent,
+                    {
+                      authorize: (_read, identity) =>
+                        Promise.resolve(
+                          executionAllowed &&
+                            identity.routeId === routeId &&
+                            identity.connectionId === connectionId &&
+                            identity.departmentId === departmentId &&
+                            identity.meetingId === meetingId &&
+                            providers.select(identity) !== null,
+                        ),
+                    },
+                  ),
+                  providers,
+                  leaseSeconds: 60,
+                  maxAttempts: 3,
                   dispatch: { pageSize: 20, intervalMs: 60000 },
                 }),
               },
@@ -727,24 +831,31 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
               [runId],
             )
           ).rows,
-        ).toEqual([{ status: 'PENDING' }]);
+        ).toEqual([{ status: 'PENDING' }, { status: 'PENDING' }]);
         const encryptedOutput = await pool.query<{ purpose: string }>(
           'SELECT purpose,encrypted_content FROM analysis_output_contents WHERE run_id=$1 ORDER BY purpose',
           [runId],
         );
         expect(encryptedOutput.rows.map((row) => row.purpose)).toEqual([
           'BODY',
+          'BODY',
           'MANIFEST',
           'QUOTE',
+          'QUOTE',
+          'TITLE',
           'TITLE',
         ]);
         expect(JSON.stringify(encryptedOutput.rows)).not.toContain(marker);
-        const itemRows = await pool.query<{ id: string }>(
-          'SELECT id FROM analysis_items WHERE run_id=$1',
+        const itemRows = await pool.query<{ id: string; kind: string }>(
+          'SELECT id,kind FROM analysis_items WHERE run_id=$1',
           [runId],
         );
-        const itemId = itemRows.rows[0]?.id;
-        if (!itemId) throw new Error('Synthetic review item missing');
+        const itemId = itemRows.rows.find((row) => row.kind === 'DECISION')?.id;
+        const actionId = itemRows.rows.find(
+          (row) => row.kind === 'ACTION_ITEM',
+        )?.id;
+        if (!itemId || !actionId)
+          throw new Error('Synthetic review items missing');
         const reviewUrl =
           '/meetings/' + meetingId + '/analysis/items/' + itemId;
         await authenticated.get(reviewUrl).expect(404);
@@ -806,6 +917,52 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         expect((await reviewGet().expect(200)).body).toMatchObject({
           status: 'APPROVED',
         });
+        const actionUrl =
+          '/meetings/' + meetingId + '/analysis/items/' + actionId + '/approve';
+        const externalKey = randomUUID();
+        const approveExternal = () =>
+          request(server)
+            .post(actionUrl)
+            .set('Cookie', approverCookies)
+            .set('Origin', origin)
+            .set('Idempotency-Key', externalKey)
+            .send({ choice: 'CREATE_NEW', expectedVersion: 0, routeId });
+        const externalApproval = await approveExternal().expect(200);
+        const executionId = (
+          externalApproval.body as { executionId: string }
+        ).executionId;
+        expect(executionId).toMatch(/^[a-f0-9-]{36}$/);
+        expect((await approveExternal().expect(200)).body).toMatchObject({
+          kind: 'REPLAYED',
+          executionId,
+        });
+        expect(issueCalls).toBe(0);
+        executionAllowed = true;
+        await worker.get(ExternalExecutionDispatcher).runOnce();
+        const issueJob = await issueQueue.getJob(
+          'execution-create-' + executionId,
+        );
+        if (!issueJob) throw new Error('External execution wake-up missing');
+        expect(issueJob.data).toEqual({ executionId });
+        await issueJob.waitUntilFinished(issueEvents, 5000);
+        expect(issueCalls).toBe(1);
+        expect(
+          (
+            await pool.query(
+              'SELECT status,attempt_count,external_id FROM executions WHERE id=$1',
+              [executionId],
+            )
+          ).rows,
+        ).toEqual([{ status: 'SUCCEEDED', attempt_count: 1, external_id: '42' }]);
+        await issueJob.remove();
+        const duplicateJob = await issueQueue.add(
+          EXTERNAL_EXECUTION_JOB,
+          { executionId },
+          { jobId: 'execution-create-' + executionId },
+        );
+        await duplicateJob.waitUntilFinished(issueEvents, 5000);
+        expect(issueCalls).toBe(1);
+        executionAllowed = false;
         reviewAllowed = false;
         await reviewGet().expect(404);
         await approve(approval).expect(404);
@@ -998,9 +1155,15 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           async () => transcriptWorker?.close(),
           async () => transcriptEvents?.close(),
           async () => analysisEvents?.close(),
+          async () => executionEvents?.close(),
           async () => events?.close(),
           async () => {
-            for (const owned of [transcriptQueue, outboxQueue, analysisQueue]) {
+            for (const owned of [
+              transcriptQueue,
+              outboxQueue,
+              analysisQueue,
+              executionQueue,
+            ]) {
               if (!owned) continue;
               if (owned.opts.prefix !== prefix)
                 throw new Error('Queue fixture ownership mismatch');
