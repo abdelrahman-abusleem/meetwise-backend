@@ -25,6 +25,7 @@ import type {
 } from '../../../libs/meetings/src/infrastructure/export/postgres-export-download.store';
 import { composeProtectedTranscriptExportRuntime } from '../../../libs/meetings/src/infrastructure/export/protected-transcript-export-runtime';
 import { ProtectedTranscriptExportDispatcher } from '../../../libs/meetings/src/infrastructure/export/protected-transcript-export-dispatcher';
+import { ProtectedExportRedrive } from '../../../libs/meetings/src/infrastructure/nest/protected-export-redrive';
 import {
   PROTECTED_TRANSCRIPT_EXPORT_JOB,
   PROTECTED_TRANSCRIPT_EXPORT_QUEUE,
@@ -195,6 +196,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         });
         const pin = { meetingId, transcriptId, revision: 1, snapshotHash };
         let permitted = true;
+        let expiryAvailable = true;
         const config = {
           runner,
           authority: { authorize: () => Promise.resolve(permitted) },
@@ -212,7 +214,11 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           },
           expiry: {
             expiresAt: () =>
-              Promise.resolve(new Date(Date.now() + 120000).toISOString()),
+              Promise.resolve(
+                expiryAvailable
+                  ? new Date(Date.now() + 120000).toISOString()
+                  : null,
+              ),
           },
         };
         const module = await Test.createTestingModule({
@@ -314,6 +320,52 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           ).rows[0]?.count;
         expect(await count()).toBe('1');
 
+        // A refused expiry lookup leaves a durable queued request and a
+        // retained failed job. Only explicit recovery may wake it again.
+        expiryAvailable = false;
+        const deferredResponse = await request(server)
+          .post('/meetings/' + meetingId + '/exports')
+          .set('Idempotency-Key', randomUUID())
+          .send({ content: 'TRANSCRIPT', format: 'JSON' })
+          .expect(202);
+        const deferredId = (deferredResponse.body as { id: string }).id;
+        const deferredJobId = 'protected-export-' + deferredId;
+        expect((await dispatcher.dispatchPage(20)).offered).toBe(1);
+        const deferred = await queue.getJob(deferredJobId);
+        if (!deferred) throw new Error('Deferred export job missing');
+        await expect(
+          deferred.waitUntilFinished(events, 5000),
+        ).rejects.toThrow('protected-export-deferred');
+        expect(await deferred.getState()).toBe('failed');
+        expect(
+          (
+            await pool.query(
+              'SELECT status FROM export_requests WHERE id=$1',
+              [deferredId],
+            )
+          ).rows[0],
+        ).toEqual({ status: 'QUEUED' });
+        const redrive = worker.get(ProtectedExportRedrive);
+        expect(await redrive.redriveDeferred(exportId)).toBe('NOT_ELIGIBLE');
+        expiryAvailable = true;
+        expect(await redrive.redriveDeferred(deferredId)).toBe('OFFERED');
+        const retried = await queue.getJob(deferredJobId);
+        if (!retried) throw new Error('Recovered export job missing');
+        await retried.waitUntilFinished(events, 5000);
+        expect(await retried.getState()).toBe('completed');
+        expect(await redrive.redriveDeferred(deferredId)).toBe('NOT_ELIGIBLE');
+        expect(
+          (
+            await pool.query(
+              'SELECT count(*)::integer AS count FROM export_execution_attempts WHERE export_id=$1',
+              [deferredId],
+            )
+          ).rows[0],
+        ).toEqual({ count: 1 });
+        await request(server)
+          .get('/exports/' + deferredId + '/download')
+          .expect(200);
+
         // A persisted expired attempt represents an unknown storage effect
         // after worker loss, not a failed generation eligible for retry.
         const staleResponse = await request(server)
@@ -350,6 +402,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         const retained = await queue.getJob('protected-export-' + staleId);
         expect(await retained?.getState()).toBe('failed');
         expect(retained?.attemptsMade).toBe(1);
+        expect(await redrive.redriveDeferred(staleId)).toBe('NOT_ELIGIBLE');
         const staleUrl = '/exports/' + staleId;
         const staleMetadata = await request(server).get(staleUrl).expect(200);
         expect(staleMetadata.body).toEqual({

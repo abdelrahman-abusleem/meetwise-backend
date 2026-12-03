@@ -12,6 +12,7 @@ import {
   type ProtectedTranscriptExportRuntimeConfig,
 } from '../export/protected-transcript-export-runtime';
 import type { WorkerBindingFactory } from './worker-composition.module';
+import { ProtectedExportRedrive } from './protected-export-redrive';
 
 import {
   PROTECTED_TRANSCRIPT_EXPORT_JOB,
@@ -124,6 +125,17 @@ export class ProtectedTranscriptExportModule {
           ) => new ProtectedTranscriptExportDispatcher(config.runner, queue),
         },
         {
+          provide: ProtectedExportRedrive,
+          inject: [
+            configToken,
+            getQueueToken(PROTECTED_TRANSCRIPT_EXPORT_QUEUE),
+          ],
+          useFactory: (
+            config: ProtectedTranscriptExportRuntimeConfig,
+            queue: Queue<unknown>,
+          ) => new ProtectedExportRedrive(config.runner, queue),
+        },
+        {
           provide: ProtectedTranscriptExportPump,
           inject: [configToken, ProtectedTranscriptExportDispatcher],
           useFactory: (
@@ -143,6 +155,7 @@ export class ProtectedTranscriptExportModule {
       exports: [
         PROTECTED_TRANSCRIPT_EXPORT_RUNTIME,
         ProtectedTranscriptExportDispatcher,
+        ProtectedExportRedrive,
       ],
     };
   }
