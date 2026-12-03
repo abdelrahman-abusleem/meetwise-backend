@@ -27,7 +27,7 @@ import { AuthOriginGuard } from '../auth/guards/auth-origin.guard';
 import { ActorAuthorityService } from '../auth/services/actor-authority.service';
 
 const ROLES = [SystemRole.OWNER, SystemRole.MANAGER, SystemRole.MEMBER];
-const ID = /^[a-zA-Z0-9_-]{1,128}$/;
+const ID = /^(?:[a-zA-Z0-9_-]{1,128}|fnv1a64:[a-f0-9]{16})$/;
 const DEFAULT_LIMIT = 25;
 const MAX_LIMIT = 100;
 
