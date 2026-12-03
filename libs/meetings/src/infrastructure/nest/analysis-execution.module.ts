@@ -1,0 +1,218 @@
+import {
+  BullModule,
+  getQueueToken,
+  Processor,
+  WorkerHost,
+} from '@nestjs/bullmq';
+import { Logger, Module } from '@nestjs/common';
+import type { DynamicModule } from '@nestjs/common';
+import { Job, Queue, UnrecoverableError } from 'bullmq';
+import {
+  AnalysisExecutionRuntime,
+  type AnalysisExecutionBindings,
+  type AnalysisTurnVerdict,
+} from '../analysis/analysis-execution-runtime';
+import type { AnalysisRunSqlClient } from '../analysis/postgres-analysis-run-lease.store';
+import type { WorkerBindingFactory } from './worker-composition.module';
+
+export const ANALYSIS_EXECUTION_QUEUE = 'analysis-execution';
+export const ANALYSIS_EXECUTION_JOB = 'analyze.v1';
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const validId = (value: unknown): value is string =>
+  typeof value === 'string' && UUID.test(value);
+const jobId = (runId: string) => 'analysis-run-' + runId;
+
+interface AnalysisDispatchConfig {
+  readonly pageSize: number;
+  readonly intervalMs: number;
+}
+
+export interface AnalysisWorkerBindings extends AnalysisExecutionBindings {
+  readonly dispatch?: AnalysisDispatchConfig;
+}
+
+// Durable SQL inventory, bounded keyset pages, no implicit retry of failed
+// provider work. Redis is only a wake-up mechanism.
+export class AnalysisExecutionDispatcher {
+  private cursor: string | null = null;
+  private inFlight: Promise<number> | undefined;
+  private timer: ReturnType<typeof setInterval> | undefined;
+  private stopped = false;
+
+  constructor(
+    private readonly read: Pick<AnalysisRunSqlClient, '$queryRaw'>,
+    private readonly queue: Pick<Queue<unknown>, 'add'>,
+    private readonly config: AnalysisDispatchConfig,
+    private readonly report: () => void,
+  ) {
+    if (
+      !read ||
+      typeof read.$queryRaw !== 'function' ||
+      !queue ||
+      typeof queue.add !== 'function' ||
+      !config ||
+      !Number.isSafeInteger(config.pageSize) ||
+      config.pageSize < 1 ||
+      config.pageSize > 1000 ||
+      !Number.isSafeInteger(config.intervalMs) ||
+      config.intervalMs < 1 ||
+      config.intervalMs > 2147483647 ||
+      typeof report !== 'function'
+    )
+      throw new Error('analysis-dispatch-config-invalid');
+  }
+
+  runOnce(): Promise<number> {
+    if (this.stopped)
+      return Promise.reject(new Error('analysis-dispatch-stopped'));
+    if (!this.inFlight)
+      this.inFlight = Promise.resolve()
+        .then(() => this.dispatch())
+        .finally(() => {
+          this.inFlight = undefined;
+        });
+    return this.inFlight;
+  }
+
+  private async dispatch(): Promise<number> {
+    const rows = await this.read.$queryRaw`
+      SELECT r.id FROM analysis_runs r
+      WHERE r.state='QUEUED' AND r.attempt_id IS NULL
+        AND (${this.cursor}::uuid IS NULL OR r.id>${this.cursor}::uuid)
+        AND EXISTS (
+          SELECT 1 FROM outbox_events e
+          WHERE e.aggregate_id=r.id AND e.aggregate_type='AnalysisRun'
+            AND e.type='analysis.requested.v1' AND e.event_version=1
+        )
+      ORDER BY r.id LIMIT ${this.config.pageSize}::integer
+    `;
+    if (rows.length > this.config.pageSize)
+      throw new Error('analysis-dispatch-row-invalid');
+    const ids = rows.map((row) => {
+      if (!row || typeof row !== 'object' || Array.isArray(row))
+        throw new Error('analysis-dispatch-row-invalid');
+      const id = (row as Record<string, unknown>).id;
+      if (!validId(id)) throw new Error('analysis-dispatch-row-invalid');
+      return id;
+    });
+    for (const id of ids)
+      await this.queue.add(
+        ANALYSIS_EXECUTION_JOB,
+        { runId: id },
+        {
+          jobId: jobId(id),
+          attempts: 1,
+          removeOnComplete: false,
+          removeOnFail: false,
+        },
+      );
+    this.cursor =
+      ids.length === this.config.pageSize ? (ids.at(-1) ?? null) : null;
+    return ids.length;
+  }
+
+  onModuleInit(): void {
+    if (this.stopped || this.timer) return;
+    const tick = () => {
+      if (this.stopped || this.inFlight) return;
+      void this.runOnce().catch(() => {
+        try {
+          this.report();
+        } catch {
+          // Reporting cannot mutate work state.
+        }
+      });
+    };
+    this.timer = setInterval(tick, this.config.intervalMs);
+    this.timer.unref();
+    tick();
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    this.stopped = true;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+    await this.inFlight?.catch(() => undefined);
+  }
+}
+
+@Processor(ANALYSIS_EXECUTION_QUEUE)
+export class AnalysisExecutionProcessor extends WorkerHost {
+  constructor(private readonly runtime: AnalysisExecutionRuntime) {
+    super();
+  }
+
+  async process(job: Job<unknown>): Promise<void> {
+    const data = job.data;
+    if (
+      job.name !== ANALYSIS_EXECUTION_JOB ||
+      !data ||
+      typeof data !== 'object' ||
+      Array.isArray(data) ||
+      Object.keys(data).length !== 1
+    )
+      throw new UnrecoverableError('analysis-job-refused');
+    const id: unknown = Object.getOwnPropertyDescriptor(data, 'runId')?.value;
+    if (!validId(id) || job.id !== jobId(id))
+      throw new UnrecoverableError('analysis-job-refused');
+    let verdict: AnalysisTurnVerdict;
+    try {
+      verdict = await this.runtime.runTurn(id);
+    } catch {
+      throw new UnrecoverableError('analysis-runtime-unavailable');
+    }
+    if (verdict === 'ACK') return;
+    if (verdict === 'DEFER') throw new Error('analysis-job-deferred');
+    if (verdict === 'RECONCILIATION_REQUIRED')
+      throw new UnrecoverableError('analysis-reconciliation-required');
+    throw new UnrecoverableError('analysis-job-refused');
+  }
+}
+
+@Module({})
+export class AnalysisExecutionModule {
+  static registerAsync(
+    options: WorkerBindingFactory<AnalysisWorkerBindings>,
+  ): DynamicModule {
+    const token = Symbol('meetwise.analysis-execution.bindings');
+    return {
+      module: AnalysisExecutionModule,
+      imports: [
+        ...(options.imports ?? []),
+        BullModule.registerQueue({ name: ANALYSIS_EXECUTION_QUEUE }),
+      ],
+      providers: [
+        {
+          provide: token,
+          useFactory: options.useFactory,
+          inject: options.inject ?? [],
+        },
+        {
+          provide: AnalysisExecutionRuntime,
+          inject: [token],
+          useFactory: (config: AnalysisWorkerBindings) =>
+            new AnalysisExecutionRuntime(config),
+        },
+        AnalysisExecutionProcessor,
+        {
+          provide: AnalysisExecutionDispatcher,
+          inject: [token, getQueueToken(ANALYSIS_EXECUTION_QUEUE)],
+          useFactory: (
+            config: AnalysisWorkerBindings,
+            queue: Queue<unknown>,
+          ) => {
+            if (!config.dispatch) return Object.freeze({});
+            const logger = new Logger(AnalysisExecutionDispatcher.name);
+            return new AnalysisExecutionDispatcher(
+              config.runner,
+              queue,
+              config.dispatch,
+              () => logger.error('Analysis dispatch unavailable'),
+            );
+          },
+        },
+      ],
+      exports: [AnalysisExecutionRuntime, AnalysisExecutionDispatcher],
+    };
+  }
+}

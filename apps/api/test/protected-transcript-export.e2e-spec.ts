@@ -34,6 +34,14 @@ import {
   PROTECTED_TRANSCRIPT_EXPORT_QUEUE,
 } from '../../../libs/meetings/src/infrastructure/nest/protected-transcript-export.module';
 import { PostgresInitialAnalysisStore } from '../../../libs/meetings/src/infrastructure/analysis/postgres-initial-analysis.store';
+import {
+  ANALYSIS_EXECUTION_JOB,
+  ANALYSIS_EXECUTION_QUEUE,
+  AnalysisExecutionDispatcher,
+} from '../../../libs/meetings/src/infrastructure/nest/analysis-execution.module';
+import { AnalysisFailureEnvelope } from '../../../libs/meetings/src/infrastructure/analysis/analysis-failure-envelope';
+import type { ProtectedSettlementOutput } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-success-settlement.store';
+import { PostgresTranscriptExportSnapshot } from '../../../libs/meetings/src/infrastructure/export/postgres-transcript-export-snapshot';
 import { ApiModule } from '../src/api.module';
 import { PasswordHasherService } from '../src/modules/auth/services/password-hasher.service';
 import { TranscriptWorkerModule } from '../../worker/src/transcript-worker.module';
@@ -97,6 +105,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
       let transcriptQueue: Queue<unknown> | undefined;
       let transcriptEvents: QueueEvents | undefined;
       let outboxQueue: Queue<unknown> | undefined;
+      let analysisQueue: Queue<unknown> | undefined;
+      let analysisEvents: QueueEvents | undefined;
       let app: INestApplication | undefined;
       let worker: TestingModule | undefined;
       let queue: Queue<unknown> | undefined;
@@ -368,11 +378,102 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           prefix,
         });
         outboxQueue = eventQueue;
+        const modelQueue = new Queue<unknown>(ANALYSIS_EXECUTION_QUEUE, {
+          connection,
+          prefix,
+        });
+        analysisQueue = modelQueue;
+        const modelEvents = new QueueEvents(ANALYSIS_EXECUTION_QUEUE, {
+          connection,
+          prefix,
+        });
+        analysisEvents = modelEvents;
+        await Promise.all([
+          modelQueue.waitUntilReady(),
+          modelEvents.waitUntilReady(),
+        ]);
+        let modelCalls = 0;
+        let staged: ProtectedSettlementOutput | undefined;
+        const snapshotReader = new PostgresTranscriptExportSnapshot(
+          encryption,
+          4096,
+        );
         worker = await Test.createTestingModule({
           imports: [
             BullModule.forRoot({ connection, prefix }),
             Phase7RuntimeModule.register({
               transcript: { useFactory: () => transcriptBinding },
+              analysisExecution: {
+                useFactory: () => ({
+                  runner,
+                  leaseSeconds: 60,
+                  failureEnvelope: new AnalysisFailureEnvelope(
+                    {
+                      activeVersion: () => 'test-analysis',
+                      keyFor: () => Buffer.alloc(32, 56),
+                    },
+                    4096,
+                  ),
+                  admission: {
+                    async prepare(read, identity) {
+                      expect(identity.transcriptId).toBe(transcriptId);
+                      const source = await snapshotReader.read(read, pin);
+                      return source ? { input: source.rows } : null;
+                    },
+                  },
+                  model: {
+                    invoke(identity, input) {
+                      modelCalls++;
+                      expect(identity.repairCount).toBe(0);
+                      expect(input).toEqual([
+                        {
+                          segmentId,
+                          ordinal: 0,
+                          startMs: 0,
+                          endMs: 10,
+                          text: marker,
+                        },
+                      ]);
+                      return Promise.resolve({ decision: marker });
+                    },
+                  },
+                  output: {
+                    stage(identity, response) {
+                      expect(response).toEqual({ decision: marker });
+                      // Synthetic protected-output resolver, not a live
+                      // model or production encrypted output store.
+                      staged = {
+                        ...identity,
+                        outcome: 'VALIDATED',
+                        schemaValidated: true,
+                        repairPhaseConcluded: true,
+                        items: [
+                          {
+                            kind: 'DECISION',
+                            titleRef: randomUUID(),
+                            bodyRef: randomUUID(),
+                            schemaValidated: true,
+                            evidence: [
+                              {
+                                segmentId,
+                                quoteRef: randomUUID(),
+                                verified: true,
+                              },
+                            ],
+                          },
+                        ],
+                      };
+                      return Promise.resolve('VALIDATED' as const);
+                    },
+                    resolve(_read, identity) {
+                      return Promise.resolve(
+                        staged?.runId === identity.runId ? staged : null,
+                      );
+                    },
+                  },
+                  dispatch: { pageSize: 20, intervalMs: 60000 },
+                }),
+              },
               protectedExport: {
                 useFactory: () => ({
                   ...config,
@@ -474,6 +575,38 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           runId,
         });
 
+        await worker.get(AnalysisExecutionDispatcher).runOnce();
+        const analysisJob = await modelQueue.getJob('analysis-run-' + runId);
+        if (!analysisJob) throw new Error('Analysis wake-up missing');
+        expect(analysisJob.name).toBe(ANALYSIS_EXECUTION_JOB);
+        expect(analysisJob.data).toEqual({ runId });
+        await analysisJob.waitUntilFinished(modelEvents, 5000);
+        expect(modelCalls).toBe(1);
+        expect(
+          (
+            await pool.query(
+              'SELECT state,version,repair_count FROM analysis_runs WHERE id=$1',
+              [runId],
+            )
+          ).rows,
+        ).toEqual([{ state: 'VALIDATED', version: 2, repair_count: 0 }]);
+        expect(
+          (
+            await pool.query(
+              'SELECT status FROM analysis_items WHERE run_id=$1',
+              [runId],
+            )
+          ).rows,
+        ).toEqual([{ status: 'PENDING' }]);
+        // Redelivery after successful settlement cannot invoke a model again.
+        await analysisJob.remove();
+        const replayAnalysis = await modelQueue.add(
+          ANALYSIS_EXECUTION_JOB,
+          { runId },
+          { jobId: 'analysis-run-' + runId },
+        );
+        await replayAnalysis.waitUntilFinished(modelEvents, 5000);
+        expect(modelCalls).toBe(1);
         const dispatcher = worker.get(ProtectedTranscriptExportDispatcher);
         const jobId = 'protected-export-' + exportId;
         const deadline = Date.now() + 5000;
@@ -638,9 +771,10 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           async () => worker?.close(),
           async () => transcriptWorker?.close(),
           async () => transcriptEvents?.close(),
+          async () => analysisEvents?.close(),
           async () => events?.close(),
           async () => {
-            for (const owned of [transcriptQueue, outboxQueue]) {
+            for (const owned of [transcriptQueue, outboxQueue, analysisQueue]) {
               if (!owned) continue;
               if (owned.opts.prefix !== prefix)
                 throw new Error('Queue fixture ownership mismatch');
