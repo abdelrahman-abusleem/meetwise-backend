@@ -30,6 +30,12 @@ export interface ExecutionSnapshotIdentity {
   readonly bodyRef: string;
   readonly fingerprint: string;
 }
+export type FencedExecutionClaim =
+  | Extract<ExecutionClaimResult, { claimed: false }>
+  | (Extract<ExecutionClaimResult, { claimed: true }> & {
+      readonly binding: ExecutionSnapshotIdentity;
+    });
+
 export interface ExecutionDispatchAdmission {
   // Revalidate current route, consent, immutable approved content and
   // credential availability locally. No HTTP, credential or plaintext writes.
@@ -151,7 +157,11 @@ export class PostgresExternalExecutionStore {
 
   async claimExecution(
     context: ExecutionQueryContext,
-  ): Promise<ExecutionClaimResult> {
+    expected?: Readonly<{
+      status: 'PENDING' | 'RETRYABLE_FAILED';
+      attemptCount: number;
+    }>,
+  ): Promise<FencedExecutionClaim> {
     if (!id(context?.executionId)) throw new Error(INVALID);
     const executionId = context.executionId;
     return this.runner.$transaction(async (tx) => {
@@ -164,7 +174,7 @@ export class PostgresExternalExecutionStore {
           | 'CONNECTION_UNAVAILABLE'
           | 'SNAPSHOT_DIVERGED'
           | 'GENERAL_EXECUTION_FORBIDDEN',
-      ): ExecutionClaimResult => ({
+      ): Extract<ExecutionClaimResult, { claimed: false }> => ({
         claimed: false,
         refusal,
         run: null,
@@ -177,6 +187,12 @@ export class PostgresExternalExecutionStore {
         return refused('CLAIM_RACE_LOST');
       if (!integer(current.attemptCount) || !integer(current.version))
         throw new Error(CORRUPT);
+      if (
+        expected &&
+        (current.status !== expected.status ||
+          current.attemptCount !== expected.attemptCount)
+      )
+        return refused('CLAIM_RACE_LOST');
       if (current.attemptCount >= this.config.maxAttempts)
         return refused('CLAIM_RACE_LOST');
       const source = one(
@@ -268,6 +284,7 @@ export class PostgresExternalExecutionStore {
         claimed: true,
         refusal: null,
         run: view(updated),
+        binding: identity,
         dispatchPayload: {
           approvedSnapshotId: identity.snapshotId,
           payload: approved.payload,
