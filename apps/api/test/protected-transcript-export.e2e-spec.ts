@@ -3,7 +3,7 @@ import { Module } from '@nestjs/common';
 import type { ExecutionContext, INestApplication } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { SystemRole } from '@meetwise/infrastructure/database';
-import { Queue, QueueEvents } from 'bullmq';
+import { Queue, QueueEvents, Worker } from 'bullmq';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import type { Server } from 'node:http';
@@ -16,6 +16,9 @@ import {
   SESSION_SETUP_TIMEOUT_MS,
 } from '../../../test/fixtures/auth-session-database';
 import { TranscriptEnvelope } from '../../../libs/meetings/src/infrastructure/transcript-envelope';
+import { OutboxDispatchModule } from '../../../libs/meetings/src/infrastructure/nest/outbox-dispatch.module';
+import { OutboxDispatchService } from '../../../libs/meetings/src/application/outbox-dispatch.service';
+import { queueJobId } from '../../../libs/meetings/src/infrastructure/queue/queue-job-id';
 import type {
   ExportDownloadSqlClient,
   ExportDownloadSqlRunner,
@@ -420,6 +423,184 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
       }
       if (errors.length)
         throw new AggregateError(errors, 'Protected export E2E failed');
+    },
+    SESSION_SETUP_TIMEOUT_MS + 30000,
+  );
+});
+
+describe('Outbox durable redrive (owned PG and Redis)', () => {
+  it(
+    'replays a lost publication acknowledgement without creating another job',
+    async () => {
+      const database = await createIsolatedSessionDatabase();
+      const pool = new Pool({
+        connectionString: database.connectionString,
+        max: 4,
+        connectionTimeoutMillis: 2000,
+        query_timeout: 10000,
+      });
+      const prefix = 'mw-outbox-e2e-' + randomUUID();
+      const queueName = 'synthetic-outbox';
+      let queue: Queue<unknown> | undefined;
+      let events: QueueEvents | undefined;
+      let consumer: Worker<unknown> | undefined;
+      let module: TestingModule | undefined;
+      const errors: unknown[] = [];
+      try {
+        const rawPort = process.env.MEETWISE_E2E_REDIS_PORT;
+        const port = Number(rawPort);
+        if (!rawPort || !Number.isInteger(port) || port < 1024 || port > 65535)
+          throw new Error('Explicit disposable Redis port required');
+        const connection = {
+          host: '127.0.0.1',
+          port,
+          connectTimeout: 1000,
+          retryStrategy: () => null,
+        };
+        const eventId = randomUUID();
+        const meetingId = randomUUID();
+        const runner = transactionRunner(pool);
+        await runner.$executeRaw`INSERT INTO outbox_events(id,type,aggregate_id,aggregate_version,payload)
+          VALUES(${eventId}::uuid,'meeting.created.v1',${meetingId}::uuid,0,
+            jsonb_build_object('meetingId',${meetingId}::text))`;
+        const ownedQueue = new Queue<unknown>(queueName, { connection, prefix });
+        queue = ownedQueue;
+        events = new QueueEvents(queueName, { connection, prefix });
+        await Promise.all([ownedQueue.waitUntilReady(), events.waitUntilReady()]);
+        let loseAck = true;
+        const calls: string[] = [];
+        const jobName = 'synthetic-event.v1';
+        const config = {
+          runner,
+          jobName,
+          queue: {
+            async add(
+              name: string,
+              data: unknown,
+              options?: { jobId?: string },
+            ) {
+              const job = await ownedQueue.add(name, data, options);
+              calls.push(job.id ?? '');
+              if (loseAck) throw Error('synthetic lost acknowledgement');
+              return { id: job.id ?? '' };
+            },
+          },
+        };
+        const start = () =>
+          Test.createTestingModule({
+            imports: [
+              OutboxDispatchModule.registerAsync({ useFactory: () => config }),
+            ],
+          }).compile();
+        const turn = () => ({
+          batchLimit: 1,
+          leaseSeconds: 2,
+          dispatchedAt: new Date().toISOString(),
+        });
+        module = await start();
+        await module.init();
+        const first = await module
+          .get(OutboxDispatchService)
+          .dispatchDueTurn(turn());
+        expect(first).toMatchObject({
+          kind: 'DISPATCH_TURN',
+          dispatched: 0,
+          publishFailed: 1,
+        });
+        expect(await ownedQueue.getWaitingCount()).toBe(1);
+        expect(
+          (
+            await pool.query(
+              'SELECT dispatched_at,attempts FROM outbox_events WHERE id=$1',
+              [eventId],
+            )
+          ).rows[0],
+        ).toEqual({ dispatched_at: null, attempts: 1 });
+        await module.close();
+        module = undefined;
+        // Restart the dispatch module; its only recovery source is PostgreSQL.
+        await pool.query(
+          'SELECT pg_sleep(GREATEST(0,EXTRACT(EPOCH FROM (locked_until-clock_timestamp())))+0.05) FROM outbox_events WHERE id=$1',
+          [eventId],
+        );
+        loseAck = false;
+        module = await start();
+        await module.init();
+        const recovered = await module
+          .get(OutboxDispatchService)
+          .dispatchDueTurn(turn());
+        expect(recovered).toMatchObject({ kind: 'DISPATCH_TURN', dispatched: 1 });
+        expect(calls).toEqual([queueJobId(eventId), queueJobId(eventId)]);
+        expect(await ownedQueue.getWaitingCount()).toBe(1);
+        expect(
+          (
+            await pool.query(
+              'SELECT dispatched_at,attempts,locked_by,locked_until FROM outbox_events WHERE id=$1',
+              [eventId],
+            )
+          ).rows[0],
+        ).toEqual({
+          dispatched_at: expect.any(Date) as unknown,
+          attempts: 2,
+          locked_by: null,
+          locked_until: null,
+        });
+        const job = await ownedQueue.getJob(queueJobId(eventId));
+        if (!job) throw new Error('Durable outbox job missing');
+        expect(job.data).toMatchObject({
+          eventId,
+          type: 'meeting.created.v1',
+          aggregateId: meetingId,
+          payload: { meetingId },
+        });
+        expect(Object.keys((job.data as { payload: object }).payload)).toEqual([
+          'meetingId',
+        ]);
+        let consumed = 0;
+        consumer = new Worker<unknown>(
+          queueName,
+          (delivery) => {
+            expect(delivery.id).toBe(queueJobId(eventId));
+            consumed++;
+            return Promise.resolve();
+          },
+          { connection, prefix },
+        );
+        await job.waitUntilFinished(events, 5000);
+        expect(consumed).toBe(1);
+        expect(await job.getState()).toBe('completed');
+        expect(
+          (await module.get(OutboxDispatchService).dispatchDueTurn(turn())).kind,
+        ).toBe('IDLE');
+      } catch (error) {
+        errors.push(error);
+      } finally {
+        for (const close of [
+          async () => module?.close(),
+          async () => consumer?.close(),
+          async () => events?.close(),
+          async () => {
+            if (!queue) return;
+            if (
+              queue.opts.prefix !== prefix ||
+              !prefix.startsWith('mw-outbox-e2e-')
+            )
+              throw new Error('Queue fixture ownership mismatch');
+            await queue.obliterate({ force: true });
+          },
+          async () => queue?.close(),
+          async () => pool.end(),
+          () => database.dispose(),
+        ]) {
+          try {
+            await Promise.resolve(close());
+          } catch (error) {
+            errors.push(error);
+          }
+        }
+      }
+      if (errors.length)
+        throw new AggregateError(errors, 'Outbox redrive E2E failed');
     },
     SESSION_SETUP_TIMEOUT_MS + 30000,
   );
