@@ -202,10 +202,14 @@ export class ExternalExecutionModule {
           provide: PostgresExternalExecutionStore,
           inject: [token],
           useFactory: (config: ExternalExecutionWorkerBindings) =>
-            new PostgresExternalExecutionStore(config.runner, config.admission, {
-              leaseSeconds: config.leaseSeconds,
-              maxAttempts: config.maxAttempts,
-            }),
+            new PostgresExternalExecutionStore(
+              config.runner,
+              config.admission,
+              {
+                leaseSeconds: config.leaseSeconds,
+                maxAttempts: config.maxAttempts,
+              },
+            ),
         },
         {
           provide: ExternalExecutionRuntime,
