@@ -38,6 +38,7 @@ import {
   ANALYSIS_EXECUTION_JOB,
   ANALYSIS_EXECUTION_QUEUE,
   AnalysisExecutionDispatcher,
+  AnalysisExecutionRedrive,
 } from '../../../libs/meetings/src/infrastructure/nest/analysis-execution.module';
 import { AnalysisFailureEnvelope } from '../../../libs/meetings/src/infrastructure/analysis/analysis-failure-envelope';
 import type { ProtectedSettlementOutput } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-success-settlement.store';
@@ -393,6 +394,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           modelEvents.waitUntilReady(),
         ]);
         let modelCalls = 0;
+        let failBeforeClaim = true;
         let staged: ProtectedSettlementOutput | undefined;
         const snapshotReader = new PostgresTranscriptExportSnapshot(
           encryption,
@@ -405,7 +407,19 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
               transcript: { useFactory: () => transcriptBinding },
               analysisExecution: {
                 useFactory: () => ({
-                  runner,
+                  runner: {
+                    ...runner,
+                    $queryRaw(query, ...values) {
+                      if (
+                        failBeforeClaim &&
+                        query.join('').includes('AS "active"')
+                      ) {
+                        failBeforeClaim = false;
+                        return Promise.reject(new Error('Synthetic SQL outage'));
+                      }
+                      return runner.$queryRaw(query, ...values);
+                    },
+                  },
                   leaseSeconds: 60,
                   failureEnvelope: new AnalysisFailureEnvelope(
                     {
@@ -580,7 +594,29 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         if (!analysisJob) throw new Error('Analysis wake-up missing');
         expect(analysisJob.name).toBe(ANALYSIS_EXECUTION_JOB);
         expect(analysisJob.data).toEqual({ runId });
-        await analysisJob.waitUntilFinished(modelEvents, 5000);
+        await expect(
+          analysisJob.waitUntilFinished(modelEvents, 5000),
+        ).rejects.toThrow('analysis-runtime-unavailable');
+        expect(modelCalls).toBe(0);
+        expect(
+          (
+            await pool.query(
+              'SELECT state,version,attempt_id FROM analysis_runs WHERE id=$1',
+              [runId],
+            )
+          ).rows,
+        ).toEqual([{ state: 'QUEUED', version: 0, attempt_id: null }]);
+        const analysisRedrive = worker.get(AnalysisExecutionRedrive);
+        expect(await analysisRedrive.redriveUnclaimed(randomUUID())).toBe(
+          'NOT_ELIGIBLE',
+        );
+        expect(await analysisRedrive.redriveUnclaimed(runId)).toBe('OFFERED');
+        const retried = await modelQueue.getJob('analysis-run-' + runId);
+        if (!retried) throw new Error('Analysis recovery job missing');
+        await retried.waitUntilFinished(modelEvents, 5000);
+        expect(await analysisRedrive.redriveUnclaimed(runId)).toBe(
+          'NOT_ELIGIBLE',
+        );
         expect(modelCalls).toBe(1);
         expect(
           (

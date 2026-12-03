@@ -23,6 +23,70 @@ const validId = (value: unknown): value is string =>
   typeof value === 'string' && UUID.test(value);
 const jobId = (runId: string) => 'analysis-run-' + runId;
 
+export type AnalysisRedriveResult = 'OFFERED' | 'NOT_ELIGIBLE';
+
+// Explicit recovery is limited to jobs which failed before a durable claim.
+// SQL remains authoritative; a racing worker still has to acquire the lease.
+export class AnalysisExecutionRedrive {
+  constructor(
+    private readonly read: Pick<AnalysisRunSqlClient, '$queryRaw'>,
+    private readonly queue: Pick<Queue<unknown>, 'getJob'>,
+  ) {
+    if (
+      !read ||
+      typeof read.$queryRaw !== 'function' ||
+      !queue ||
+      typeof queue.getJob !== 'function'
+    )
+      throw new Error('analysis-redrive-config-invalid');
+  }
+
+  async redriveUnclaimed(runId: string): Promise<AnalysisRedriveResult> {
+    if (!validId(runId)) throw new Error('analysis-redrive-invalid');
+    const rows = await this.read.$queryRaw`
+      SELECT r.id FROM analysis_runs r
+      WHERE r.id=${runId}::uuid AND r.state='QUEUED'
+        AND r.attempt_id IS NULL AND r.leased_until IS NULL
+        AND r.version=0 AND r.repair_count=0
+        AND EXISTS (
+          SELECT 1 FROM outbox_events e
+          WHERE e.aggregate_id=r.id AND e.aggregate_type='AnalysisRun'
+            AND e.type='analysis.requested.v1' AND e.event_version=1
+        )
+    `;
+    if (!rows.length) return 'NOT_ELIGIBLE';
+    if (
+      rows.length !== 1 ||
+      !rows[0] ||
+      typeof rows[0] !== 'object' ||
+      Reflect.get(rows[0], 'id') !== runId
+    )
+      throw new Error('analysis-redrive-state-corrupt');
+    try {
+      const job = await this.queue.getJob(jobId(runId));
+      if (
+        !job ||
+        job.id !== jobId(runId) ||
+        job.name !== ANALYSIS_EXECUTION_JOB ||
+        !['analysis-runtime-unavailable', 'analysis-job-deferred'].includes(
+          job.failedReason,
+        ) ||
+        !job.data ||
+        typeof job.data !== 'object' ||
+        Array.isArray(job.data) ||
+        Object.keys(job.data).length !== 1 ||
+        Object.getOwnPropertyDescriptor(job.data, 'runId')?.value !== runId ||
+        (await job.getState()) !== 'failed'
+      )
+        return 'NOT_ELIGIBLE';
+      await job.retry('failed');
+      return 'OFFERED';
+    } catch {
+      throw new Error('analysis-redrive-unavailable');
+    }
+  }
+}
+
 interface AnalysisDispatchConfig {
   readonly pageSize: number;
   readonly intervalMs: number;
@@ -196,6 +260,14 @@ export class AnalysisExecutionModule {
         },
         AnalysisExecutionProcessor,
         {
+          provide: AnalysisExecutionRedrive,
+          inject: [token, getQueueToken(ANALYSIS_EXECUTION_QUEUE)],
+          useFactory: (
+            config: AnalysisWorkerBindings,
+            queue: Queue<unknown>,
+          ) => new AnalysisExecutionRedrive(config.runner, queue),
+        },
+        {
           provide: PostgresAnalysisReconciliationStore,
           inject: [token],
           useFactory: (config: AnalysisWorkerBindings) =>
@@ -222,6 +294,7 @@ export class AnalysisExecutionModule {
       exports: [
         AnalysisExecutionRuntime,
         AnalysisExecutionDispatcher,
+        AnalysisExecutionRedrive,
         PostgresAnalysisReconciliationStore,
       ],
     };
