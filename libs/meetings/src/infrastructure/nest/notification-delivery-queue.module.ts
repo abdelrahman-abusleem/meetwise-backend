@@ -57,7 +57,9 @@ export class NotificationDeliveryProcessor extends WorkerHost {
     )
       throw new UnrecoverableError('notification-delivery-job-refused');
 
-    let result: Awaited<ReturnType<NotificationDeliveryWorkerRuntime['runTurn']>>;
+    let result: Awaited<
+      ReturnType<NotificationDeliveryWorkerRuntime['runTurn']>
+    >;
     try {
       result = await this.runtime.runTurn(turn);
     } catch {
