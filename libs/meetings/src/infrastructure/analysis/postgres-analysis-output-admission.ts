@@ -96,11 +96,16 @@ export class PostgresAnalysisOutputAdmission implements AnalysisOutputAdmission 
   }
 
   private async source(read: Read, identity: ProtectedSettlementIdentity) {
-    const rows = await this.schema.readSource(read, identity);
+    const rows = await this.schema.readSource(
+      {
+        $queryRaw: (query, ...values) => read.$queryRaw(query, ...values),
+      },
+      identity,
+    );
     if (!rows) return null;
     if (!Array.isArray(rows) || rows.length > 10000) throw new Error(INVALID);
     const map = new Map<string, string>();
-    for (const row of rows) {
+    for (const row of rows as readonly SourceSegment[]) {
       if (
         !row ||
         typeof row.segmentId !== 'string' ||
@@ -267,10 +272,7 @@ export class PostgresAnalysisOutputAdmission implements AnalysisOutputAdmission 
       throw new Error(INVALID);
     const items: ProtectedSettlementItem[] = [];
     const seen = new Set<string>();
-    const open = async (
-      ref: unknown,
-      purpose: 'TITLE' | 'BODY' | 'QUOTE',
-    ) => {
+    const open = async (ref: unknown, purpose: 'TITLE' | 'BODY' | 'QUOTE') => {
       if (typeof ref !== 'string' || !UUID.test(ref) || seen.has(ref))
         throw new Error(INVALID);
       seen.add(ref);
