@@ -25,6 +25,8 @@ import {
   type ReviewContentPolicy,
 } from '../../../../../libs/meetings/src/infrastructure/analysis/protected-review-content';
 import { PostgresInternalApprovalStore } from '../../../../../libs/meetings/src/infrastructure/analysis/postgres-internal-approval.store';
+import { ProtectedReviewRejection } from '../../../../../libs/meetings/src/infrastructure/analysis/protected-review-rejection';
+import type { ReviewRejectionEnvelope } from '../../../../../libs/meetings/src/infrastructure/analysis/review-rejection-envelope';
 import { PostgresExternalCreateApprovalStore } from '../../../../../libs/meetings/src/infrastructure/analysis/postgres-external-create-approval.store';
 import type { WorkerBindingFactory } from '../../../../../libs/meetings/src/infrastructure/nest/worker-composition.module';
 import { AuthModule } from '../auth/auth.module';
@@ -37,6 +39,10 @@ export interface ProtectedAnalysisReviewConfig {
   readonly runner: AnalysisRunSqlRunner;
   readonly content: ProtectedReviewContent;
   readonly policy: ReviewContentPolicy;
+  readonly rejection?: Readonly<{
+    envelope: ReviewRejectionEnvelope;
+    maxReasonBytes: number;
+  }>;
 }
 
 const TOKEN = Symbol('meetwise.protected-analysis-review.http');
@@ -50,6 +56,14 @@ function bind(config: ProtectedAnalysisReviewConfig) {
   const admission = review.admission();
   return Object.freeze({
     review,
+    rejection: config.rejection
+      ? new ProtectedReviewRejection(
+          config.runner,
+          config.rejection.envelope,
+          config.policy,
+          config.rejection.maxReasonBytes,
+        )
+      : null,
     internal: new PostgresInternalApprovalStore(config.runner, admission),
     external: new PostgresExternalCreateApprovalStore(config.runner, admission),
   });
@@ -152,6 +166,39 @@ export class ProtectedAnalysisReviewController {
     );
   }
 
+  @Post('reject')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async reject(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
+    @Param('itemId', new ParseUUIDPipe()) itemId: string,
+    @Body() body: unknown,
+  ) {
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      throw new BadRequestException();
+    const input = body as Record<string, unknown>;
+    if (
+      Object.keys(input).sort().join(',') !== 'expectedVersion,reason' ||
+      typeof input.expectedVersion !== 'number' ||
+      !Number.isSafeInteger(input.expectedVersion) ||
+      input.expectedVersion < 0 ||
+      input.expectedVersion > 2147483647 ||
+      typeof input.reason !== 'string' ||
+      !input.reason.trim() ||
+      Buffer.byteLength(input.reason, 'utf8') > 16384
+    )
+      throw new BadRequestException();
+    const rejection = this.binding.rejection;
+    if (!rejection) throw new ServiceUnavailableException();
+    const command = {
+      ...context(actor, meetingId, itemId),
+      expectedVersion: input.expectedVersion,
+      reason: input.reason,
+    };
+    return this.safe(() => rejection.reject(command));
+  }
+
   private async safe<T>(work: () => Promise<T>): Promise<T> {
     try {
       return await work();
@@ -159,11 +206,15 @@ export class ProtectedAnalysisReviewController {
       const code = error instanceof Error ? error.message : '';
       if (
         code === 'internal-approval-not-authorized' ||
-        code === 'external-create-approval-not-authorized'
+        code === 'external-create-approval-not-authorized' ||
+        code === 'review-rejection-not-authorized'
       )
         throw new NotFoundException();
+      if (code === 'review-rejection-invalid') throw new BadRequestException();
       if (
         [
+          'review-rejection-conflict',
+          'review-rejection-reason-unverified',
           'internal-approval-conflict',
           'external-create-approval-conflict',
           'internal-approval-evidence-invalid',
