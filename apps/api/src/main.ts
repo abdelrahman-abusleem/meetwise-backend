@@ -9,6 +9,7 @@ import cookieParser from 'cookie-parser';
 
 async function bootstrap() {
   const app = await NestFactory.create(ApiModule);
+  app.enableShutdownHooks();
 
   app.use(cookieParser());
   const configService = app.get(ConfigService);

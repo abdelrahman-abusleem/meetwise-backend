@@ -1,4 +1,5 @@
 import {
+  type DynamicModule,
   MiddlewareConsumer,
   Module,
   NestModule,
@@ -21,6 +22,11 @@ import { AuthModule } from './modules/auth/auth.module';
 import { DepartmentMembershipsModule } from './modules/departments/department-memberships.module';
 import { MeetingsModule } from './modules/meetings/meetings.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
+import {
+  ProtectedTranscriptExportsModule,
+  type ProtectedTranscriptHttpConfig,
+} from './modules/meetings/protected-transcript-exports.module';
+import type { WorkerBindingFactory } from '../../../libs/meetings/src/infrastructure/nest/worker-composition.module';
 
 @Module({
   imports: [
@@ -40,6 +46,15 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
   providers: [ApiService, SystemQueueService],
 })
 export class ApiModule implements NestModule {
+  static registerPhase7(
+    exports: WorkerBindingFactory<ProtectedTranscriptHttpConfig>,
+  ): DynamicModule {
+    return {
+      module: ApiModule,
+      imports: [ProtectedTranscriptExportsModule.registerAsync(exports)],
+    };
+  }
+
   configure(consumer: MiddlewareConsumer): void {
     consumer
       .apply(HttpLoggingMiddleware)
