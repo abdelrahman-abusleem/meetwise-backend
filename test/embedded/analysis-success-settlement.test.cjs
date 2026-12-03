@@ -3162,6 +3162,53 @@ test('durable export execution fences READY and FAILED by current attempt and so
         assert.equal(await runtime.runTurn({exportId:work.exportId}),'ACK');
         assert.deepEqual(JSON.parse(Buffer.from((await runtime.delivery.deliver({...actor,exportId:work.exportId})).bytes).toString()),result.rows);
 
+        // Simulate a worker lost after committing a fenced attempt. Never
+        // mutate the immutable lease or infer whether storage was written.
+        const claimFixture = async (stale) => {
+          const created = await runtime.requests.create({...request,idempotencyKey:randomUUID()});
+          const attemptId = randomUUID();
+          await db.transaction(async tx=>{
+            await tx.query(
+              "INSERT INTO export_execution_attempts(export_id,attempt_id,source_fingerprint,created_at,leased_until) VALUES($1,$2,$3,clock_timestamp()-INTERVAL '2 minutes',clock_timestamp()+$4::integer*INTERVAL '1 second')",
+              [created.exportId,attemptId,'a'.repeat(64),stale?-60:600],
+            );
+            await tx.query("UPDATE export_requests SET status='RUNNING' WHERE id=$1",[created.exportId]);
+          });
+          return {...created,attemptId};
+        };
+        const staleA=await claimFixture(true);
+        const staleB=await claimFixture(true);
+        const active=await claimFixture(false);
+        const queued=await runtime.requests.create({...request,idempotencyKey:randomUUID()});
+        const restarted=composeProtectedTranscriptExportRuntime({
+          runner:runner(db),authority:{authorize:async()=>permitted},
+          transcriptEncryption:encryption,maxTranscriptBytes:4096,
+          commitmentKey:Buffer.alloc(32,45),leaseSeconds:60,
+          storage:{rootDirectory:directory,maxBytes:4096,keys:{activeVersion:()=> 'export-v1',keyFor:()=>Buffer.alloc(32,46)}},
+          expiry:{expiresAt:async()=>{throw Error('expiry must not be called for running attempts');}},
+        });
+        const expected=[staleA,staleB].sort((a,b)=>a.exportId.localeCompare(b.exportId));
+        const page1=await restarted.reconciliation.listStale(1);
+        const page2=await restarted.reconciliation.listStale(1,page1.next);
+        assert.deepEqual([page1.items[0].exportId,page2.items[0].exportId],expected.map(x=>x.exportId));
+        assert.deepEqual([page1.items[0].attemptId,page2.items[0].attemptId],expected.map(x=>x.attemptId));
+        assert.deepEqual(Object.keys(page1.items[0]).sort(),['attemptId','exportId','leasedUntil']);
+        assert.deepEqual(await restarted.reconciliation.listStale(1,page2.next),{items:[],next:null});
+        assert.equal((await restarted.reconciliation.listStale(10)).next,null);
+        await assert.rejects(restarted.reconciliation.listStale(0),/reconciliation-invalid/);
+        await assert.rejects(restarted.reconciliation.listStale(1,'not-a-uuid'),/reconciliation-invalid/);
+        assert.equal(await restarted.runTurn({exportId:staleA.exportId}),'RECONCILIATION_REQUIRED');
+        assert.equal(await restarted.runTurn({exportId:staleB.exportId}),'RECONCILIATION_REQUIRED');
+        assert.equal(await restarted.runTurn({exportId:active.exportId}),'DEFER');
+        offered.length=0;
+        assert.deepEqual(await dispatcher.dispatchPage(20),{offered:1,next:null});
+        assert.deepEqual(offered.map(x=>x.data),[{exportId:queued.exportId}]);
+        for(const stale of [staleA,staleB]){
+          assert.equal((await view(stale)).status,'RUNNING');
+          assert.equal(await restarted.delivery.deliver({...actor,exportId:stale.exportId}),null);
+        }
+
+
       } finally {
         await rm(directory,{recursive:true,force:true});
       }
