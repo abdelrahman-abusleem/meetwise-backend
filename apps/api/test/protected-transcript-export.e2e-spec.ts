@@ -42,6 +42,10 @@ import {
 } from '../../../libs/meetings/src/infrastructure/nest/analysis-execution.module';
 import { AnalysisFailureEnvelope } from '../../../libs/meetings/src/infrastructure/analysis/analysis-failure-envelope';
 import { AnalysisContentEnvelope } from '../../../libs/meetings/src/infrastructure/analysis/analysis-content-envelope';
+import { PostgresAnalysisOutputContentStore } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-content.store';
+import { PostgresAnalysisOutputAdmission } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-admission';
+import { ProtectedReviewContent } from '../../../libs/meetings/src/infrastructure/analysis/protected-review-content';
+import { PostgresTranscriptExportSnapshot } from '../../../libs/meetings/src/infrastructure/export/postgres-transcript-export-snapshot';
 import { composeGeminiAnalysisRuntime } from '../../../libs/meetings/src/infrastructure/analysis/compose-gemini-analysis-runtime';
 import { ApiModule } from '../src/api.module';
 import { PasswordHasherService } from '../src/modules/auth/services/password-hasher.service';
@@ -136,6 +140,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         });
         await Promise.all([queue.waitUntilReady(), events.waitUntilReady()]);
         const userId = randomUUID();
+        const approverId = randomUUID();
+        const approverEmail = approverId + '@example.invalid';
         const departmentId = randomUUID();
         const meetingId = randomUUID();
         const botId = randomUUID();
@@ -183,6 +189,9 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           await tx.$executeRaw`INSERT INTO department_memberships(id,department_id,user_id,role) VALUES(${randomUUID()}::uuid,${departmentId}::uuid,${userId}::uuid,'MEMBER')`;
           await tx.$executeRaw`INSERT INTO meetings(id,kind,department_id,visibility,title,created_by_id,meeting_admin_id,lifecycle) VALUES(${meetingId}::uuid,'TECH',${departmentId}::uuid,'PRIVATE','Synthetic meeting',${userId}::uuid,${userId}::uuid,'IN_PROGRESS')`;
           await tx.$executeRaw`INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES(${meetingId}::uuid,${userId}::uuid,'MEETING_ADMIN',true)`;
+          await tx.$executeRaw`INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES(${approverId}::uuid,${approverEmail},'Synthetic approver','MEMBER','unusable',clock_timestamp())`;
+          await tx.$executeRaw`INSERT INTO department_memberships(id,department_id,user_id,role) VALUES(${randomUUID()}::uuid,${departmentId}::uuid,${approverId}::uuid,'MEMBER')`;
+          await tx.$executeRaw`INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES(${meetingId}::uuid,${approverId}::uuid,'APPROVER',true)`;
           await tx.$executeRaw`INSERT INTO bot_sessions(id,meeting_id,schedule_version) VALUES(${botId}::uuid,${meetingId}::uuid,0)`;
           await tx.$executeRaw`INSERT INTO transcript_inbox(id,meeting_id,bot_session_id,provider,provider_event_id,verified_at,verifier_version,encrypted_event,created_at) VALUES(${eventId}::uuid,${meetingId}::uuid,${botId}::uuid,'synthetic',${eventId},clock_timestamp(),'test',${JSON.stringify(encrypted)}::jsonb,clock_timestamp()-INTERVAL '1 second')`;
           await tx.$executeRaw`INSERT INTO transcript_inbox(id,meeting_id,bot_session_id,provider,provider_event_id,verified_at,verifier_version,encrypted_event) VALUES(${completionId}::uuid,${meetingId}::uuid,${botId}::uuid,'synthetic',${completionId},clock_timestamp(),'test',${JSON.stringify(completion)}::jsonb)`;
@@ -274,6 +283,52 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         const pin = { meetingId, transcriptId, revision, snapshotHash };
         let permitted = true;
         let expiryAvailable = true;
+        let reviewAllowed = true;
+        let duplicateComplete = false;
+        const reviewContentStore = new PostgresAnalysisOutputContentStore(
+          runner,
+          new AnalysisContentEnvelope(
+            {
+              activeVersion: () => 'test-output',
+              keyFor: () => Buffer.alloc(32, 57),
+            },
+            16384,
+          ),
+        );
+        const reviewSnapshot = new PostgresTranscriptExportSnapshot(
+          encryption,
+          4096,
+        );
+        const reviewResolver = new PostgresAnalysisOutputAdmission(
+          reviewContentStore,
+          {
+            schemaVersion: 'test-schema',
+            allowedKinds: ['DECISION'],
+            maxItems: 10,
+            maxEvidencePerItem: 5,
+            maxTextBytes: 4096,
+            async readSource(read, identity) {
+              if (
+                !reviewAllowed ||
+                identity.meetingId !== pin.meetingId ||
+                identity.transcriptId !== pin.transcriptId ||
+                identity.transcriptRevision !== pin.revision ||
+                identity.snapshotHash !== pin.snapshotHash
+              )
+                return null;
+              const snapshot = await reviewSnapshot.read(read, pin);
+              if (!snapshot) return null;
+              return snapshot.rows.map((row) => {
+                if (
+                  typeof row.segmentId !== 'string' ||
+                  typeof row.text !== 'string'
+                )
+                  throw new Error('Synthetic source row invalid');
+                return { segmentId: row.segmentId, text: row.text };
+              });
+            },
+          },
+        );
         const config = {
           runner,
           authority: { authorize: () => Promise.resolve(permitted) },
@@ -300,17 +355,38 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         };
         const module = await Test.createTestingModule({
           imports: [
-            ApiModule.registerPhase7({
-              useFactory: () => ({
-                ...config,
-                selectPin: (actor, requestedMeetingId) =>
-                  Promise.resolve(
-                    actor.id === userId && requestedMeetingId === meetingId
-                      ? pin
-                      : null,
+            ApiModule.registerPhase7(
+              {
+                useFactory: () => ({
+                  ...config,
+                  selectPin: (actor, requestedMeetingId) =>
+                    Promise.resolve(
+                      actor.id === userId && requestedMeetingId === meetingId
+                        ? pin
+                        : null,
+                    ),
+                }),
+              },
+              {
+                useFactory: () => ({
+                  runner,
+                  content: new ProtectedReviewContent(
+                    reviewContentStore,
+                    reviewResolver,
+                    Buffer.alloc(32, 75),
                   ),
-              }),
-            }),
+                  policy: {
+                    authorize: (_read, context) =>
+                      Promise.resolve(
+                        reviewAllowed &&
+                          context.actorId === approverId &&
+                          context.meetingId === meetingId,
+                      ),
+                    duplicateComplete: () => Promise.resolve(duplicateComplete),
+                  },
+                }),
+              },
+            ),
           ],
         })
           .overrideProvider(PrismaService)
@@ -326,6 +402,10 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         await pool.query('UPDATE users SET password_hash=$1 WHERE id=$2', [
           hash,
           userId,
+        ]);
+        await pool.query('UPDATE users SET password_hash=$1 WHERE id=$2', [
+          hash,
+          approverId,
         ]);
         const origin = 'http://127.0.0.1:1';
         const login = await request(server)
@@ -659,6 +739,91 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           'TITLE',
         ]);
         expect(JSON.stringify(encryptedOutput.rows)).not.toContain(marker);
+        const itemRows = await pool.query<{ id: string }>(
+          'SELECT id FROM analysis_items WHERE run_id=$1',
+          [runId],
+        );
+        const itemId = itemRows.rows[0]?.id;
+        if (!itemId) throw new Error('Synthetic review item missing');
+        const reviewUrl =
+          '/meetings/' + meetingId + '/analysis/items/' + itemId;
+        await authenticated.get(reviewUrl).expect(404);
+        await authenticated
+          .post(reviewUrl + '/approve')
+          .set('Idempotency-Key', randomUUID())
+          .send({ choice: 'KEEP_INTERNAL', expectedVersion: 0 })
+          .expect(404);
+        const approverLogin = await request(server)
+          .post('/auth/login')
+          .set('Origin', origin)
+          .send({ email: approverEmail, password })
+          .expect(200);
+        const approverValues: unknown = approverLogin.headers['set-cookie'];
+        if (
+          !Array.isArray(approverValues) ||
+          !approverValues.every((value) => typeof value === 'string')
+        )
+          throw new Error('Synthetic approver cookies unavailable');
+        const approverCookies = approverValues.map(
+          (value: string) => value.split(';')[0],
+        );
+        const reviewGet = () =>
+          request(server).get(reviewUrl).set('Cookie', approverCookies);
+        const reviewKey = randomUUID();
+        const approve = (body: object) =>
+          request(server)
+            .post(reviewUrl + '/approve')
+            .set('Cookie', approverCookies)
+            .set('Origin', origin)
+            .set('Idempotency-Key', reviewKey)
+            .send(body);
+        const detail = await reviewGet().expect(200);
+        expect(detail.headers['cache-control']).toBe('no-store');
+        expect(detail.body).toEqual({
+          id: itemId,
+          version: 0,
+          kind: 'DECISION',
+          status: 'PENDING',
+          title: marker,
+          body: marker,
+          evidence: [{ segmentId, quote: marker }],
+        });
+        const approval = { choice: 'KEEP_INTERNAL', expectedVersion: 0 };
+        await approve({ ...approval, actorId: userId }).expect(400);
+        await approve(approval).expect(409);
+        duplicateComplete = true;
+        await approve({ ...approval, expectedVersion: 1 }).expect(409);
+        const approved = await approve(approval).expect(200);
+        expect(approved.body).toMatchObject({
+          kind: 'APPROVED',
+          approvalId: expect.any(String) as unknown,
+          snapshotId: expect.any(String) as unknown,
+        });
+        expect((await approve(approval).expect(200)).body).toMatchObject({
+          ...(approved.body as object),
+          kind: 'REPLAYED',
+        });
+        expect((await reviewGet().expect(200)).body).toMatchObject({
+          status: 'APPROVED',
+        });
+        reviewAllowed = false;
+        await reviewGet().expect(404);
+        await approve(approval).expect(404);
+        reviewAllowed = true;
+        await pool.query(
+          'UPDATE meeting_access SET can_read_transcript=false WHERE meeting_id=$1 AND user_id=$2',
+          [meetingId, approverId],
+        );
+        await reviewGet().expect(404);
+        await approve(approval).expect(404);
+        expect(
+          (
+            await pool.query(
+              'SELECT id FROM approval_decisions WHERE item_id=$1',
+              [itemId],
+            )
+          ).rows,
+        ).toHaveLength(1);
         // Redelivery after successful settlement cannot invoke a model again.
         await analysisJob.remove();
         const replayAnalysis = await modelQueue.add(
