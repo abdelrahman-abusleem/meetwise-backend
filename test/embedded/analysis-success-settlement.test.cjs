@@ -3294,3 +3294,68 @@ test('durable transcript readiness creates a single initial run and recovers den
     await db.close();
   }
 });
+
+test('analysis execution commits repair budget before model calls and settles exactly once', async () => {
+  const db = new PGlite();
+  try {
+    for (const name of versions) await db.exec(sql(name));
+    const f = await seed(db);
+    const { AnalysisExecutionRuntime } = require('../../libs/meetings/src/infrastructure/analysis/analysis-execution-runtime.ts');
+    const { AnalysisFailureEnvelope } = require('../../libs/meetings/src/infrastructure/analysis/analysis-failure-envelope.ts');
+    const envelope = new AnalysisFailureEnvelope({activeVersion:()=> 'fixture', keyFor:()=>Buffer.alloc(32,19)},4096);
+    const calls = [];
+    let staged;
+    const runtime = new AnalysisExecutionRuntime({
+      runner: runner(db),
+      leaseSeconds: 60,
+      failureEnvelope: envelope,
+      admission: {
+        async prepare(read, identity) {
+          assert.equal(read.$executeRaw, undefined);
+          assert.equal(identity.transcriptId, f.transcriptId);
+          assert.equal(identity.snapshotHash, hash);
+          assert.equal(identity.modelId, 'synthetic-no-provider');
+          return { input: 'synthetic input' };
+        },
+      },
+      model: {
+        async invoke(identity, input, prior) {
+          assert.equal(input, 'synthetic input');
+          const [stored] = await rows(db,'SELECT state,version,repair_count FROM analysis_runs WHERE id=$1',[f.runId]);
+          assert.deepEqual(stored,{state:'RUNNING',version:identity.expectedVersion,repair_count:identity.repairCount});
+          assert.equal(prior, identity.repairCount ? identity.repairCount-1 : undefined);
+          calls.push(identity.repairCount);
+          return identity.repairCount;
+        },
+      },
+      output: {
+        async stage(identity, response) {
+          assert.equal(response,identity.repairCount);
+          if (identity.repairCount<3) return 'REPAIR';
+          staged=protectedOutput(identity,f,'NEEDS_REVIEW');
+          return 'NEEDS_REVIEW';
+        },
+        async resolve(_read, identity) {
+          assert.equal(identity.expectedVersion,staged.expectedVersion);
+          return staged;
+        },
+      },
+    });
+    assert.equal(await runtime.runTurn(f.runId),'ACK');
+    assert.deepEqual(calls,[0,1,2,3]);
+    assert.deepEqual(await rows(db,'SELECT state,version,repair_count FROM analysis_runs WHERE id=$1',[f.runId]),[{state:'NEEDS_REVIEW',version:5,repair_count:3}]);
+    assert.equal((await rows(db,'SELECT id FROM analysis_items WHERE run_id=$1',[f.runId])).length,1);
+    assert.equal(await runtime.runTurn(f.runId),'ACK');
+    assert.deepEqual(calls,[0,1,2,3]);
+    assert.equal((await rows(db,"SELECT id FROM outbox_events WHERE type='analysis.finished.v1' AND aggregate_id=$1",[f.runId])).length,1);
+    assert.equal(await runtime.runTurn('bad'),'REFUSED');
+    // The GENERAL fixture uses a unique OWNER; use the existing source for a fresh run.
+    const staleId=randomUUID();
+    await db.query("INSERT INTO analysis_runs(id,meeting_id,transcript_id,transcript_revision,transcript_snapshot_hash,input_fingerprint,template_version,prompt_version,schema_version,model_id,analysis_language) SELECT $1,meeting_id,transcript_id,transcript_revision,transcript_snapshot_hash,input_fingerprint,template_version,prompt_version,schema_version,model_id,analysis_language FROM analysis_runs WHERE id=$2",[staleId,f.runId]);
+    await db.query("UPDATE analysis_runs SET state='RUNNING',attempt_id=$2,leased_until=clock_timestamp()-INTERVAL '1 second' WHERE id=$1",[staleId,randomUUID()]);
+    assert.equal(await runtime.runTurn(staleId),'RECONCILIATION_REQUIRED');
+    assert.deepEqual(calls,[0,1,2,3]);
+  } finally {
+    await db.close();
+  }
+});

@@ -10,6 +10,7 @@
   },
   "include": [
     "../libs/meetings/src/infrastructure/analysis/postgres-initial-analysis.store.ts",
+    "../libs/meetings/src/infrastructure/analysis/analysis-execution-runtime.ts",
     "../libs/meetings/src/infrastructure/analysis/postgres-analysis-run-lease.store.ts",
     "../libs/meetings/src/infrastructure/analysis/postgres-analysis-success-settlement.store.ts",
     "../libs/meetings/src/infrastructure/analysis/postgres-analysis-failure-settlement.store.ts",
