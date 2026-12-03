@@ -3597,11 +3597,32 @@ test('external CREATE approval atomically commits a scoped immutable execution a
     assert.equal((await dispatch.resolveUnknown({...ctx,expectedAttemptCount:0,command:'RESOLVE_UNKNOWN_FOUND',externalRef:'42'}).catch(()=>null)),null);
     assert.equal((await dispatch.resolveUnknown({...ctx,expectedAttemptCount:2,command:'RESOLVE_UNKNOWN_FOUND',externalRef:'42'})).settled,false);
     assert.equal((await dispatch.resolveUnknown({...ctx,expectedAttemptCount:1,command:'RESOLVE_UNKNOWN_NOT_EXECUTED',reason:'fixture-proven-no-effect'})).settled,true);
-    const second=await dispatch.claimExecution(ctx);
-    assert.equal(second.claimed,true);
-    assert.equal(second.run.attemptCount,2);
-    assert.equal((await dispatch.settleDispatchOutcome({...ctx,fence:first.fence,command:'CONFIRM_SUCCESS',externalRef:'42'})).settled,false);
-    assert.equal((await dispatch.settleDispatchOutcome({...ctx,fence:second.fence,command:'CONFIRM_SUCCESS',externalRef:'42',externalUrl:'https://github.com/fixture/repo/issues/42'})).settled,true);
+    const {ExternalExecutionRuntime}=require('../../libs/external-actions/src/infrastructure/external-execution-runtime.ts');
+    let providerCalls=0;
+    const runtime=new ExternalExecutionRuntime(dispatch,{
+      select(binding){
+        assert.equal(binding.routeId,routeId);
+        assert.equal(binding.connectionId,connectionId);
+        return {
+          async executeDispatch(instruction){
+            providerCalls++;
+            assert.equal(instruction.executionId,created.executionId);
+            assert.equal(instruction.approvedSnapshotId,created.snapshotId);
+            assert.deepEqual(instruction.approvedPayload,{title:'synthetic approved issue',body:'verified text'});
+            assert.equal((await dispatch.getExecutionFacts(ctx)).status,'DISPATCHING');
+            assert.equal((await dispatch.claimExecution(ctx)).refusal,'CLAIM_RACE_LOST');
+            assert.equal((await dispatch.settleDispatchOutcome({...ctx,fence:first.fence,command:'CONFIRM_SUCCESS',externalRef:'42'})).settled,false);
+            return {k:'CONFIRMED',externalId:'42',externalUrl:'https://github.com/fixture/repo/issues/42'};
+          },
+          async lookupExternalByCorrelation(){throw new Error('unexpected lookup');},
+        };
+      },
+    });
+    assert.equal(await runtime.runTurn(created.executionId),'RETRY_REQUIRED');
+    assert.equal(providerCalls,0);
+    assert.equal(await runtime.retryProvenNoEffect(created.executionId),'ACK');
+    assert.equal(await runtime.runTurn(created.executionId),'ACK');
+    assert.equal(providerCalls,1);
     assert.equal((await dispatch.getExecutionFacts(ctx)).status,'SUCCEEDED');
     assert.equal((await dispatch.claimExecution(ctx)).refusal,'CLAIM_RACE_LOST');
     assert.deepEqual(await rows(db,'SELECT attempt_number,outcome FROM execution_attempts ORDER BY attempt_number'),[{attempt_number:1,outcome:'UNKNOWN'},{attempt_number:2,outcome:'SUCCEEDED'}]);
