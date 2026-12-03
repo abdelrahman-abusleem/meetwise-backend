@@ -237,7 +237,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           [meetingId],
         );
         expect(rows.rows).toHaveLength(1);
-        const { transcriptId, segmentId, revision, snapshotHash } = rows.rows[0];
+        const { transcriptId, segmentId, revision, snapshotHash } =
+          rows.rows[0];
         expect(revision).toBe(1);
         expect(snapshotHash).toMatch(/^[a-f0-9]{64}$/);
         expect(
@@ -597,9 +598,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           status: 'RUNNING',
           expiresAt: null,
         });
-        await authenticated
-          .get(staleUrl + '/download')
-          .expect(404);
+        await authenticated.get(staleUrl + '/download').expect(404);
         await expect(readFile(join(directory, staleId))).rejects.toMatchObject({
           code: 'ENOENT',
         });
@@ -616,17 +615,13 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         );
         permitted = false;
         await authenticated.get(url).expect(404);
-        await authenticated
-          .get(url + '/download')
-          .expect(404);
+        await authenticated.get(url + '/download').expect(404);
         permitted = true;
         await pool.query(
           'UPDATE meeting_access SET can_read_transcript=false WHERE meeting_id=$1 AND user_id=$2',
           [meetingId, userId],
         );
-        await authenticated
-          .get(url + '/download')
-          .expect(404);
+        await authenticated.get(url + '/download').expect(404);
         expect(await count()).toBe('1');
         await pool.query(
           'UPDATE auth_sessions SET revoked_at=clock_timestamp() WHERE user_id=$1',
@@ -676,6 +671,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           }
         }
       }
+      if (errors.length === 1) throw errors[0];
       if (errors.length)
         throw new AggregateError(errors, 'Protected export E2E failed');
     },
