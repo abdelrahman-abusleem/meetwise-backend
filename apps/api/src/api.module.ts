@@ -58,7 +58,9 @@ export class ApiModule implements NestModule {
       module: ApiModule,
       imports: [
         ProtectedTranscriptExportsModule.registerAsync(exports),
-        ...(review ? [ProtectedAnalysisReviewModule.registerAsync(review)] : []),
+        ...(review
+          ? [ProtectedAnalysisReviewModule.registerAsync(review)]
+          : []),
       ],
     };
   }

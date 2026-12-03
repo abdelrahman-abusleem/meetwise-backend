@@ -162,7 +162,8 @@ export class ProtectedReviewContent {
     const title = await open(item.titleRef, 'TITLE');
     const body = await open(item.bodyRef, 'BODY');
     if (!title || !body) return null;
-    const evidence: { segmentId: string; quote: string; quoteRef: string }[] = [];
+    const evidence: { segmentId: string; quote: string; quoteRef: string }[] =
+      [];
     const seen = new Set<string>();
     for (const raw of evidenceRows) {
       const row = record(raw);
@@ -182,7 +183,11 @@ export class ProtectedReviewContent {
       const quote = await open(row.quoteRef, 'QUOTE');
       if (!quote) return null;
       seen.add(row.quoteRef);
-      evidence.push({ segmentId: row.segmentId, quote, quoteRef: row.quoteRef });
+      evidence.push({
+        segmentId: row.segmentId,
+        quote,
+        quoteRef: row.quoteRef,
+      });
     }
     evidence.sort((left, right) => left.quoteRef.localeCompare(right.quoteRef));
     const fingerprint = createHmac('sha256', this.key)

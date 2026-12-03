@@ -523,7 +523,9 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           ],
           (url, init) => {
             issueCalls++;
-            expect(url).toBe('https://api.github.com/repos/fixture/repo/issues');
+            expect(url).toBe(
+              'https://api.github.com/repos/fixture/repo/issues',
+            );
             expect(init?.method).toBe('POST');
             if (typeof init?.body !== 'string')
               throw new Error('Synthetic issue body missing');
@@ -928,9 +930,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
             .set('Idempotency-Key', externalKey)
             .send({ choice: 'CREATE_NEW', expectedVersion: 0, routeId });
         const externalApproval = await approveExternal().expect(200);
-        const executionId = (
-          externalApproval.body as { executionId: string }
-        ).executionId;
+        const executionId = (externalApproval.body as { executionId: string })
+          .executionId;
         expect(executionId).toMatch(/^[a-f0-9-]{36}$/);
         expect((await approveExternal().expect(200)).body).toMatchObject({
           kind: 'REPLAYED',
@@ -953,7 +954,9 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
               [executionId],
             )
           ).rows,
-        ).toEqual([{ status: 'SUCCEEDED', attempt_count: 1, external_id: '42' }]);
+        ).toEqual([
+          { status: 'SUCCEEDED', attempt_count: 1, external_id: '42' },
+        ]);
         await issueJob.remove();
         const duplicateJob = await issueQueue.add(
           EXTERNAL_EXECUTION_JOB,
