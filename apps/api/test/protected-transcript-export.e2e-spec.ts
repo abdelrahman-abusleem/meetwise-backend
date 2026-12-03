@@ -42,12 +42,7 @@ import {
 } from '../../../libs/meetings/src/infrastructure/nest/analysis-execution.module';
 import { AnalysisFailureEnvelope } from '../../../libs/meetings/src/infrastructure/analysis/analysis-failure-envelope';
 import { AnalysisContentEnvelope } from '../../../libs/meetings/src/infrastructure/analysis/analysis-content-envelope';
-import { PostgresAnalysisOutputContentStore } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-content.store';
-import {
-  PostgresAnalysisOutputAdmission,
-  type AnalysisOutputSchema,
-} from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-admission';
-import { PostgresTranscriptExportSnapshot } from '../../../libs/meetings/src/infrastructure/export/postgres-transcript-export-snapshot';
+import { composeGeminiAnalysisRuntime } from '../../../libs/meetings/src/infrastructure/analysis/compose-gemini-analysis-runtime';
 import { ApiModule } from '../src/api.module';
 import { PasswordHasherService } from '../src/modules/auth/services/password-hasher.service';
 import { TranscriptWorkerModule } from '../../worker/src/transcript-worker.module';
@@ -400,109 +395,125 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         ]);
         let modelCalls = 0;
         let failBeforeClaim = true;
-        const snapshotReader = new PostgresTranscriptExportSnapshot(
-          encryption,
-          4096,
-        );
-        const outputStore = new PostgresAnalysisOutputContentStore(
-          runner,
-          new AnalysisContentEnvelope(
-            {
-              activeVersion: () => 'test-output',
-              keyFor: () => Buffer.alloc(32, 57),
+        let allowAnalysis = false;
+        const checkedPurposes: string[] = [];
+        const analysisBindings = composeGeminiAnalysisRuntime(
+          {
+            runner: {
+              ...runner,
+              $queryRaw(query, ...values) {
+                if (
+                  failBeforeClaim &&
+                  query.join('').includes('AS "active"')
+                ) {
+                  failBeforeClaim = false;
+                  return Promise.reject(new Error('Synthetic SQL outage'));
+                }
+                return runner.$queryRaw(query, ...values);
+              },
             },
-            16384,
-          ),
-        );
-        const outputSchema: AnalysisOutputSchema = {
-          schemaVersion: 'test-schema',
-          allowedKinds: ['DECISION'],
-          maxItems: 10,
-          maxEvidencePerItem: 5,
-          maxTextBytes: 4096,
-          async readSource(read, identity) {
-            if (
-              identity.meetingId !== pin.meetingId ||
-              identity.transcriptId !== pin.transcriptId ||
-              identity.transcriptRevision !== pin.revision ||
-              identity.snapshotHash !== pin.snapshotHash
-            )
-              return null;
-            const source = await snapshotReader.read(read, pin);
-            return source
-              ? source.rows.map((row) => ({
-                  segmentId: String(row.segmentId),
-                  text: String(row.text),
-                }))
-              : null;
+            authority: {
+              authorize(_read, source, purpose) {
+                checkedPurposes.push(purpose);
+                expect(source).toEqual(pin);
+                return Promise.resolve(allowAnalysis);
+              },
+            },
+            transcriptEncryption: encryption,
+            maxTranscriptBytes: 4096,
+            contentEnvelope: new AnalysisContentEnvelope(
+              {
+                activeVersion: () => 'test-output',
+                keyFor: () => Buffer.alloc(32, 57),
+              },
+              16384,
+            ),
+            failureEnvelope: new AnalysisFailureEnvelope(
+              {
+                activeVersion: () => 'test-analysis',
+                keyFor: () => Buffer.alloc(32, 56),
+              },
+              4096,
+            ),
+            model: {
+              apiKey: 'fixture-key-not-real',
+              modelId: 'gemini-fixture',
+              templateVersion: 'test-template',
+              promptVersion: 'test-prompt',
+              schemaVersion: 'test-schema',
+              allowedKinds: ['DECISION'],
+              maxItems: 10,
+              maxEvidencePerItem: 5,
+              maxOutputTokens: 1024,
+              maxRequestBytes: 16384,
+              maxResponseBytes: 16384,
+              timeoutMs: 5000,
+            },
+            analysisLanguage: 'en',
+            maxTextBytes: 4096,
+            leaseSeconds: 60,
           },
-        };
+          (url, init) => {
+            modelCalls++;
+            expect(url).toBe(
+              'https://generativelanguage.googleapis.com/v1beta/models/gemini-fixture:generateContent',
+            );
+            expect(init?.redirect).toBe('error');
+            const body: unknown = JSON.parse(String(init?.body));
+            expect(body).toMatchObject({
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        segments: [{ segmentId, text: marker }],
+                      }),
+                    },
+                  ],
+                },
+              ],
+            });
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  candidates: [
+                    {
+                      finishReason: 'STOP',
+                      content: {
+                        parts: [
+                          {
+                            text: JSON.stringify({
+                              items: [
+                                {
+                                  kind: 'DECISION',
+                                  title: marker,
+                                  body: marker,
+                                  evidence: [{ segmentId, quote: marker }],
+                                },
+                              ],
+                            }),
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                }),
+              ),
+            );
+          },
+        );
         worker = await Test.createTestingModule({
           imports: [
             BullModule.forRoot({ connection, prefix }),
             Phase7RuntimeModule.register({
               transcript: { useFactory: () => transcriptBinding },
+              initialAnalysis: {
+                useFactory: () => analysisBindings.initialAnalysis,
+              },
               analysisExecution: {
                 useFactory: () => ({
-                  runner: {
-                    ...runner,
-                    $queryRaw(query, ...values) {
-                      if (
-                        failBeforeClaim &&
-                        query.join('').includes('AS "active"')
-                      ) {
-                        failBeforeClaim = false;
-                        return Promise.reject(
-                          new Error('Synthetic SQL outage'),
-                        );
-                      }
-                      return runner.$queryRaw(query, ...values);
-                    },
-                  },
-                  leaseSeconds: 60,
-                  failureEnvelope: new AnalysisFailureEnvelope(
-                    {
-                      activeVersion: () => 'test-analysis',
-                      keyFor: () => Buffer.alloc(32, 56),
-                    },
-                    4096,
-                  ),
-                  admission: {
-                    async prepare(read, identity) {
-                      expect(identity.transcriptId).toBe(transcriptId);
-                      const source = await snapshotReader.read(read, pin);
-                      return source ? { input: source.rows } : null;
-                    },
-                  },
-                  model: {
-                    invoke(identity, input) {
-                      modelCalls++;
-                      expect(identity.repairCount).toBe(0);
-                      expect(input).toEqual([
-                        {
-                          segmentId,
-                          ordinal: 0,
-                          startMs: 0,
-                          endMs: 10,
-                          text: marker,
-                        },
-                      ]);
-                      return Promise.resolve({
-                        items: [
-                          {
-                            kind: 'DECISION',
-                            title: marker,
-                            body: marker,
-                            evidence: [{ segmentId, quote: marker }],
-                          },
-                        ],
-                      });
-                    },
-                  },
-                  output: new PostgresAnalysisOutputAdmission(
-                    outputStore,
-                    outputSchema,
-                  ),
+                  ...analysisBindings.analysisExecution,
                   dispatch: { pageSize: 20, intervalMs: 60000 },
                 }),
               },
@@ -548,26 +559,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         }
         if (!wakeup) throw new Error('Readiness outbox not dispatched');
         expect(JSON.stringify(wakeup.data)).not.toContain(marker);
-        const settings = {
-          templateVersion: 'test-template',
-          promptVersion: 'test-prompt',
-          schemaVersion: 'test-schema',
-          modelId: 'synthetic-no-provider',
-          analysisLanguage: 'en',
-        };
-        let allowAnalysis = false;
-        const analysis = new PostgresInitialAnalysisStore(runner, {
-          authorize: (_read, source) => {
-            expect(source).toEqual({
-              eventId: readyEventId,
-              meetingId,
-              transcriptId,
-              transcriptRevision: revision,
-              snapshotHash,
-            });
-            return Promise.resolve(allowAnalysis ? settings : null);
-          },
-        });
+        const analysis = worker.get(PostgresInitialAnalysisStore);
         expect(await analysis.consume(readyEventId)).toEqual({
           kind: 'REFUSED',
         });
@@ -638,6 +630,9 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           'NOT_ELIGIBLE',
         );
         expect(modelCalls).toBe(1);
+        expect(checkedPurposes).toEqual(
+          expect.arrayContaining(['ADMIT', 'MODEL', 'SETTLE']),
+        );
         expect(
           (
             await pool.query(
