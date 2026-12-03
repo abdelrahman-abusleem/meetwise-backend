@@ -52,7 +52,9 @@ export class Phase7RuntimeModule {
       OutboxDispatchModule.registerAsync(bindings.outbox),
     ];
     if (bindings.initialAnalysis)
-      imports.push(InitialAnalysisModule.registerAsync(bindings.initialAnalysis));
+      imports.push(
+        InitialAnalysisModule.registerAsync(bindings.initialAnalysis),
+      );
     return {
       module: Phase7RuntimeModule,
       imports,

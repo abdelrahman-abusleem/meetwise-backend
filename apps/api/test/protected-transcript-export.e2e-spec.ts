@@ -458,7 +458,9 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
               [meetingId],
             )
           ).rows,
-        ).toEqual([{ id: runId, state: 'QUEUED', version: 0, repair_count: 0 }]);
+        ).toEqual([
+          { id: runId, state: 'QUEUED', version: 0, repair_count: 0 },
+        ]);
         expect(
           (
             await pool.query(
