@@ -7,7 +7,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../../../generated/prisma/client';
 import cookieParser from 'cookie-parser';
 import { Queue, QueueEvents, Worker } from 'bullmq';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -19,6 +19,8 @@ import {
   SESSION_SETUP_TIMEOUT_MS,
 } from '../../../test/fixtures/auth-session-database';
 import { TranscriptEnvelope } from '../../../libs/meetings/src/infrastructure/transcript-envelope';
+import { VexaWebhookSignatureVerifier } from '../../../libs/meetings/src/infrastructure/capture/vexa-webhook-signature';
+import { PostgresVexaCompletionAttestation } from '../../../libs/meetings/src/infrastructure/capture/postgres-vexa-completion-attestation';
 import { OutboxDispatchModule } from '../../../libs/meetings/src/infrastructure/nest/outbox-dispatch.module';
 import { OutboxDispatchService } from '../../../libs/meetings/src/application/outbox-dispatch.service';
 import { queueJobId } from '../../../libs/meetings/src/infrastructure/queue/queue-job-id';
@@ -188,6 +190,11 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           },
         );
         const runner = transactionRunner(pool);
+        const vexaConnectionId = randomUUID();
+        const captureMeetingId = randomUUID();
+        const captureBotId = randomUUID();
+        const webhookSecret = Buffer.alloc(32, 84);
+        let captureConsent = true;
         const completion = encryption.seal(
           JSON.stringify({ kind: 'PROVIDER_COMPLETION' }),
           {
@@ -456,7 +463,37 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
                       Promise.resolve(
                         duplicateComplete &&
                           command.itemId !== forcedDuplicateBlockId,
+                        {
+                useFactory: () => ({
+                  connections: [
+                    {
+                      connectionId: vexaConnectionId,
+                      receiver: new PostgresVexaCompletionAttestation(
+                        runner,
+                        new VexaWebhookSignatureVerifier(
+                          vexaConnectionId,
+                          webhookSecret,
+                          300,
+                          8192,
+                        ),
+                        vexaConnectionId,
+                        7,
+                        'customer',
+                        {
+                          authorize: (_read, session, connection) =>
+                            Promise.resolve(
+                              captureConsent &&
+                                session.meetingId === captureMeetingId &&
+                                session.botSessionId === captureBotId &&
+                                connection === vexaConnectionId,
+                            ),
+                        },
                       ),
+                    },
+                  ],
+                }),
+              },
+            ),
                   },
                 }),
               },
@@ -466,11 +503,78 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           .overrideProvider(PrismaService)
           .useValue(prisma)
           .compile();
-        app = module.createNestApplication();
+        app = module.createNestApplication({ rawBody: true });
         app.useLogger(false);
         app.use(cookieParser());
         await app.init();
         const server = app.getHttpServer() as Server;
+        const webhookUrl = '/webhooks/vexa/' + vexaConnectionId;
+        const signedAt = Math.floor(Date.now() / 1000);
+        const webhookBody = JSON.stringify({
+          event_id: 'evt_' + 'a'.repeat(32),
+          event_type: 'meeting.completed',
+          api_version: '2026-03-01',
+          created_at: new Date(signedAt * 1000).toISOString(),
+          data: {
+            meeting: {
+              id: 321,
+              user_id: 7,
+              platform: 'google_meet',
+              native_meeting_id: 'abc-defg-hij',
+              status: 'completed',
+              service_provenance: {
+                bot_admitted_at: new Date(
+                  (signedAt - 60) * 1000,
+                ).toISOString(),
+                bot_departed_at: new Date(
+                  (signedAt - 1) * 1000,
+                ).toISOString(),
+                bot_outcome: 'served',
+                transcription_provider: 'customer',
+                transcription_outcome: 'served',
+                lifecycle_contract_version: '2026-07-28',
+              },
+              data: { title: 'Private synthetic webhook metadata' },
+            },
+          },
+        });
+        const signature =
+          'sha256=' +
+          createHmac('sha256', webhookSecret)
+            .update(String(signedAt) + '.')
+            .update(webhookBody)
+            .digest('hex');
+        const deliver = (raw = webhookBody, mac = signature) =>
+          request(server)
+            .post(webhookUrl)
+            .set('Content-Type', 'application/json')
+            .set('X-Webhook-Timestamp', String(signedAt))
+            .set('X-Webhook-Signature', mac)
+            .send(raw);
+        await deliver(webhookBody + ' ').expect(401);
+        await deliver(webhookBody, 'sha256=' + '0'.repeat(64)).expect(401);
+        await deliver().expect(503);
+        await runner.$transaction(async (tx) => {
+          await tx.$executeRaw`SET CONSTRAINTS ALL DEFERRED`;
+          await tx.$executeRaw`INSERT INTO meetings(id,kind,visibility,title,created_by_id,meeting_admin_id,lifecycle,schedule_version) VALUES(${captureMeetingId}::uuid,'GENERAL','COMPANY','Synthetic capture',${userId}::uuid,${userId}::uuid,'ENDED',1)`;
+          await tx.$executeRaw`INSERT INTO meeting_access(meeting_id,user_id,role) VALUES(${captureMeetingId}::uuid,${userId}::uuid,'MEETING_ADMIN')`;
+          await tx.$executeRaw`INSERT INTO bot_sessions(id,meeting_id,schedule_version) VALUES(${captureBotId}::uuid,${captureMeetingId}::uuid,1)`;
+          await tx.$executeRaw`INSERT INTO vexa_capture_dispatches(bot_session_id,meeting_id,schedule_version,connection_id,native_meeting_id,attempt,request_hash) VALUES(${captureBotId}::uuid,${captureMeetingId}::uuid,1,${vexaConnectionId}::uuid,'abc-defg-hij',1,${'b'.repeat(64)})`;
+          await tx.$executeRaw`UPDATE vexa_capture_dispatches SET state='BOUND',provider_meeting_id=321,observation='ADMITTED',settled_at=clock_timestamp() WHERE bot_session_id=${captureBotId}::uuid`;
+        });
+        captureConsent = false;
+        await deliver().expect(401);
+        captureConsent = true;
+        await deliver().expect(204);
+        await deliver().expect(204);
+        const attestations = await pool.query(
+          'SELECT bot_session_id,event_hash FROM vexa_completion_attestations WHERE bot_session_id=$1',
+          [captureBotId],
+        );
+        expect(attestations.rows).toHaveLength(1);
+        expect(JSON.stringify(attestations.rows)).not.toContain(
+          'Private synthetic webhook metadata',
+        );
         const password = 'Synthetic-protected-export-password-482!';
         const hash = await app.get(PasswordHasherService).hash(password);
         await pool.query('UPDATE users SET password_hash=$1 WHERE id=$2', [

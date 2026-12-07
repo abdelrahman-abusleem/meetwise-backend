@@ -30,6 +30,10 @@ import {
   ProtectedAnalysisReviewModule,
   type ProtectedAnalysisReviewConfig,
 } from './modules/meetings/protected-analysis-review.module';
+import {
+  VexaCompletionWebhooksModule,
+  type VexaCompletionWebhookConfig,
+} from './modules/meetings/vexa-completion-webhooks.module';
 import type { WorkerBindingFactory } from '../../../libs/meetings/src/infrastructure/nest/worker-composition.module';
 
 @Module({
@@ -53,6 +57,7 @@ export class ApiModule implements NestModule {
   static registerPhase7(
     exports: WorkerBindingFactory<ProtectedTranscriptHttpConfig>,
     review?: WorkerBindingFactory<ProtectedAnalysisReviewConfig>,
+    vexa?: WorkerBindingFactory<VexaCompletionWebhookConfig>,
   ): DynamicModule {
     return {
       module: ApiModule,
@@ -61,6 +66,7 @@ export class ApiModule implements NestModule {
         ...(review
           ? [ProtectedAnalysisReviewModule.registerAsync(review)]
           : []),
+        ...(vexa ? [VexaCompletionWebhooksModule.registerAsync(vexa)] : []),
       ],
     };
   }

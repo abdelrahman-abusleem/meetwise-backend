@@ -1062,5 +1062,23 @@ model VexaCaptureDispatch {
  @@unique([botSessionId,meetingId],map:"vexa_capture_dispatch_context_key")
  @@unique([connectionId,nativeMeetingId],map:"vexa_capture_native_claim_key")
  @@unique([connectionId,providerMeetingId],map:"vexa_capture_provider_record_key")
+ completion VexaCompletionAttestation?
  @@map("vexa_capture_dispatches")
+}
+
+model VexaCompletionAttestation {
+ botSessionId String @id @map("bot_session_id") @db.Uuid
+ meetingId String @map("meeting_id") @db.Uuid
+ connectionId String @map("connection_id") @db.Uuid
+ providerMeetingId BigInt @map("provider_meeting_id")
+ providerEventId String @map("provider_event_id") @db.VarChar(36)
+ eventHash String @map("event_hash") @db.VarChar(64)
+ admittedAt DateTime @map("admitted_at") @db.Timestamptz(3)
+ departedAt DateTime @map("departed_at") @db.Timestamptz(3)
+ verifiedAt DateTime @default(now()) @map("verified_at") @db.Timestamptz(3)
+ transcriptionProvider String @map("transcription_provider")
+ dispatch VexaCaptureDispatch @relation(fields:[botSessionId,meetingId],references:[botSessionId,meetingId],onDelete:Restrict,onUpdate:NoAction,map:"vexa_completion_dispatch_fkey")
+ @@unique([botSessionId,meetingId],map:"vexa_completion_attestations_bot_session_id_meeting_id_key")
+ @@unique([connectionId,providerEventId],map:"vexa_completion_event_key")
+ @@map("vexa_completion_attestations")
 }
