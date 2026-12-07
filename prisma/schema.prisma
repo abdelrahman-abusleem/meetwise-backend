@@ -830,6 +830,7 @@ model ReviewRevision {
  approvals ApprovalDecision[]
  @@unique([itemId,version])
  @@unique([itemId,version,editorId])
+ content ReviewRevisionContent?
  @@map("review_revisions")
 }
 model ApprovalDecision {
@@ -1033,4 +1034,12 @@ model ReviewRejectionContent {
  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
  rejection ReviewRejection @relation(fields:[rejectionId],references:[id],onDelete:Restrict,onUpdate:NoAction)
  @@map("review_rejection_contents")
+}
+
+model ReviewRevisionContent {
+ revisionId String @id @map("revision_id") @db.Uuid
+ encryptedSnapshot Json @map("encrypted_snapshot")
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ revision ReviewRevision @relation(fields:[revisionId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ @@map("review_revision_contents")
 }

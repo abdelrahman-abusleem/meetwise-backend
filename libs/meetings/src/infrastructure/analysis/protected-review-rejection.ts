@@ -61,7 +61,9 @@ export class ProtectedReviewRejection {
   async reject(input: ProtectedRejectionCommand) {
     if (
       !input ||
-      ![input.itemId, input.actorId, input.meetingId, input.familyId].every(id) ||
+      ![input.itemId, input.actorId, input.meetingId, input.familyId].every(
+        id,
+      ) ||
       !Number.isInteger(input.expectedVersion) ||
       input.expectedVersion < 0 ||
       input.expectedVersion > 2147483647 ||

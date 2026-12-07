@@ -46,6 +46,7 @@ import { PostgresAnalysisOutputContentStore } from '../../../libs/meetings/src/i
 import { PostgresAnalysisOutputAdmission } from '../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-output-admission';
 import { ProtectedReviewContent } from '../../../libs/meetings/src/infrastructure/analysis/protected-review-content';
 import { ReviewRejectionEnvelope } from '../../../libs/meetings/src/infrastructure/analysis/review-rejection-envelope';
+import { ReviewRevisionEnvelope } from '../../../libs/meetings/src/infrastructure/analysis/review-revision-envelope';
 import { ProtectedExecutionAdmission } from '../../../libs/external-actions/src/infrastructure/protected-execution-admission';
 import { BoundIssueProviderRegistry } from '../../../libs/external-actions/src/infrastructure/bound-issue-provider';
 import {
@@ -152,6 +153,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         const userId = randomUUID();
         const approverId = randomUUID();
         const approverEmail = approverId + '@example.invalid';
+        const reviewerId = randomUUID();
+        const reviewerEmail = reviewerId + '@example.invalid';
         const routeId = randomUUID();
         const connectionId = randomUUID();
         const departmentId = randomUUID();
@@ -204,6 +207,9 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           await tx.$executeRaw`INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES(${approverId}::uuid,${approverEmail},'Synthetic approver','MEMBER','unusable',clock_timestamp())`;
           await tx.$executeRaw`INSERT INTO department_memberships(id,department_id,user_id,role) VALUES(${randomUUID()}::uuid,${departmentId}::uuid,${approverId}::uuid,'MEMBER')`;
           await tx.$executeRaw`INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES(${meetingId}::uuid,${approverId}::uuid,'APPROVER',true)`;
+          await tx.$executeRaw`INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES(${reviewerId}::uuid,${reviewerEmail},'Synthetic reviewer','MEMBER','unusable',clock_timestamp())`;
+          await tx.$executeRaw`INSERT INTO department_memberships(id,department_id,user_id,role) VALUES(${randomUUID()}::uuid,${departmentId}::uuid,${reviewerId}::uuid,'MEMBER')`;
+          await tx.$executeRaw`INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES(${meetingId}::uuid,${reviewerId}::uuid,'REVIEWER',true)`;
           await tx.$executeRaw`INSERT INTO external_execution_routes(id,department_id,connection_id,destination,target_key,enabled) VALUES(${routeId}::uuid,${departmentId}::uuid,${connectionId}::uuid,'github','fixture/repo',true)`;
           await tx.$executeRaw`INSERT INTO bot_sessions(id,meeting_id,schedule_version) VALUES(${botId}::uuid,${meetingId}::uuid,0)`;
           await tx.$executeRaw`INSERT INTO transcript_inbox(id,meeting_id,bot_session_id,provider,provider_event_id,verified_at,verifier_version,encrypted_event,created_at) VALUES(${eventId}::uuid,${meetingId}::uuid,${botId}::uuid,'synthetic',${eventId},clock_timestamp(),'test',${JSON.stringify(encrypted)}::jsonb,clock_timestamp()-INTERVAL '1 second')`;
@@ -342,10 +348,18 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
             },
           },
         );
+        const revisionEnvelope = new ReviewRevisionEnvelope(
+          {
+            activeVersion: () => 'test-revision',
+            keyFor: () => Buffer.alloc(32, 78),
+          },
+          32768,
+        );
         const protectedReviewContent = new ProtectedReviewContent(
           reviewContentStore,
           reviewResolver,
           Buffer.alloc(32, 75),
+          revisionEnvelope,
         );
         const config = {
           runner,
@@ -389,6 +403,18 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
                 useFactory: () => ({
                   runner,
                   content: protectedReviewContent,
+                  edit: {
+                    envelope: revisionEnvelope,
+                    maxTextBytes: 4096,
+                    validation: {
+                      validate: (_read, original, proposed) =>
+                        Promise.resolve(
+                          original.kind === 'ACTION_ITEM' &&
+                            proposed.title.startsWith(marker) &&
+                            proposed.body === marker,
+                        ),
+                    },
+                  },
                   rejection: {
                     envelope: new ReviewRejectionEnvelope(
                       {
@@ -403,7 +429,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
                     authorize: (_read, context) =>
                       Promise.resolve(
                         reviewAllowed &&
-                          context.actorId === approverId &&
+                          (context.actorId === approverId ||
+                            context.actorId === reviewerId) &&
                           context.meetingId === meetingId,
                       ),
                     duplicateComplete: () => Promise.resolve(duplicateComplete),
@@ -430,6 +457,10 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         await pool.query('UPDATE users SET password_hash=$1 WHERE id=$2', [
           hash,
           approverId,
+        ]);
+        await pool.query('UPDATE users SET password_hash=$1 WHERE id=$2', [
+          hash,
+          reviewerId,
         ]);
         const origin = 'http://127.0.0.1:1';
         const login = await request(server)
@@ -544,7 +575,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
               title: string;
               body: string;
             };
-            expect(body.title).toBe(marker + ' action');
+            expect(body.title).toBe(marker + ' revised twice');
             expect(body.body).toMatch(
               /^synthetic protected transcript\n\nmeetwise-execution:[a-f0-9]{64}$/,
             );
@@ -954,9 +985,14 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           if (title === marker + ' action') actionId = id;
           if (title === marker + ' rejected') rejectedId = id;
         }
-        if (!actionId || !rejectedId) throw new Error('Review fixtures missing');
+        if (!actionId || !rejectedId)
+          throw new Error('Review fixtures missing');
         const rejectUrl =
-          '/meetings/' + meetingId + '/analysis/items/' + rejectedId + '/reject';
+          '/meetings/' +
+          meetingId +
+          '/analysis/items/' +
+          rejectedId +
+          '/reject';
         const reject = (reason: string, expectedVersion = 0) =>
           request(server)
             .post(rejectUrl)
@@ -983,6 +1019,63 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         expect(JSON.stringify(reasons.rows)).not.toContain(rejectionReason);
         const actionUrl =
           '/meetings/' + meetingId + '/analysis/items/' + actionId + '/approve';
+        const reviewerLogin = await request(server)
+          .post('/auth/login')
+          .set('Origin', origin)
+          .send({ email: reviewerEmail, password })
+          .expect(200);
+        const reviewerValues: unknown = reviewerLogin.headers['set-cookie'];
+        if (
+          !Array.isArray(reviewerValues) ||
+          !reviewerValues.every((value) => typeof value === 'string')
+        )
+          throw new Error('Synthetic reviewer cookies unavailable');
+        const reviewerCookies = reviewerValues.map(
+          (value: string) => value.split(';')[0],
+        );
+        const editUrl = actionUrl.slice(0, -'/approve'.length) + '/edit';
+        const edit = (
+          title: string,
+          expectedVersion: number,
+          body = marker,
+        ) =>
+          request(server)
+            .post(editUrl)
+            .set('Cookie', reviewerCookies)
+            .set('Origin', origin)
+            .send({ title, body, expectedVersion });
+        await authenticated
+          .post(editUrl)
+          .send({ title: marker, body: marker, expectedVersion: 0 })
+          .expect(404);
+        await edit('invalid title', 0).expect(409);
+        await edit(marker + ' revised', 1).expect(409);
+        const firstEdit = await edit(marker + ' revised', 0).expect(200);
+        expect(firstEdit.body).toMatchObject({ itemId: actionId, version: 1 });
+        await edit(marker + ' revised twice', 0).expect(409);
+        await edit(marker + ' revised twice', 1).expect(200);
+        const revised = await request(server)
+          .get(actionUrl.slice(0, -'/approve'.length))
+          .set('Cookie', approverCookies)
+          .expect(200);
+        expect(revised.body).toMatchObject({
+          version: 2,
+          title: marker + ' revised twice',
+          body: marker,
+          evidence: [{ segmentId, quote: marker }],
+        });
+        const revisions = await pool.query(
+          'SELECT encrypted_snapshot FROM review_revision_contents',
+        );
+        expect(revisions.rows).toHaveLength(2);
+        expect(JSON.stringify(revisions.rows)).not.toContain(marker);
+        await request(server)
+          .post(actionUrl)
+          .set('Cookie', reviewerCookies)
+          .set('Origin', origin)
+          .set('Idempotency-Key', randomUUID())
+          .send({ choice: 'CREATE_NEW', expectedVersion: 2, routeId })
+          .expect(404);
         const externalKey = randomUUID();
         const approveExternal = () =>
           request(server)
@@ -990,8 +1083,9 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
             .set('Cookie', approverCookies)
             .set('Origin', origin)
             .set('Idempotency-Key', externalKey)
-            .send({ choice: 'CREATE_NEW', expectedVersion: 0, routeId });
+            .send({ choice: 'CREATE_NEW', expectedVersion: 2, routeId });
         const externalApproval = await approveExternal().expect(200);
+        await edit(marker + ' after approval', 2).expect(409);
         const executionId = (externalApproval.body as { executionId: string })
           .executionId;
         expect(executionId).toMatch(/^[a-f0-9-]{36}$/);
