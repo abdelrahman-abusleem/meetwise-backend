@@ -2,7 +2,7 @@
 
 MeetWise is a self-hosted meeting-to-action backend for a single organization. It brings meeting records, transcript provenance, structured analysis, human review and destination-specific actions into one scoped workflow.
 
-**Current status: backend source with offline validation.** Database, Redis, email, live meeting capture and external-provider runtime verification remain pending.
+**Current status: Phase 1–7 implementation candidate.** Hosted verification has exercised PostgreSQL, Redis, HTTP and worker integration on disposable fixtures. The latest candidate still requires a green verification run, independent acceptance, deployment configuration, and separately authorized live provider tests.
 
 ## What it solves
 
@@ -81,6 +81,29 @@ npm run start:worker:dev
 
 First-owner setup and owner recovery have separate CLI entry points, `npm run setup:token` and `npm run owner:recovery`. They require their built applications, configured database and explicit operator authorization; they are not offline smoke commands.
 
+## Local installation and database backup
+
+For a new disposable development installation, create the private environment file with an explicitly chosen password-reset TTL in seconds:
+
+```bash
+npm run init:local-env -- --password-reset-ttl YOUR_APPROVED_SECONDS
+docker compose -f docker-compose.dev.yml up --build
+```
+
+The initializer refuses to overwrite an existing .env and generates independent secrets. It does not start services. Choose the TTL rather than relying on an invented product default. Review SMTP and origin settings before startup. The Compose API is loopback-only; the worker and API wait for a successful migration service, rather than both running migrations concurrently. This is a development stack, not a production TLS/reverse-proxy installer.
+
+For a database-only backup of the explicitly identified local Compose PostgreSQL container, use its full 64-character container ID. Run from a private directory on encrypted storage:
+
+```bash
+node scripts/local-postgres-backup.cjs backup FULL_CONTAINER_ID ./new-private-backup
+node scripts/local-postgres-backup.cjs verify ./new-private-backup
+node scripts/local-postgres-backup.cjs rehearse FULL_CONTAINER_ID ./new-private-backup --synthetic-only
+```
+
+The tool never overwrites a bundle, validates the custom-format archive using pg_restore, records a SHA-256 checksum, and restores only into a new randomized rehearsal database. The rehearsal requires a synthetic data set; it never activates a restored database or drops the original. A failed backup can leave an incomplete directory and a failed rehearsal can leave a new scratch database for explicit operator cleanup. A checksum detects accidental corruption, not malicious tampering. Database backups contain sensitive data even when some application columns are encrypted; protect access and separately back up the actual encryption keyring, export object storage and required private configuration. No retention interval or automatic removal is assumed.
+
+**Do not use this rehearsal command to recover live data.** Production recovery must first enter restore quarantine, validate keys, replay the authoritative external deletion journal, and check retention decisions before opening API/worker access. Those gates remain incomplete.
+
 ## Offline validation
 
 ```bash
@@ -97,7 +120,7 @@ Additional strict feature typechecks are listed in `package.json`. Builds requir
 
 `node --test test/infrastructure/` runs local test-runner, contract and source-tree checks. Python offline tests can be run with `python -B -m unittest discover -s scripts -p 'test_s1_quality_*.py'` and `python -B -m unittest discover -s deploy/s1 -p test_toolkit.py`.
 
-`npm run test:integration` and `npm run test:e2e` require explicitly authorized disposable PostgreSQL/Redis fixtures. They remain pending for this source snapshot. GitHub Actions verification also remains pending while workflow files are temporarily excluded from the published tree.
+`npm run test:integration` and `npm run test:e2e` require explicitly authorized disposable PostgreSQL/Redis fixtures. They run in the separate verification branch via the Phase 7 workflow. A green older run does not establish acceptance of the current commit.
 
 ## API documentation
 
@@ -105,14 +128,14 @@ The API configures Swagger UI at `/docs` and its document at `/docs-json` outsid
 
 ## Limitations and publication policy
 
-- No current database-backed or end-to-end runtime verification is claimed.
-- Migration SQL is prepared source, not evidence of applied migrations.
+- Database-backed synthetic verification exists; full acceptance of the current commit is pending.
+- Migrations have been exercised on disposable fixtures; never apply them blindly to an existing installation.
 - Live meeting capture, transcription quality, real email and external-provider actions remain unverified or gated.
 - Export source selection, current content-purpose authorization, expiry configuration and final download bindings are incomplete.
 - Complete API/worker composition, recovery validation and retention policies remain outstanding.
-- Hosted CI and database-backed acceptance remain pending.
+- Current hosted verification and final acceptance remain distinct release gates.
 
-Export request persistence still needs immutable source selections, current-purpose authorization, explicit expiry inputs and atomic final download auditing. Export generation needs an authorized resolver for encrypted transcript/item references. Analysis approval snapshots, durable reset-delivery recovery, remaining API/worker bindings and full Phase 7 acceptance require further work.
+Protected transcript export, encrypted analysis outputs, approval snapshots, review revisions, execution adapters and Vexa capture candidates have concrete opt-in bindings. Production policy/key/provider configuration, other export source types, durable recovery, calendar/meeting lifecycle integration and full Phase 7 acceptance still require work.
 
 The product-license activation implementation and key-path configuration have been removed. The historical `License` model, enums and migration sources remain to preserve existing-data upgrade compatibility. No destructive migration is included.
 

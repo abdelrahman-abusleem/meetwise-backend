@@ -43,6 +43,7 @@
     "test:security:prisma": "node --test test/security/prisma-advisory.test.cjs",
     "build:bootstrap": "nest build bootstrap",
     "typecheck:bootstrap": "tsc -p apps/bootstrap/tsconfig.app.json --noEmit",
+    "init:local-env": "node scripts/init-local-env.cjs",
     "setup:token": "node dist/apps/bootstrap/main.js",
     "build:recovery": "nest build recovery",
     "typecheck:recovery": "tsc -p apps/recovery/tsconfig.app.json --noEmit",
