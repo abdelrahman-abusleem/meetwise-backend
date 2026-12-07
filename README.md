@@ -1,96 +1,100 @@
 # MeetWise Backend
 
-MeetWise is a self-hosted meeting-to-action backend for a single organization. It brings meeting records, transcript provenance, structured analysis, human review and destination-specific actions into one scoped workflow.
+MeetWise is a self-hosted backend that turns a meeting into reviewed, traceable actions. It keeps the meeting record, the transcript it came from, the analysis derived from that transcript, and the human approval that turns an item into an action, all in one scoped workflow. It is meant to run on one organization's own infrastructure.
 
-**Current status: Phase 1–7 implementation candidate.** Hosted verification has exercised PostgreSQL, Redis, HTTP and worker integration on disposable fixtures. The latest candidate still requires a green verification run, independent acceptance, deployment configuration, and separately authorized live provider tests.
+**Status:** Phase 1–7 implementation candidate. Hosted CI has verified the API, worker, PostgreSQL and Redis on disposable fixtures. Live-provider acceptance and production configuration remain incomplete. See [What is verified](#what-is-verified) and [Known gaps](#known-gaps).
 
-## What it solves
+## Why it exists
 
-Meeting notes lose context when they become tasks or sales follow-ups. MeetWise keeps source evidence, revision history and approval boundaries attached to proposed actions. Transcript and model output remain untrusted; administrative access does not automatically grant private-content access or permission to execute an external action.
+A task that comes out of a meeting usually loses its context the moment it is created. The ticket has no link to the sentence that produced it, no record of who approved it, and no way to tell whether the extraction ran against the current transcript revision.
 
-## Implemented source capabilities
+MeetWise keeps that chain: transcript revision, extracted item, evidence, review decision, execution attempt. Transcripts and model output are treated as untrusted input. Administrative access does not by itself grant access to private meeting content, and it does not grant permission to act in an external system.
 
-| Area                    | Source scope                                                                                                                                                                              |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Setup and identity      | First-owner bootstrap, license-independent setup, canonical system and department roles, scoped memberships and configuration boundaries.                                                 |
-| Authentication          | Per-device refresh-session families, token rotation, replay revocation, logout, password-reset protections and a separate owner-recovery CLI.                                             |
-| Meetings                | Scoped creation, metadata access, cancellation and lifecycle policies, assignment and transfer rules.                                                                                     |
-| Capture and evidence    | Scheduling/capture policies, encrypted transcript envelopes, revision membership, ingestion receipts and evidence-source constraints.                                                     |
-| Analysis and review     | Analysis-run state and repair limits, item review/approval policies and prepared item/evidence persistence sources.                                                                       |
-| Asynchronous processing | Outbox and notification repositories, delivery/recovery policies, queue-facing adapters and controlled composition tests.                                                                 |
-| External actions        | Destination-scoped execution identities, attempt/lease fencing and unknown-effect reconciliation policies.                                                                                |
-| Export                  | JSON/CSV rendering, private local-object storage, export request/download-audit schema sources and settled-state guards. Full source selection and authorization bindings remain pending. |
+## What the code does today
 
-These capabilities have different integration depths. Much of the meeting-to-action pipeline is library/application source. API route and worker registration remain incomplete for some components.
+The layers have different depth. Each item below is source code in this repository, not a promise of a running feature.
 
-## Technology
+- **Setup and identity.** First-owner bootstrap, a setup wizard with drafts and activation, canonical system roles, and department memberships scoped to a department.
+- **Authentication.** Cookie-based access tokens, Argon2 password hashing, per-device refresh session families, password change and reset, account activation by invite, administrative reset, and a separate owner-recovery CLI.
+- **Meetings.** Creation with scope and visibility policies, read by id, manual scheduling and rescheduling with versioned revisions, cancellation requests and decisions, assignment and transfer policies, and lifecycle and membership-expiry rules.
+- **Capture and transcripts.** Capture session policy, an opt-in Vexa gateway with durable dispatch claims and signed completion receipts, transcript ingestion with inbox receipts, segment revisions and encrypted transcript storage.
+- **Analysis and review.** Analysis run state with claim, repair and settle outcomes, analysis items with evidence records, duplicate-candidate review, and item review with approve, edit and reject policies. An opt-in Gemini adapter and protected review APIs connect extraction, encrypted evidence, edit/reject, approval and signed bulk confirmation.
+- **Asynchronous work.** A Postgres outbox and inbox with durable receipts, a BullMQ publisher, notification creation and delivery with retry scheduling and stuck-delivery recovery, and an SMTP adapter.
+- **External actions.** A dispatch state machine with lease fencing, attempt tracking, unknown-outcome reconciliation policies and opt-in GitHub/Jira creation adapters.
+- **Export.** Protected transcript export requests, JSON and CSV rendering, encrypted local object storage, download auditing and a generation worker.
 
-- Node.js 24 and TypeScript 5.9.
-- NestJS 11 API, worker and command-line applications.
-- Prisma 7.10.1 with PostgreSQL schema and migration sources.
-- BullMQ 5 and ioredis for queue infrastructure.
-- Cookie-based JWT authentication, Argon2 password hashing and validated DTOs.
-- Nodemailer transport source, with real delivery unverified.
-- Jest, Node's test runner and Python offline tooling.
+## Engineering decisions worth reading
 
-The lockfile is authoritative for dependency versions. No paid provider or hosted service is required to inspect the code or run the pure offline test suites.
+**Transcripts are encrypted per record, with the binding in the associated data.** `libs/meetings/src/infrastructure/transcript-envelope.ts` seals each record with a fresh AES-256-GCM data key, wraps that key with a versioned key-encryption key, and binds the ciphertext to the record id, purpose, meeting id and bot session id. A sealed record cannot be moved to another meeting or reused for another purpose without failing authentication, and key rotation is a key-version change rather than a re-encryption of the corpus.
 
-## Architecture
+**An external action can end in UNKNOWN, and that is a state, not an error.** `libs/external-actions/src/domain/external-execution.policy.ts` models dispatch as `PENDING → DISPATCHING → SUCCEEDED | RETRYABLE_FAILED | PERMANENT_FAILED | UNKNOWN`. A dispatch whose outcome was never confirmed is parked in `UNKNOWN` and can only leave it through an explicit resolve command that records what was found, or through manual resolution. The code refuses to retry a call that might already have happened.
 
-HTTP controllers handle transport concerns; application services coordinate use cases; domain policies hold state and authorization invariants. Infrastructure adapters implement persistence, queue, storage and provider boundaries through explicit contracts.
+**Approval is bound to evidence and version.** `libs/meetings/src/domain/analysis-review.policy.ts` will only approve an item when the reviewer is authorized, access is verified, evidence is valid, the item version matches the one the reviewer saw, and the review revision is recorded. The approved snapshot is then immutable.
 
-PostgreSQL is the intended source of truth. Outbox publication and queue delivery are at least once, so consumers need durable receipts and reconciliation. Provider calls must stay outside short database transactions. Domain and application code depend on focused ports, with NestJS providers composing the infrastructure adapters.
+**Refresh tokens are single-use per device family.** `apps/api/src/modules/auth/services/session-family.service.ts` rotates the stored hash under a row lock and revokes the whole family when a refresh token that does not match the stored hash is presented. A stolen token that is used after the real client rotated it kills the session instead of extending it.
+
+**Outbox instead of queue writes inside a request.** Domain events are committed to Postgres with the state change and published to BullMQ afterwards, with inbox receipts on the consumer side. Delivery is at least once, so every consumer has to be idempotent, and stuck deliveries are recovered rather than assumed lost.
+
+**Cookie auth comes with an origin guard.** `AuthOriginGuard` rejects state-changing requests whose `Origin` header is not the configured `WEB_APP_URL`, because the session cookie would otherwise be sent by any site.
+
+## Stack
+
+- Node.js 24, TypeScript 5.9, NestJS 11 for the API, worker, bootstrap and recovery apps
+- PostgreSQL 17 with Prisma 7.10
+- Redis 7 with BullMQ 5 and ioredis for queues and retries
+- Argon2 for password hashing, `node:crypto` for transcript envelopes
+- Swagger for the API surface, Jest and `node:test` for tests
+
+## Layout
 
 ```text
-apps/api/          HTTP API and feature modules
-apps/worker/       Worker entry point and processors
-apps/bootstrap/    First-owner bootstrap CLI
-apps/recovery/     Owner-recovery CLI
-libs/meetings/     Meeting, transcript, analysis, notification and export logic
-libs/external-actions/  Execution policies and application services
-libs/security/     Shared security controls
-libs/infrastructure/  Configuration, database, Redis, health and queue support
-prisma/            Schema and immutable migration sources
-contracts/         Proposed and implemented API contract sections
-test/              Offline, security, integration and E2E test infrastructure
-scripts/           Contract validation and transcription-quality utilities
+apps/api/               HTTP API and feature modules (auth, onboarding, departments, meetings, settings)
+apps/worker/            Worker entry point and processors (auth, system, transcript)
+apps/bootstrap/         First-owner bootstrap CLI
+apps/recovery/          Owner-recovery CLI
+libs/meetings/          Meeting, capture, transcript, analysis, review, notification and export logic
+libs/external-actions/  Dispatch policy, execution service and provider port
+libs/security/          Password reset token service and CLI scripts
+libs/infrastructure/    Config, database, Redis, queue, mail and health
+prisma/                 Schema and migration sources
+contracts/openapi.yaml  Design contract; each operation declares its own status
+test/                   Offline, security, integration and E2E harnesses
+deployment/docker/      Development Dockerfiles
 ```
 
-## Local development
+## Run it
 
-Use Node.js 24 and npm. PostgreSQL and Redis are required for an actual API/worker runtime. Python 3 is needed for the optional contract and transcription-quality tools.
+Prerequisites: Node.js 24 and npm. PostgreSQL 17 and Redis 7 are needed for the API and worker to run. Docker is optional.
 
 ```bash
-git clone https://github.com/abdelrahman-abusleem/meetwise-backend.git
-cd meetwise-backend
-npm ci --ignore-scripts
+npm ci
+npx prisma generate
 ```
 
-The lockfile records dependency versions. A fresh dependency installation was not performed for this source review. Native dependencies may require platform-specific setup.
+`prisma generate` has to run before anything imports the database layer, including the offline tests. The generated client is intentionally not committed.
 
-Copy `.env.example` to a private local `.env` and replace every placeholder. Use separate random access-token, refresh-token and password-reset secrets. Never commit credentials, private keys or database dumps.
-
-Prisma uses `prisma.config.ts` for its datasource configuration. Generated client files are intentionally untracked. The publication checks used an existing local client; clean-clone client generation and database initialization remain prerequisites for runtime development and were not executed here. Do not apply migration sources blindly to an existing installation.
-
-After those runtime prerequisites are prepared in an authorized environment:
+### Offline checks (no database, no Redis)
 
 ```bash
-npm run start:dev
-npm run start:worker:dev
+npm run test:meetings
+npm test -- --runInBand
+npm run test:security
+npm run typecheck
+npm run lint
+npm run schema:validate:offline
+npm run build
 ```
 
-First-owner setup and owner recovery have separate CLI entry points, `npm run setup:token` and `npm run owner:recovery`. They require their built applications, configured database and explicit operator authorization; they are not offline smoke commands.
-
-## Local installation and database backup
-
-For a new disposable development installation, create the private environment file with an explicitly chosen password-reset TTL in seconds:
+### Full stack in Docker
 
 ```bash
 npm run init:local-env -- --password-reset-ttl YOUR_APPROVED_SECONDS
 docker compose -f docker-compose.dev.yml up --build
 ```
 
-The initializer refuses to overwrite an existing .env and generates independent secrets. It does not start services. Choose the TTL rather than relying on an invented product default. Review SMTP and origin settings before startup. The Compose API is loopback-only; the worker and API wait for a successful migration service, rather than both running migrations concurrently. This is a development stack, not a production TLS/reverse-proxy installer.
+The initializer creates a new private `.env` with independent secrets and refuses to overwrite an existing file. Choose the TTL explicitly and review SMTP and origin settings. The compose file starts PostgreSQL 17 on `127.0.0.1:6000`, Redis 7 on `127.0.0.1:6379`, the API on `127.0.0.1:3000`, and the worker. A separate migration service must succeed before API and worker startup. Swagger UI is at `/docs` outside production, and health checks are at `/health/live` and `/health/ready`.
+
+### Database backup and synthetic restore rehearsal
 
 For a database-only backup of the explicitly identified local Compose PostgreSQL container, use its full 64-character container ID. Run from a private directory on encrypted storage:
 
@@ -104,51 +108,61 @@ The tool never overwrites a bundle, validates the custom-format archive using pg
 
 **Do not use this rehearsal command to recover live data.** Production recovery must first enter restore quarantine, validate keys, replay the authoritative external deletion journal, and check retention decisions before opening API/worker access. Those gates remain incomplete.
 
-## Offline validation
+### Running without Docker
+
+Start PostgreSQL and Redis yourself, point `DATABASE_URL`, `REDIS_HOST` and `REDIS_PORT` at them, then:
 
 ```bash
-npm run test:meetings
-npm test -- --runInBand --no-cache
-npm run test:security
-npm run typecheck
-npm run lint
-npm run schema:validate:offline
-npm run build
+npx prisma migrate deploy
+npm run start:dev          # API
+npm run start:worker:dev   # worker, separate process
 ```
 
-Additional strict feature typechecks are listed in `package.json`. Builds require an available compatible generated client. The schema-validation command uses a separate configuration without a datasource, environment loading or generation hooks.
+### First owner and recovery
 
-`node --test test/infrastructure/` runs local test-runner, contract and source-tree checks. Python offline tests can be run with `python -B -m unittest discover -s scripts -p 'test_s1_quality_*.py'` and `python -B -m unittest discover -s deploy/s1 -p test_toolkit.py`.
+```bash
+npm run build
+npm run setup:token        # first-owner bootstrap, needs a migrated database
+npm run owner:recovery     # owner recovery, same requirement
+```
 
-`npm run test:integration` and `npm run test:e2e` require explicitly authorized disposable PostgreSQL/Redis fixtures. They run in the separate verification branch via the Phase 7 workflow. A green older run does not establish acceptance of the current commit.
+Both are operator commands, not smoke tests. They refuse to run without the built apps and a configured database.
 
-## API documentation
+### Configuration
 
-The API configures Swagger UI at `/docs` and its document at `/docs-json` outside production mode. An actual running, configured API is required. `contracts/openapi.yaml` also contains proposed sections; a documented path is not proof that the complete feature is registered or operational.
+`.env.example` lists every variable. The ones without which nothing starts:
 
-## Limitations and publication policy
+| Variable | Notes |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string |
+| `REDIS_HOST`, `REDIS_PORT` | Redis endpoint used by BullMQ and health checks |
+| `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `PASSWORD_RESET_SECRET` | Must be set, must differ from each other; blank values fail validation |
+| `WEB_APP_URL` | Trusted origin for cookie-authenticated writes |
+| `SMTP_*` | Outgoing mail for notifications and invitations |
 
-- Database-backed synthetic verification exists; full acceptance of the current commit is pending.
-- Migrations have been exercised on disposable fixtures; never apply them blindly to an existing installation.
-- Live meeting capture, transcription quality, real email and external-provider actions remain unverified or gated.
-- Export source selection, current content-purpose authorization, expiry configuration and final download bindings are incomplete.
-- Complete API/worker composition, recovery validation and retention policies remain outstanding.
-- Current hosted verification and final acceptance remain distinct release gates.
+## What is verified
 
-Protected transcript export, encrypted analysis outputs, approval snapshots, review revisions, execution adapters and Vexa capture candidates have concrete opt-in bindings. Production policy/key/provider configuration, other export source types, durable recovery, calendar/meeting lifecycle integration and full Phase 7 acceptance still require work.
+[Hosted verification run 47766179660](https://github.com/abdelrahman-abusleem/meetwise-backend/actions/runs/47766179660) passed on implementation commit `9411a56e7478` using disposable fixtures.
 
-The product-license activation implementation and key-path configuration have been removed. The historical `License` model, enums and migration sources remain to preserve existing-data upgrade compatibility. No destructive migration is included.
+| Check | Result |
+| --- | --- |
+| PostgreSQL / Redis HTTP E2E | 268 tests across 19 suites passed |
+| Jest | 262 tests across 25 suites passed |
+| Security integration | 26 tests across 4 suites passed |
+| Schema, client generation, lint, strict typechecks and build | Passed |
+| Meetings, security, persistence, infrastructure and embedded PostgreSQL | Passed |
 
-The dependency audit reported 18 moderate and two low affected packages, with zero high or critical findings. It exited nonzero. These findings include tooling dependency chains and Nodemailer address parsing and remain open.
+The workflow lives on the separate verification branch. These are synthetic acceptance checks, not evidence of real provider operations.
 
-## Development infrastructure
+## Known gaps
 
-`deployment/docker/` and `docker-compose.dev.yml` provide development containers. Their commands include database services, client generation and migrations and require separate operator authorization before use. They were inspected as source and have not been executed for this snapshot.
-
-`deploy/s1/` contains a pinned, test-only Vexa/STT preparation toolkit and local safety tests. Its lockfile describes immutable artifact inputs. The toolkit can perform downloads and infrastructure operations when explicitly invoked, so inspect its command and target safeguards before use. Public source contains no host identity, meeting URLs or credentials. Live Vexa and transcription acceptance remain gated.
-
-Internal documentation, agent tooling, and workflow definitions are maintained locally and temporarily excluded from the public tree. This README contains the public development and implementation-status information.
+- Production startup composition, consent and retention authorities, real credentials and key management remain incomplete; opt-in modules are not enabled by default.
+- Vexa live capture, stop/reconciliation and safe recurring-link reuse require additional implementation and a separately authorized live trial.
+- Google Calendar integration, recurring meeting series and remaining management/lifecycle routes are not complete.
+- Real Gemini, GitHub, Jira and SMTP provider calls have not been verified in a live acceptance run.
+- The local installer and database-only backup rehearsal are development tools; production restore quarantine, deletion-journal replay, key/object recovery and retention policy are not complete.
+- Phase 1–7 final acceptance has not been signed off. Passing CI and merging this candidate do not waive these gates.
 
 ## License
 
-No repository license file is included, and `package.json` is marked `UNLICENSED`. This snapshot does not claim an open-source license grant.
+No license file is included. Until one is added, the default is all rights reserved.
