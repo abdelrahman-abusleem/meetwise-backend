@@ -57,7 +57,9 @@ function one(rows: readonly unknown[]): Record<string, unknown> | null {
 function readonly(tx: AnalysisRunSqlClient): Read {
   return { $queryRaw: (q, ...v) => tx.$queryRaw(q, ...v) };
 }
-function startIdentity(input: BotJoinDispatchPayload): VexaStartIdentity | null {
+function startIdentity(
+  input: BotJoinDispatchPayload,
+): VexaStartIdentity | null {
   const nativeMeetingId = vexaNativeMeetingId(input?.joinUrl);
   if (
     !input ||
@@ -190,7 +192,9 @@ export class PostgresVexaCaptureAdmission implements VexaCaptureAdmission {
         result.session.attempt !== identity.attempt ||
         result.session.nativeMeetingId !== identity.nativeMeetingId ||
         !positive(result.session.providerMeetingId, Number.MAX_SAFE_INTEGER) ||
-        !['JOINING', 'WAITING_FOR_HOST', 'ADMITTED'].includes(result.observation)
+        !['JOINING', 'WAITING_FOR_HOST', 'ADMITTED'].includes(
+          result.observation,
+        )
       )
         throw new Error(INVALID);
       providerId = result.session.providerMeetingId;

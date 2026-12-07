@@ -144,7 +144,7 @@ export class VexaCompletedCaptureImporter {
     const seen = new Set<string>();
     const result: VexaSegmentCandidate[] = [];
     let total = 0;
-    for (const value of segments) {
+    for (const value of segments as readonly VexaSegmentCandidate[]) {
       if (
         !value ||
         !text(value.providerSegmentId, 256) ||
