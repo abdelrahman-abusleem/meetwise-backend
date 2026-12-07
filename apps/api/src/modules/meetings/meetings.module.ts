@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { DatabaseModule } from '@meetwise/infrastructure/database';
 import { AuthModule } from '../auth/auth.module';
 import { MeetingsController } from './meetings.controller';
+import { MeetingSchedulingController } from './meeting-scheduling.controller';
+import { MeetingSchedulingService } from './meeting-scheduling.service';
 import { MeetingCreateService } from './meeting-create.service';
 import { MeetingCreateStore } from './meeting-create.store';
 import { MeetingReadService } from './meeting-read.service';
@@ -13,11 +15,16 @@ import { CancellationDecisionStore } from './cancellation-decision.store';
 
 @Module({
   imports: [DatabaseModule, AuthModule],
-  controllers: [MeetingsController, CancellationDecisionsController],
+  controllers: [
+    MeetingsController,
+    CancellationDecisionsController,
+    MeetingSchedulingController,
+  ],
   providers: [
     MeetingCreateService,
     MeetingCreateStore,
     MeetingReadService,
+    MeetingSchedulingService,
     CancellationRequestService,
     CancellationRequestStore,
     CancellationDecisionService,

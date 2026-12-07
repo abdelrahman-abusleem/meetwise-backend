@@ -136,6 +136,7 @@ model User {
   meetingAccess MeetingAccess[]
   meetingCreateRequests MeetingCreateRequest[]
   meetingCreationAudit MeetingCreationAudit[]
+  meetingScheduleRevisions MeetingScheduleRevision[]
   cancellationRequests CancellationRequest[]
   cancellationSubmissions CancellationSubmission[]
   cancellationRequestAudit CancellationRequestAudit[]
@@ -427,6 +428,7 @@ model Meeting {
   managerAccess MeetingAccess @relation("AssignedManagerAccess", fields:[id,meetingAdminId], references:[meetingId,userId], onDelete:NoAction,onUpdate:NoAction)
   requests MeetingCreateRequest[]
   creationAudit MeetingCreationAudit[]
+  scheduleRevisions MeetingScheduleRevision[]
   cancellationRequests CancellationRequest[]
   botSessions BotSession[]
   transcriptInbox TranscriptInbox[]
@@ -1081,4 +1083,22 @@ model VexaCompletionAttestation {
  @@unique([botSessionId,meetingId],map:"vexa_completion_attestations_bot_session_id_meeting_id_key")
  @@unique([connectionId,providerEventId],map:"vexa_completion_event_key")
  @@map("vexa_completion_attestations")
+}
+
+model MeetingScheduleRevision {
+ id String @id @db.Uuid
+ meetingId String @map("meeting_id") @db.Uuid
+ actorId String @map("actor_id") @db.Uuid
+ command String
+ version Int
+ scheduleVersion Int @map("schedule_version")
+ scheduledAt DateTime @map("scheduled_at") @db.Timestamptz(3)
+ keyHash String @map("key_hash") @db.VarChar(64)
+ payloadHash String @map("payload_hash") @db.VarChar(64)
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ meeting Meeting @relation(fields:[meetingId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ actor User @relation(fields:[actorId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ @@unique([actorId,keyHash],map:"meeting_schedule_revision_actor_key")
+ @@unique([meetingId,scheduleVersion],map:"meeting_schedule_revision_generation_key")
+ @@map("meeting_schedule_revisions")
 }
