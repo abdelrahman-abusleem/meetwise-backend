@@ -213,11 +213,14 @@ export class VexaCompletedCaptureImporter {
               s.schedule_version AS "sessionVersion",d.schedule_version AS "dispatchVersion"
             FROM meetings m JOIN bot_sessions s ON s.meeting_id=m.id
             JOIN vexa_capture_dispatches d ON d.bot_session_id=s.id AND d.meeting_id=m.id
+            JOIN vexa_completion_attestations c ON c.bot_session_id=d.bot_session_id
+              AND c.meeting_id=d.meeting_id AND c.connection_id=d.connection_id
+              AND c.provider_meeting_id=d.provider_meeting_id
             WHERE m.id=${session.meetingId}::uuid AND s.id=${session.botSessionId}::uuid
               AND d.state='BOUND' AND d.connection_id=${this.connectionId}::uuid
               AND d.provider_meeting_id=${session.providerMeetingId}::bigint
               AND d.native_meeting_id=${session.nativeMeetingId} AND d.attempt=${session.attempt}
-            FOR UPDATE OF m,s,d
+            FOR UPDATE OF m,s,d,c
           `,
         );
         if (

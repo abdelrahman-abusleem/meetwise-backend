@@ -3751,6 +3751,48 @@ test('Vexa final capture imports encrypted ordered events atomically and refuses
       await tx.query("INSERT INTO vexa_capture_dispatches(bot_session_id,meeting_id,schedule_version,connection_id,native_meeting_id,attempt,request_hash) VALUES($1,$2,1,$3,$4,1,$5)",[botSessionId,meetingId,connectionId,session.nativeMeetingId,hash]);
       await tx.query("UPDATE vexa_capture_dispatches SET state='BOUND',provider_meeting_id=321,observation='JOINING',settled_at=clock_timestamp() WHERE bot_session_id=$1",[botSessionId]);
     });
+    const {createHmac}=require('node:crypto');
+    const {VexaWebhookSignatureVerifier}=require('../../libs/meetings/src/infrastructure/capture/vexa-webhook-signature.ts');
+    const {PostgresVexaCompletionAttestation}=require('../../libs/meetings/src/infrastructure/capture/postgres-vexa-completion-attestation.ts');
+    const secret=Buffer.alloc(32,83);
+    const verifier=new VexaWebhookSignatureVerifier(connectionId,secret,300,8192);
+    let consent=true;
+    const attestation=new PostgresVexaCompletionAttestation(runner(db),verifier,connectionId,7,'customer',{
+      async authorize(read,identity,connection){
+        assert.equal(read.$executeRaw,undefined);
+        assert.deepEqual(identity,session);
+        assert.equal(connection,connectionId);
+        return consent;
+      }
+    });
+    const [clock]=await rows(db,"SELECT floor(extract(epoch FROM clock_timestamp()))::text AS seconds");
+    const now=Number(clock.seconds);
+    const payload={
+      event_id:'evt_'+'a'.repeat(32),event_type:'meeting.completed',api_version:'2026-03-01',created_at:new Date(now*1000).toISOString(),
+      data:{meeting:{id:321,user_id:7,platform:'google_meet',native_meeting_id:'abc-defg-hij',status:'completed',
+        service_provenance:{bot_admitted_at:new Date((now-60)*1000).toISOString(),bot_departed_at:new Date((now-1)*1000).toISOString(),bot_outcome:'served',transcription_provider:'customer',transcription_outcome:'served',lifecycle_contract_version:'2026-07-28'},
+        data:{title:'private fixture metadata'},
+      }},
+    };
+    const accept=async(value,key=secret)=>{
+      const body=Buffer.from(JSON.stringify(value)),stamp=String(now);
+      const signature='sha256='+createHmac('sha256',key).update(stamp+'.').update(body).digest('hex');
+      return attestation.accept(body,signature,stamp);
+    };
+    assert.equal(await accept(payload,Buffer.alloc(32,84)),'REJECTED');
+    assert.equal(await accept({...payload,data:{meeting:{...payload.data.meeting,user_id:8}}}),'REJECTED');
+    assert.equal(await accept({...payload,data:{meeting:{...payload.data.meeting,id:999}}}),'DEFER');
+    assert.equal(await accept({...payload,data:{meeting:{...payload.data.meeting,service_provenance:null}}}),'REJECTED');
+    consent=false;
+    assert.equal(await accept(payload),'REJECTED');
+    consent=true;
+    assert.equal(await accept(payload),'RECORDED');
+    assert.equal(await accept(payload),'REPLAYED');
+    await assert.rejects(accept({...payload,event_id:'evt_'+'b'.repeat(32)}),/attestation-conflict/);
+    const attestations=await rows(db,'SELECT * FROM vexa_completion_attestations');
+    assert.equal(attestations.length,1);
+    assert.ok(!JSON.stringify(attestations).includes('private fixture metadata'));
+    await assert.rejects(db.query('DELETE FROM vexa_completion_attestations WHERE bot_session_id=$1',[botSessionId]),/immutable/);
     const marker='private synthetic capture transcript';
     const first={providerSegmentId:'segment-1',startMs:0,endMs:1000,text:marker,speakerLabel:'speaker',language:'en'};
     const second={providerSegmentId:'segment-2',startMs:1000,endMs:2000,text:'synthetic later segment',speakerLabel:null,language:'ar'};
