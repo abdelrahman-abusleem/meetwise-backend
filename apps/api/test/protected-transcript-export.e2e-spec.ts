@@ -463,7 +463,11 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
                       Promise.resolve(
                         duplicateComplete &&
                           command.itemId !== forcedDuplicateBlockId,
-                        {
+                      ),
+                  },
+                }),
+              },
+              {
                 useFactory: () => ({
                   connections: [
                     {
@@ -494,10 +498,6 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
                 }),
               },
             ),
-                  },
-                }),
-              },
-            ),
           ],
         })
           .overrideProvider(PrismaService)
@@ -523,12 +523,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
               native_meeting_id: 'abc-defg-hij',
               status: 'completed',
               service_provenance: {
-                bot_admitted_at: new Date(
-                  (signedAt - 60) * 1000,
-                ).toISOString(),
-                bot_departed_at: new Date(
-                  (signedAt - 1) * 1000,
-                ).toISOString(),
+                bot_admitted_at: new Date((signedAt - 60) * 1000).toISOString(),
+                bot_departed_at: new Date((signedAt - 1) * 1000).toISOString(),
                 bot_outcome: 'served',
                 transcription_provider: 'customer',
                 transcription_outcome: 'served',
