@@ -20,6 +20,8 @@ import {
 import { TranscriptWorkerModule } from './transcript-worker.module';
 import { TranscriptFileKeys } from '../../../libs/meetings/src/infrastructure/transcript-file-keys';
 import { TranscriptEnvelope } from '../../../libs/meetings/src/infrastructure/transcript-envelope';
+import type { Phase7RuntimeConfig } from '../../../libs/meetings/src/infrastructure/nest/phase7-runtime-config';
+import { buildWorkerPhase7Factories } from './phase7/worker-phase7.composition';
 
 @Module({
   imports: [
@@ -38,6 +40,17 @@ export class WorkerModule {
     return {
       module: WorkerModule,
       imports: [Phase7RuntimeModule.register(bindings)],
+    };
+  }
+
+  // Production composition. Loading and validation happen before Nest starts;
+  // live capture stays unbound until the owner decision MW-032 is resolved.
+  static registerProduction(config: Phase7RuntimeConfig): DynamicModule {
+    return {
+      module: WorkerModule,
+      imports: [
+        Phase7RuntimeModule.register(buildWorkerPhase7Factories(config)),
+      ],
     };
   }
 

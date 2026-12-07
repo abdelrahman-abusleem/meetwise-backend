@@ -7,7 +7,11 @@ import {
 } from '@nestjs/common';
 
 import { ConfigModule } from '@meetwise/infrastructure/config';
-import { DatabaseModule } from '@meetwise/infrastructure/database';
+import {
+  createPrismaSqlRunner,
+  DatabaseModule,
+  PrismaService,
+} from '@meetwise/infrastructure/database';
 import { HealthModule } from '@meetwise/infrastructure/health';
 import { QueueModule } from '@meetwise/infrastructure/queue';
 import { RedisModule } from '@meetwise/infrastructure/redis';
@@ -35,6 +39,8 @@ import {
   type VexaCompletionWebhookConfig,
 } from './modules/meetings/vexa-completion-webhooks.module';
 import type { WorkerBindingFactory } from '../../../libs/meetings/src/infrastructure/nest/worker-composition.module';
+import type { Phase7RuntimeConfig } from '../../../libs/meetings/src/infrastructure/nest/phase7-runtime-config';
+import { buildApiPhase7Bindings } from './phase7/api-phase7.composition';
 
 @Module({
   imports: [
@@ -67,6 +73,34 @@ export class ApiModule implements NestModule {
           ? [ProtectedAnalysisReviewModule.registerAsync(review)]
           : []),
         ...(vexa ? [VexaCompletionWebhooksModule.registerAsync(vexa)] : []),
+      ],
+    };
+  }
+
+  // Production composition. Loading and validation happen before Nest starts;
+  // every binding is built from the exact same validated operator snapshot.
+  static registerProduction(config: Phase7RuntimeConfig): DynamicModule {
+    if (config?.role !== 'api')
+      throw new Error('phase7-api-runtime-config-invalid');
+    const database = {
+      imports: [DatabaseModule],
+      inject: [PrismaService],
+    };
+    return {
+      module: ApiModule,
+      imports: [
+        ProtectedTranscriptExportsModule.registerAsync({
+          ...database,
+          useFactory: (prisma: PrismaService) =>
+            buildApiPhase7Bindings(config, createPrismaSqlRunner(prisma))
+              .exports,
+        }),
+        ProtectedAnalysisReviewModule.registerAsync({
+          ...database,
+          useFactory: (prisma: PrismaService) =>
+            buildApiPhase7Bindings(config, createPrismaSqlRunner(prisma))
+              .review,
+        }),
       ],
     };
   }

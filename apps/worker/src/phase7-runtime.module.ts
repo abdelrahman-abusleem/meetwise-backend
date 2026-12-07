@@ -4,10 +4,7 @@ import {
   OutboxDispatchModule,
   type OutboxDispatchBindings,
 } from '../../../libs/meetings/src/infrastructure/nest/outbox-dispatch.module';
-import {
-  NotificationDeliveryQueueModule,
-  type NotificationDeliveryQueueConfig,
-} from '../../../libs/meetings/src/infrastructure/nest/notification-delivery-queue.module';
+import { NotificationDeliveryQueueModule } from '../../../libs/meetings/src/infrastructure/nest/notification-delivery-queue.module';
 import {
   ProtectedTranscriptExportModule,
   type ProtectedTranscriptWorkerModuleConfig,
@@ -37,8 +34,13 @@ import {
 export interface Phase7RuntimeBindings {
   readonly transcript: WorkerBindingFactory<TranscriptWorkerConfig>;
   readonly protectedExport: WorkerBindingFactory<ProtectedTranscriptWorkerModuleConfig>;
-  readonly notification: WorkerBindingFactory<NotificationDeliveryQueueConfig>;
-  readonly outbox: WorkerBindingFactory<OutboxDispatchBindings>;
+  readonly notification: Parameters<
+    typeof NotificationDeliveryQueueModule.registerAsync
+  >[0];
+  // Optional: outbox publication requires a live consumer. Publishing into a
+  // queue nobody drains would mark events dispatched and silently drop them,
+  // so a deployment must bind a real consumer before enabling this.
+  readonly outbox?: WorkerBindingFactory<OutboxDispatchBindings>;
   readonly initialAnalysis?: WorkerBindingFactory<InitialAnalysisBindings>;
   readonly analysisExecution?: WorkerBindingFactory<AnalysisWorkerBindings>;
   readonly externalExecution?: WorkerBindingFactory<ExternalExecutionWorkerBindings>;
@@ -56,7 +58,6 @@ export class Phase7RuntimeModule {
         bindings.transcript,
         bindings.protectedExport,
         bindings.notification,
-        bindings.outbox,
       ].some((binding) => typeof binding?.useFactory !== 'function')
     )
       throw new Error('Phase 7 runtime bindings required');
@@ -64,8 +65,9 @@ export class Phase7RuntimeModule {
       TranscriptWorkerModule.registerAsync(bindings.transcript),
       ProtectedTranscriptExportModule.registerAsync(bindings.protectedExport),
       NotificationDeliveryQueueModule.registerAsync(bindings.notification),
-      OutboxDispatchModule.registerAsync(bindings.outbox),
     ];
+    if (bindings.outbox)
+      imports.push(OutboxDispatchModule.registerAsync(bindings.outbox));
     if (bindings.initialAnalysis)
       imports.push(
         InitialAnalysisModule.registerAsync(bindings.initialAnalysis),
@@ -89,7 +91,7 @@ export class Phase7RuntimeModule {
         TranscriptWorkerModule,
         ProtectedTranscriptExportModule,
         NotificationDeliveryQueueModule,
-        OutboxDispatchModule,
+        ...(bindings.outbox ? [OutboxDispatchModule] : []),
         ...(bindings.initialAnalysis ? [InitialAnalysisModule] : []),
         ...(bindings.analysisExecution ? [AnalysisExecutionModule] : []),
         ...(bindings.externalExecution ? [ExternalExecutionModule] : []),

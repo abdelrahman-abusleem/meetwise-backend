@@ -70,6 +70,8 @@ export function composeGeminiAnalysisRuntime(
     readonly admission: InitialAnalysisAdmission;
   };
   analysisExecution: AnalysisExecutionBindings;
+  output: PostgresAnalysisOutputAdmission;
+  content: PostgresAnalysisOutputContentStore;
 }> {
   if (
     !config ||
@@ -163,5 +165,7 @@ export function composeGeminiAnalysisRuntime(
       admission: initialAdmission,
     }),
     analysisExecution: Object.freeze(analysisExecution),
+    output,
+    content,
   });
 }

@@ -12,6 +12,8 @@ import {
   type NotificationDeliveryTurnFact,
 } from '../../domain/notification-delivery.policy';
 import { NotificationDeliveryWorkerRuntime } from '../notification/notification-delivery-worker';
+import { NotificationDispatchPump } from '../notification/notification-dispatch-pump';
+import type { NotificationDispatchPumpConfig } from '../notification/notification-dispatch-pump';
 import { queueJobId } from '../queue/queue-job-id';
 import {
   NotificationDeliveryModule,
@@ -25,7 +27,9 @@ export const NOTIFICATION_DELIVERY_JOB = 'deliver.v1';
 export type NotificationDeliveryQueueConfig = Omit<
   PostgresNotificationDeliveryBindings,
   'queue' | 'retryJobName'
->;
+> & {
+  readonly dispatch?: NotificationDispatchPumpConfig;
+};
 
 @Processor(NOTIFICATION_DELIVERY_QUEUE)
 export class NotificationDeliveryProcessor extends WorkerHost {
@@ -77,7 +81,12 @@ export class NotificationDeliveryProcessor extends WorkerHost {
 @Module({})
 export class NotificationDeliveryQueueModule {
   static registerAsync(
-    options: WorkerBindingFactory<NotificationDeliveryQueueConfig>,
+    options: WorkerBindingFactory<NotificationDeliveryQueueConfig> & {
+      // Explicit opt-in dispatch: durable notifications are only enqueued
+      // when the deployment supplies pump cadence and channels.
+      readonly dispatch?: NotificationDispatchPumpConfig;
+      readonly notificationChannels?: readonly ('IN_APP' | 'SMTP')[];
+    },
   ): DynamicModule {
     const queueModule = BullModule.registerQueue({
       name: NOTIFICATION_DELIVERY_QUEUE,
@@ -95,15 +104,56 @@ export class NotificationDeliveryQueueModule {
             const config = await options.useFactory(...deps);
             if (!config || typeof config !== 'object')
               throw new Error('notification-delivery-queue-config-required');
+            // Dispatch cadence is not a delivery-core fact.
+            const core = {
+              runner: config.runner,
+              transporter: config.transporter,
+              fromAddress: config.fromAddress,
+              retryPolicy: config.retryPolicy,
+              ...(config.deliveryPolicy
+                ? { deliveryPolicy: config.deliveryPolicy }
+                : {}),
+            };
             return {
-              ...config,
+              ...core,
               queue,
               retryJobName: NOTIFICATION_DELIVERY_JOB,
             };
           },
         }),
       ],
-      providers: [NotificationDeliveryProcessor],
+      providers: [
+        NotificationDeliveryProcessor,
+        ...(options.dispatch
+          ? [
+              {
+                provide: NotificationDispatchPump,
+                inject: [
+                  getQueueToken(NOTIFICATION_DELIVERY_QUEUE),
+                  ...(options.inject ?? []),
+                ],
+                useFactory: async (
+                  queue: Queue<unknown>,
+                  ...deps: unknown[]
+                ) => {
+                  const config = await options.useFactory(...deps);
+                  if (!config?.dispatch)
+                    throw new Error(
+                      'notification-delivery-queue-config-required',
+                    );
+                  return new NotificationDispatchPump(
+                    config.runner,
+                    queue,
+                    options.notificationChannels ?? ['IN_APP'],
+                    NOTIFICATION_DELIVERY_JOB,
+                    config.dispatch,
+                    () => undefined,
+                  );
+                },
+              },
+            ]
+          : []),
+      ],
     };
   }
 }
