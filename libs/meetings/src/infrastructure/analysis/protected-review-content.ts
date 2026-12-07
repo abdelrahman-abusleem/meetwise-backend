@@ -14,6 +14,7 @@ import {
 } from './postgres-review-authority.store';
 import type { InternalApprovalAdmission } from './postgres-internal-approval.store';
 import type { ExternalCreateApprovalAdmission } from './postgres-external-create-approval.store';
+import type { ReviewRevisionEnvelope } from './review-revision-envelope';
 
 type Read = Pick<AnalysisRunSqlClient, '$queryRaw'>;
 export interface ReviewItemContext extends ReviewAuthorityContext {
@@ -27,7 +28,7 @@ export interface ReviewContentPolicy {
   authorize(
     read: Read,
     context: ReviewItemContext,
-    purpose: 'READ' | 'APPROVE' | 'REJECT',
+    purpose: 'READ' | 'APPROVE' | 'REJECT' | 'EDIT',
   ): Promise<boolean>;
   duplicateComplete(read: Read, command: ApprovalCommand): Promise<boolean>;
 }
@@ -49,7 +50,7 @@ function one(rows: readonly unknown[]) {
   if (rows.length > 1) throw new Error(INVALID);
   return rows.length ? record(rows[0]) : null;
 }
-type Original = Readonly<{
+export type ProtectedReviewItem = Readonly<{
   itemId: string;
   runId: string;
   version: number;
@@ -57,6 +58,8 @@ type Original = Readonly<{
   status: string;
   titleRef: string;
   bodyRef: string;
+  originalTitleRef: string;
+  originalBodyRef: string;
   title: string;
   body: string;
   evidence: readonly Readonly<{
@@ -67,8 +70,8 @@ type Original = Readonly<{
   fingerprint: string;
 }>;
 
-// Reads only original settled output. Review edits require their own
-// authenticated revision resolver; they must not fall back to old plaintext.
+// Resolve original output or a separately authenticated immutable review
+// revision. In both cases the original settled evidence remains authoritative.
 export class ProtectedReviewContent {
   private readonly key: Buffer;
 
@@ -76,6 +79,7 @@ export class ProtectedReviewContent {
     private readonly content: Pick<PostgresAnalysisOutputContentStore, 'open'>,
     private readonly resolver: ProtectedSettlementResolver,
     commitmentKey: Buffer,
+    private readonly revisions?: ReviewRevisionEnvelope,
   ) {
     if (
       typeof content?.open !== 'function' ||
@@ -91,7 +95,7 @@ export class ProtectedReviewContent {
     read: Read,
     meetingId: string,
     itemId: string,
-  ): Promise<Original | null> {
+  ): Promise<ProtectedReviewItem | null> {
     if (!id(meetingId) || !id(itemId)) return null;
     const item = one(
       await read.$queryRaw`
@@ -103,7 +107,7 @@ export class ProtectedReviewContent {
         FROM analysis_items i JOIN analysis_runs r ON r.id=i.run_id
         JOIN analysis_run_audit a ON a.run_id=r.id AND a.version_after=r.version
         WHERE i.id=${itemId}::uuid AND i.meeting_id=${meetingId}::uuid
-          AND i.item_version=0 AND i.schema_fields_validated
+          AND i.schema_fields_validated
           AND r.state IN ('VALIDATED','NEEDS_REVIEW')
           AND a.command IN ('SETTLE_VALIDATED','SETTLE_NEEDS_REVIEW')
         FOR SHARE OF i,r,a
@@ -112,7 +116,7 @@ export class ProtectedReviewContent {
     if (!item) return null;
     if (
       item.id !== itemId ||
-      item.itemVersion !== 0 ||
+      !version(item.itemVersion) ||
       !id(item.runId) ||
       !id(item.attemptId) ||
       !id(item.transcriptId) ||
@@ -138,11 +142,56 @@ export class ProtectedReviewContent {
     });
     const result = await this.resolver.resolve(read, identity);
     if (!result || result.outcome !== item.runState) return null;
+    let originalTitleRef = item.titleRef;
+    let originalBodyRef = item.bodyRef;
+    let edited: Readonly<{ title: string; body: string }> | null = null;
+    if (item.itemVersion > 0) {
+      if (!this.revisions) return null;
+      const revision = one(
+        await read.$queryRaw`
+          SELECT r.editor_id AS "editorId",r.snapshot_ref AS "snapshotRef",
+            c.encrypted_snapshot AS "encryptedSnapshot"
+          FROM review_revisions r JOIN review_revision_contents c ON c.revision_id=r.id
+          WHERE r.item_id=${itemId}::uuid AND r.version=${item.itemVersion}
+          FOR SHARE OF r,c
+        `,
+      );
+      if (!revision || !id(revision.editorId) || !id(revision.snapshotRef))
+        return null;
+      const raw: unknown = JSON.parse(
+        this.revisions.open(revision.encryptedSnapshot, {
+          itemId,
+          actorId: revision.editorId,
+          version: item.itemVersion,
+          snapshotRef: revision.snapshotRef,
+        }),
+      );
+      const snapshot = record(raw);
+      if (
+        Object.keys(snapshot).length !== 10 ||
+        snapshot.meetingId !== meetingId ||
+        snapshot.runId !== item.runId ||
+        snapshot.kind !== item.kind ||
+        snapshot.version !== item.itemVersion ||
+        snapshot.titleRef !== item.titleRef ||
+        snapshot.bodyRef !== item.bodyRef ||
+        !id(snapshot.originalTitleRef) ||
+        !id(snapshot.originalBodyRef) ||
+        typeof snapshot.title !== 'string' ||
+        !snapshot.title.trim() ||
+        typeof snapshot.body !== 'string' ||
+        !snapshot.body.trim()
+      )
+        return null;
+      originalTitleRef = snapshot.originalTitleRef;
+      originalBodyRef = snapshot.originalBodyRef;
+      edited = { title: snapshot.title, body: snapshot.body };
+    }
     const matched = result.items.filter(
       (entry) =>
         entry.kind === item.kind &&
-        entry.titleRef === item.titleRef &&
-        entry.bodyRef === item.bodyRef &&
+        entry.titleRef === originalTitleRef &&
+        entry.bodyRef === originalBodyRef &&
         entry.schemaValidated,
     );
     const original = matched[0];
@@ -159,8 +208,8 @@ export class ProtectedReviewContent {
       return null;
     const open = (contentRef: string, purpose: 'TITLE' | 'BODY' | 'QUOTE') =>
       this.content.open(read, { ...identity, contentRef, purpose });
-    const title = await open(item.titleRef, 'TITLE');
-    const body = await open(item.bodyRef, 'BODY');
+    const title = edited?.title ?? (await open(originalTitleRef, 'TITLE'));
+    const body = edited?.body ?? (await open(originalBodyRef, 'BODY'));
     if (!title || !body) return null;
     const evidence: { segmentId: string; quote: string; quoteRef: string }[] =
       [];
@@ -193,7 +242,9 @@ export class ProtectedReviewContent {
     const fingerprint = createHmac('sha256', this.key)
       .update(
         JSON.stringify([
-          'meetwise-approved-original-v1',
+          item.itemVersion === 0
+            ? 'meetwise-approved-original-v1'
+            : 'meetwise-approved-review-v1',
           meetingId,
           itemId,
           identity,
@@ -203,17 +254,22 @@ export class ProtectedReviewContent {
           title,
           body,
           evidence,
+          ...(item.itemVersion === 0
+            ? []
+            : [item.itemVersion, originalTitleRef, originalBodyRef]),
         ]),
       )
       .digest('hex');
     return Object.freeze({
       itemId,
       runId: item.runId,
-      version: 0,
+      version: item.itemVersion,
       kind: item.kind,
       status: item.status,
       titleRef: item.titleRef,
       bodyRef: item.bodyRef,
+      originalTitleRef,
+      originalBodyRef,
       title,
       body,
       evidence: Object.freeze(evidence.map((entry) => Object.freeze(entry))),

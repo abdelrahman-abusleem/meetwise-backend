@@ -35,6 +35,8 @@
     "../libs/meetings/src/infrastructure/analysis/protected-review-content.ts",
     "../libs/external-actions/src/infrastructure/protected-execution-admission.ts",
     "../libs/meetings/src/infrastructure/analysis/protected-review-rejection.ts",
-    "../libs/meetings/src/infrastructure/analysis/review-rejection-envelope.ts"
+    "../libs/meetings/src/infrastructure/analysis/review-rejection-envelope.ts",
+    "../libs/meetings/src/infrastructure/analysis/review-revision-envelope.ts",
+    "../libs/meetings/src/infrastructure/analysis/protected-review-edit.ts"
   ]
 }

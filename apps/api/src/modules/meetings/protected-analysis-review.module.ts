@@ -25,6 +25,11 @@ import {
   type ReviewContentPolicy,
 } from '../../../../../libs/meetings/src/infrastructure/analysis/protected-review-content';
 import { PostgresInternalApprovalStore } from '../../../../../libs/meetings/src/infrastructure/analysis/postgres-internal-approval.store';
+import {
+  ProtectedReviewEdit,
+  type ProtectedEditValidation,
+} from '../../../../../libs/meetings/src/infrastructure/analysis/protected-review-edit';
+import type { ReviewRevisionEnvelope } from '../../../../../libs/meetings/src/infrastructure/analysis/review-revision-envelope';
 import { ProtectedReviewRejection } from '../../../../../libs/meetings/src/infrastructure/analysis/protected-review-rejection';
 import type { ReviewRejectionEnvelope } from '../../../../../libs/meetings/src/infrastructure/analysis/review-rejection-envelope';
 import { PostgresExternalCreateApprovalStore } from '../../../../../libs/meetings/src/infrastructure/analysis/postgres-external-create-approval.store';
@@ -39,6 +44,11 @@ export interface ProtectedAnalysisReviewConfig {
   readonly runner: AnalysisRunSqlRunner;
   readonly content: ProtectedReviewContent;
   readonly policy: ReviewContentPolicy;
+  readonly edit?: Readonly<{
+    envelope: ReviewRevisionEnvelope;
+    validation: ProtectedEditValidation;
+    maxTextBytes: number;
+  }>;
   readonly rejection?: Readonly<{
     envelope: ReviewRejectionEnvelope;
     maxReasonBytes: number;
@@ -56,6 +66,16 @@ function bind(config: ProtectedAnalysisReviewConfig) {
   const admission = review.admission();
   return Object.freeze({
     review,
+    edit: config.edit
+      ? new ProtectedReviewEdit(
+          config.runner,
+          config.content,
+          config.edit.envelope,
+          config.policy,
+          config.edit.validation,
+          config.edit.maxTextBytes,
+        )
+      : null,
     rejection: config.rejection
       ? new ProtectedReviewRejection(
           config.runner,
@@ -166,6 +186,43 @@ export class ProtectedAnalysisReviewController {
     );
   }
 
+  @Post('edit')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async edit(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
+    @Param('itemId', new ParseUUIDPipe()) itemId: string,
+    @Body() body: unknown,
+  ) {
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      throw new BadRequestException();
+    const input = body as Record<string, unknown>;
+    if (
+      Object.keys(input).sort().join(',') !== 'body,expectedVersion,title' ||
+      typeof input.expectedVersion !== 'number' ||
+      !Number.isSafeInteger(input.expectedVersion) ||
+      input.expectedVersion < 0 ||
+      input.expectedVersion >= 2147483647 ||
+      typeof input.title !== 'string' ||
+      !input.title.trim() ||
+      typeof input.body !== 'string' ||
+      !input.body.trim() ||
+      Buffer.byteLength(input.title, 'utf8') > 30000 ||
+      Buffer.byteLength(input.body, 'utf8') > 30000
+    )
+      throw new BadRequestException();
+    const edit = this.binding.edit;
+    if (!edit) throw new ServiceUnavailableException();
+    const command = {
+      ...context(actor, meetingId, itemId),
+      expectedVersion: input.expectedVersion,
+      title: input.title,
+      body: input.body,
+    };
+    return this.safe(() => edit.edit(command));
+  }
+
   @Post('reject')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
@@ -207,12 +264,16 @@ export class ProtectedAnalysisReviewController {
       if (
         code === 'internal-approval-not-authorized' ||
         code === 'external-create-approval-not-authorized' ||
-        code === 'review-rejection-not-authorized'
+        code === 'review-rejection-not-authorized' ||
+        code === 'review-edit-not-authorized'
       )
         throw new NotFoundException();
-      if (code === 'review-rejection-invalid') throw new BadRequestException();
+      if (code === 'review-rejection-invalid' || code === 'review-edit-invalid')
+        throw new BadRequestException();
       if (
         [
+          'review-edit-conflict',
+          'review-edit-snapshot-unverified',
           'review-rejection-conflict',
           'review-rejection-reason-unverified',
           'internal-approval-conflict',
