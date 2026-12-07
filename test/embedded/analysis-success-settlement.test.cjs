@@ -3637,3 +3637,98 @@ test('external CREATE approval atomically commits a scoped immutable execution a
     assert.equal((await rows(db,'SELECT id FROM executions')).length,1);
   } finally {await db.close();}
 });
+
+test('Vexa dispatch ledger fences network effects, exact records and ambiguous restarts', async () => {
+  const db=new PGlite();
+  try {
+    for(const version of versions) await db.exec(sql(version));
+    const {
+      PostgresVexaCaptureAdmission,
+      PostgresVexaCaptureRuntime,
+    }=require('../../libs/meetings/src/infrastructure/capture/postgres-vexa-capture-runtime.ts');
+    const connectionId=randomUUID();
+    const userId=randomUUID();
+    await db.query("INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES($1,$2,'Fixture owner','OWNER','unusable',clock_timestamp())",[userId,userId+'@example.invalid']);
+    async function meeting(code){
+      const meetingId=randomUUID(),botSessionId=randomUUID(),secondId=randomUUID();
+      const joinUrl='https://meet.google.com/'+code;
+      await db.transaction(async(tx)=>{
+        await tx.exec('SET CONSTRAINTS ALL DEFERRED');
+        await tx.query("INSERT INTO meetings(id,kind,visibility,title,created_by_id,meeting_admin_id,lifecycle,schedule_version,scheduled_at,join_url) VALUES($1,'GENERAL','COMPANY','Fixture meeting',$2,$2,'SCHEDULED',1,clock_timestamp()-INTERVAL '1 second',$3)",[meetingId,userId,joinUrl]);
+        await tx.query("INSERT INTO meeting_access(meeting_id,user_id,role) VALUES($1,$2,'MEETING_ADMIN')",[meetingId,userId]);
+        await tx.query('INSERT INTO bot_sessions(id,meeting_id,schedule_version) VALUES($1,$2,1),($3,$2,1)',[botSessionId,meetingId,secondId]);
+      });
+      return {job:{meetingId,botSessionId,attempt:1,idempotencyKey:randomUUID(),joinUrl},secondId,code};
+    }
+    const accepted=await meeting('abc-defg-hij');
+    const ambiguous=await meeting('klm-nopq-rst');
+    const crashed=await meeting('uvw-xyza-bcd');
+    const config={baseUrl:'https://vexa.example.invalid',botToken:'fixture-bot',transcriptToken:'fixture-transcript',botName:'MeetWise fixture',timeoutMs:1000,maxResponseBytes:8192,maxSegments:10,maxTranscriptTextBytes:4096};
+    let authorized=false,calls=0;
+    const policy={
+      async authorizeStart(read,identity,connection,version){
+        assert.equal(read.$executeRaw,undefined);
+        assert.equal(connection,connectionId);
+        assert.equal(version,1);
+        return authorized;
+      },
+      async authorizeRead(read,session,connection,purpose){
+        assert.equal(read.$executeRaw,undefined);
+        assert.equal(connection,connectionId);
+        return authorized;
+      },
+    };
+    const transport=async(url,init)=>{
+      calls++;
+      if(init.method==='POST'){
+        const body=JSON.parse(init.body);
+        assert.equal(url,config.baseUrl+'/bots');
+        const claim=await rows(db,'SELECT state FROM vexa_capture_dispatches WHERE connection_id=$1 AND native_meeting_id=$2',[connectionId,body.native_meeting_id]);
+        assert.deepEqual(claim,[{state:'DISPATCHING'}]);
+        if(body.native_meeting_id===ambiguous.code)throw Error('synthetic lost response');
+        return new Response(JSON.stringify({id:321,platform:'google_meet',native_meeting_id:body.native_meeting_id,status:'awaiting_admission'}),{status:201});
+      }
+      assert.equal(url,config.baseUrl+'/meetings/321');
+      return new Response(JSON.stringify({id:321,platform:'google_meet',native_meeting_id:accepted.code,status:'active'}),{status:200});
+    };
+    const make=()=>new PostgresVexaCaptureRuntime(runner(db),connectionId,config,policy,transport);
+    let runtime=make();
+    assert.deepEqual(await runtime.start(accepted.job),{kind:'REFUSED'});
+    assert.equal(calls,0);
+    authorized=true;
+    const result=await runtime.start(accepted.job);
+    assert.equal(result.kind,'ACCEPTED');
+    assert.equal(result.observation,'WAITING_FOR_HOST');
+    assert.equal(result.session.providerMeetingId,321);
+    assert.deepEqual(await rows(db,"SELECT state,provider_meeting_id::text AS provider FROM vexa_capture_dispatches WHERE bot_session_id=$1",[accepted.job.botSessionId]),[{state:'BOUND',provider:'321'}]);
+    runtime=make();
+    assert.deepEqual(await runtime.start(accepted.job),{kind:'REFUSED'});
+    assert.deepEqual(await runtime.start({...accepted.job,botSessionId:accepted.secondId,idempotencyKey:randomUUID()}),{kind:'REFUSED'});
+    assert.equal(calls,1);
+    assert.equal(await runtime.observe({...result.session,providerMeetingId:322}),'UNCERTAIN');
+    assert.equal(calls,1);
+    assert.equal(await runtime.observe(result.session),'ADMITTED');
+    assert.equal(calls,2);
+    authorized=false;
+    assert.equal(await runtime.observe(result.session),'UNCERTAIN');
+    assert.equal(calls,2);
+    authorized=true;
+    assert.deepEqual(await runtime.start(ambiguous.job),{kind:'UNKNOWN'});
+    runtime=make();
+    assert.deepEqual(await runtime.start(ambiguous.job),{kind:'REFUSED'});
+    assert.deepEqual(await runtime.start({...ambiguous.job,botSessionId:ambiguous.secondId,idempotencyKey:randomUUID()}),{kind:'REFUSED'});
+    assert.equal(calls,3);
+    const admission=new PostgresVexaCaptureAdmission(runner(db),connectionId,policy);
+    assert.equal(await admission.consumeStart({...crashed.job,nativeMeetingId:crashed.code}),true);
+    runtime=make();
+    assert.deepEqual(await runtime.start(crashed.job),{kind:'REFUSED'});
+    assert.equal(calls,3);
+    assert.deepEqual(await rows(db,'SELECT native_meeting_id,state FROM vexa_capture_dispatches ORDER BY native_meeting_id'),[
+      {native_meeting_id:accepted.code,state:'BOUND'},
+      {native_meeting_id:ambiguous.code,state:'UNKNOWN'},
+      {native_meeting_id:crashed.code,state:'DISPATCHING'},
+    ]);
+    await assert.rejects(db.query("UPDATE vexa_capture_dispatches SET provider_meeting_id=999 WHERE bot_session_id=$1",[accepted.job.botSessionId]),/immutable/);
+    await assert.rejects(db.query('DELETE FROM vexa_capture_dispatches WHERE bot_session_id=$1',[ambiguous.job.botSessionId]),/immutable/);
+  } finally {await db.close();}
+});

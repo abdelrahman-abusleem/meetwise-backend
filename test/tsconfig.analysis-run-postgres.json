@@ -39,6 +39,7 @@
     "../libs/meetings/src/infrastructure/analysis/review-revision-envelope.ts",
     "../libs/meetings/src/infrastructure/analysis/protected-review-edit.ts",
     "../libs/meetings/src/infrastructure/analysis/protected-bulk-approval.ts",
-    "../libs/meetings/src/infrastructure/capture/vexa-meeting-gateway.ts"
+    "../libs/meetings/src/infrastructure/capture/vexa-meeting-gateway.ts",
+    "../libs/meetings/src/infrastructure/capture/postgres-vexa-capture-runtime.ts"
   ]
 }
