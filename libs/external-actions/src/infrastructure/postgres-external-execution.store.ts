@@ -435,7 +435,9 @@ export class PostgresExternalExecutionStore {
 
   async prepareReconciliation(executionId: string) {
     if (!id(executionId)) throw new Error(INVALID);
-    return this.runner.$transaction((tx) => this.unknownBinding(tx, executionId));
+    return this.runner.$transaction((tx) =>
+      this.unknownBinding(tx, executionId),
+    );
   }
 
   // Recheck current authority and the exact observation generation after

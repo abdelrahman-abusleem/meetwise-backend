@@ -135,8 +135,7 @@ export class ExternalExecutionDispatcher {
       );
     this.cursor =
       pending.length === this.config.pageSize ? (pending.at(-1) ?? null) : null;
-    if (this.config.reconcileUnknown === true)
-      await this.reconcilePage();
+    if (this.config.reconcileUnknown === true) await this.reconcilePage();
     return pending.length;
   }
 
