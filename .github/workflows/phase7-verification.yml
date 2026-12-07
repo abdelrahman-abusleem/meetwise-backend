@@ -18,7 +18,7 @@ jobs:
       - name: Checkout exact source under verification
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 529045a74b9fbe386c96dbf44773d833d86d86d6
+          ref: 9411a56e7478336ac5237550c2da829cd6c337ac
           persist-credentials: false
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -26,7 +26,7 @@ jobs:
           node-version: '24'
       - name: Confirm isolated source and Docker
         run: |
-          test "$(git rev-parse HEAD)" = "529045a74b9fbe386c96dbf44773d833d86d86d6"
+          test "$(git rev-parse HEAD)" = "9411a56e7478336ac5237550c2da829cd6c337ac"
           docker version
       - name: Install locked dependencies
         run: npm ci

@@ -163,6 +163,7 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
         await tx.$executeRaw`DELETE FROM cancellation_requests WHERE meeting_id=${id}::uuid`;
         await tx.$executeRaw`DELETE FROM meeting_create_requests WHERE meeting_id=${id}::uuid`;
         await tx.$executeRaw`DELETE FROM meeting_creation_audit WHERE meeting_id=${id}::uuid`;
+        await tx.$executeRaw`DELETE FROM meeting_schedule_revisions WHERE meeting_id=${id}::uuid`;
         await tx.$executeRaw`DELETE FROM outbox_events WHERE aggregate_id=${id}::uuid`;
         await tx.$executeRaw`DELETE FROM meeting_access WHERE meeting_id=${id}::uuid`;
         await tx.$executeRaw`DELETE FROM meetings WHERE id=${id}::uuid`;
@@ -593,6 +594,92 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
     expect(
       await db.$queryRaw`SELECT count(*)::int AS count FROM cancellation_requests WHERE meeting_id=${meeting.id}::uuid`,
     ).toEqual([{ count: 1 }]);
+  });
+  it('schedules and reschedules only the current authorized meeting generation', async () => {
+    const memberCookies = await login(member.email);
+    const otherCookies = await login(manager.email);
+    const meeting = bodyOf(
+      await create(memberCookies, {
+        kind: 'TECH',
+        departmentId: tech,
+        title: 'Synthetic scheduling',
+      }).expect(201),
+    );
+    const schedule = (cookies: string[], body: object, key = randomUUID()) =>
+      request(server)
+        .post('/meetings/' + meeting.id + '/schedule')
+        .set('Cookie', cookies)
+        .set('Origin', origin)
+        .set('Idempotency-Key', key)
+        .send(body);
+    const initial = {
+      command: 'SCHEDULE',
+      expectedVersion: 0,
+      expectedScheduleVersion: 0,
+      scheduledAtUtc: '2035-01-01T12:00:00Z',
+      meetUrl: 'https://meet.google.com/abc-defg-hij',
+    };
+    await schedule(otherCookies, initial).expect(404);
+    await schedule(memberCookies, {
+      ...initial,
+      meetUrl: 'https://meet.google.com.evil.invalid/abc-defg-hij',
+    }).expect(400);
+    await schedule(memberCookies, {
+      ...initial,
+      scheduledAtUtc: '2035-02-30T12:00:00Z',
+    }).expect(400);
+    const key = randomUUID();
+    const scheduled = await schedule(memberCookies, initial, key).expect(200);
+    expect(scheduled.body).toEqual({
+      meetingId: meeting.id,
+      lifecycle: 'SCHEDULED',
+      version: 1,
+      scheduleVersion: 1,
+      scheduledAtUtc: '2035-01-01T12:00:00.000Z',
+    });
+    expect(
+      (await schedule(memberCookies, initial, key).expect(200)).body,
+    ).toEqual(scheduled.body);
+    await schedule(
+      memberCookies,
+      { ...initial, scheduledAtUtc: '2035-01-02T12:00:00Z' },
+      key,
+    ).expect(409);
+    const next = {
+      ...initial,
+      command: 'RESCHEDULE',
+      expectedVersion: 1,
+      expectedScheduleVersion: 1,
+      scheduledAtUtc: '2035-01-02T12:00:00Z',
+    };
+    const attempts = await Promise.all([
+      schedule(memberCookies, next),
+      schedule(memberCookies, next),
+    ]);
+    expect(attempts.map((result) => result.status).sort()).toEqual([200, 409]);
+    const persisted = await db.meeting.findUniqueOrThrow({
+      where: { id: meeting.id },
+    });
+    expect(persisted.scheduleVersion).toBe(2);
+    expect(persisted.version).toBe(2);
+    expect(persisted.scheduledAt?.toISOString()).toBe(
+      '2035-01-02T12:00:00.000Z',
+    );
+    expect(
+      await db.$queryRaw`SELECT schedule_version FROM meeting_schedule_revisions WHERE meeting_id=${meeting.id}::uuid ORDER BY schedule_version`,
+    ).toEqual([{ schedule_version: 1 }, { schedule_version: 2 }]);
+    expect(
+      await db.$queryRaw`SELECT type,payload FROM outbox_events WHERE aggregate_id=${meeting.id}::uuid AND type IN ('meeting.scheduled.v1','meeting.rescheduled.v1') ORDER BY aggregate_version`,
+    ).toEqual([
+      {
+        type: 'meeting.scheduled.v1',
+        payload: { meetingId: meeting.id, scheduleVersion: 1 },
+      },
+      {
+        type: 'meeting.rescheduled.v1',
+        payload: { meetingId: meeting.id, scheduleVersion: 2 },
+      },
+    ]);
   });
   it('cancellation submission denies a revoked session family', async () => {
     const cookies = await login(owner.email);
