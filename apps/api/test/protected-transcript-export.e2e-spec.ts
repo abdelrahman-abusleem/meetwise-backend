@@ -1034,11 +1034,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           (value: string) => value.split(';')[0],
         );
         const editUrl = actionUrl.slice(0, -'/approve'.length) + '/edit';
-        const edit = (
-          title: string,
-          expectedVersion: number,
-          body = marker,
-        ) =>
+        const edit = (title: string, expectedVersion: number, body = marker) =>
           request(server)
             .post(editUrl)
             .set('Cookie', reviewerCookies)
