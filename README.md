@@ -2,7 +2,7 @@
 
 MeetWise is a self-hosted backend that turns a meeting into reviewed, traceable actions. It keeps the meeting record, the transcript it came from, the analysis derived from that transcript, and the human approval that turns an item into an action, all in one scoped workflow. It is meant to run on one organization's own infrastructure.
 
-**Status:** backend source with offline verification. The API, worker and CLIs build, and the domain, application and security suites pass from a clean clone. No database-backed run, live meeting capture, email delivery or external-provider action has been verified yet. See [What is verified](#what-is-verified) and [Known gaps](#known-gaps).
+**Status:** Phase 1–7 implementation candidate. Hosted CI has verified the API, worker, PostgreSQL and Redis on disposable fixtures. Live-provider acceptance and production configuration remain incomplete. See [What is verified](#what-is-verified) and [Known gaps](#known-gaps).
 
 ## Why it exists
 
@@ -16,12 +16,12 @@ The layers have different depth. Each item below is source code in this reposito
 
 - **Setup and identity.** First-owner bootstrap, a setup wizard with drafts and activation, canonical system roles, and department memberships scoped to a department.
 - **Authentication.** Cookie-based access tokens, Argon2 password hashing, per-device refresh session families, password change and reset, account activation by invite, administrative reset, and a separate owner-recovery CLI.
-- **Meetings.** Creation with scope and visibility policies, read by id, cancellation requests and decisions, assignment and transfer policies, and lifecycle and membership-expiry rules.
-- **Capture and transcripts.** Capture session policy, a bot-join port for a meeting bot, transcript ingestion with inbox receipts, segment revisions and encrypted transcript storage.
-- **Analysis and review.** Analysis run state with claim, repair and settle outcomes, analysis items with evidence records, duplicate-candidate review, and item review with approve, edit and reject policies. There is no model call in this layer yet; it is the state, evidence and approval machinery the extraction step will plug into.
+- **Meetings.** Creation with scope and visibility policies, read by id, manual scheduling and rescheduling with versioned revisions, cancellation requests and decisions, assignment and transfer policies, and lifecycle and membership-expiry rules.
+- **Capture and transcripts.** Capture session policy, an opt-in Vexa gateway with durable dispatch claims and signed completion receipts, transcript ingestion with inbox receipts, segment revisions and encrypted transcript storage.
+- **Analysis and review.** Analysis run state with claim, repair and settle outcomes, analysis items with evidence records, duplicate-candidate review, and item review with approve, edit and reject policies. An opt-in Gemini adapter and protected review APIs connect extraction, encrypted evidence, edit/reject, approval and signed bulk confirmation.
 - **Asynchronous work.** A Postgres outbox and inbox with durable receipts, a BullMQ publisher, notification creation and delivery with retry scheduling and stuck-delivery recovery, and an SMTP adapter.
-- **External actions.** A dispatch state machine with lease fencing, attempt tracking and unknown-outcome reconciliation.
-- **Export.** Export requests, JSON and CSV rendering, a local object store, download auditing and a generation worker.
+- **External actions.** A dispatch state machine with lease fencing, attempt tracking, unknown-outcome reconciliation policies and opt-in GitHub/Jira creation adapters.
+- **Export.** Protected transcript export requests, JSON and CSV rendering, encrypted local object storage, download auditing and a generation worker.
 
 ## Engineering decisions worth reading
 
@@ -40,7 +40,7 @@ The layers have different depth. Each item below is source code in this reposito
 ## Stack
 
 - Node.js 24, TypeScript 5.9, NestJS 11 for the API, worker, bootstrap and recovery apps
-- PostgreSQL 17 with Prisma 7.10 (44 models, 21 migrations)
+- PostgreSQL 17 with Prisma 7.10
 - Redis 7 with BullMQ 5 and ioredis for queues and retries
 - Argon2 for password hashing, `node:crypto` for transcript envelopes
 - Swagger for the API surface, Jest and `node:test` for tests
@@ -88,11 +88,25 @@ npm run build
 ### Full stack in Docker
 
 ```bash
-cp .env.example .env        # fill every blank secret before starting
+npm run init:local-env -- --password-reset-ttl YOUR_APPROVED_SECONDS
 docker compose -f docker-compose.dev.yml up --build
 ```
 
-The compose file starts PostgreSQL 17 on `127.0.0.1:6000`, Redis 7 on `127.0.0.1:6379`, the API on port `3000`, and the worker. The API container runs `prisma generate`, `prisma migrate deploy` and the dev server; the worker does the same for its own process. Swagger UI is at `/docs` outside production, and health checks are at `/health/live` and `/health/ready`.
+The initializer creates a new private `.env` with independent secrets and refuses to overwrite an existing file. Choose the TTL explicitly and review SMTP and origin settings. The compose file starts PostgreSQL 17 on `127.0.0.1:6000`, Redis 7 on `127.0.0.1:6379`, the API on `127.0.0.1:3000`, and the worker. A separate migration service must succeed before API and worker startup. Swagger UI is at `/docs` outside production, and health checks are at `/health/live` and `/health/ready`.
+
+### Database backup and synthetic restore rehearsal
+
+For a database-only backup of the explicitly identified local Compose PostgreSQL container, use its full 64-character container ID. Run from a private directory on encrypted storage:
+
+```bash
+node scripts/local-postgres-backup.cjs backup FULL_CONTAINER_ID ./new-private-backup
+node scripts/local-postgres-backup.cjs verify ./new-private-backup
+node scripts/local-postgres-backup.cjs rehearse FULL_CONTAINER_ID ./new-private-backup --synthetic-only
+```
+
+The tool never overwrites a bundle, validates the custom-format archive using pg_restore, records a SHA-256 checksum, and restores only into a new randomized rehearsal database. The rehearsal requires a synthetic data set; it never activates a restored database or drops the original. A failed backup can leave an incomplete directory and a failed rehearsal can leave a new scratch database for explicit operator cleanup. A checksum detects accidental corruption, not malicious tampering. Database backups contain sensitive data even when some application columns are encrypted; protect access and separately back up the actual encryption keyring, export object storage and required private configuration. No retention interval or automatic removal is assumed.
+
+**Do not use this rehearsal command to recover live data.** Production recovery must first enter restore quarantine, validate keys, replay the authoritative external deletion journal, and check retention decisions before opening API/worker access. Those gates remain incomplete.
 
 ### Running without Docker
 
@@ -128,27 +142,26 @@ Both are operator commands, not smoke tests. They refuse to run without the buil
 
 ## What is verified
 
-Run from a clean clone on Node 22.23 (the project targets Node 24) after `npm ci` and `npx prisma generate`:
+[Hosted verification run 47766179660](https://github.com/abdelrahman-abusleem/meetwise-backend/actions/runs/47766179660) passed on implementation commit `9411a56e7478` using disposable fixtures.
 
-| Check | Command | Result |
-| --- | --- | --- |
-| Domain and application suite | `npm run test:meetings` | 1384 tests, 1384 pass |
-| Jest specs | `npm test -- --runInBand` | 25 suites, 261 tests pass |
-| Security checks | `npm run test:security` | 100 tests across 6 checks, all pass |
-| Types | `npm run typecheck` | clean for all five entry points |
-| Lint | `npm run lint` | clean |
-| Prisma schema | `npm run schema:validate:offline` | valid |
-| Build | `npm run build` | api, worker, bootstrap and recovery compile |
+| Check | Result |
+| --- | --- |
+| PostgreSQL / Redis HTTP E2E | 268 tests across 19 suites passed |
+| Jest | 262 tests across 25 suites passed |
+| Security integration | 26 tests across 4 suites passed |
+| Schema, client generation, lint, strict typechecks and build | Passed |
+| Meetings, security, persistence, infrastructure and embedded PostgreSQL | Passed |
+
+The previous full verification ran on the separate verification branch. The public quality workflow now runs the six required checks directly against pull requests to `main`. These are synthetic acceptance checks, not evidence of real provider operations.
 
 ## Known gaps
 
-- Nothing has been run against a real database or Redis in this snapshot: `prisma migrate deploy`, the API, the worker and the queue consumers are unverified at runtime.
-- Integration and E2E suites exist (`npm run test:integration`, `npm run test:e2e`, 16 API E2E specs) but they start disposable PostgreSQL and Redis containers through Docker, so they are not part of the offline run.
-- No CI workflow is published in this repository, so there is no hosted build status.
-- Capture and external actions are ports without live adapters: there is no meeting-bot provider, no model provider for analysis, and no destination provider for actions.
-- Email goes through a Nodemailer adapter that has not delivered a real message.
-- Export still needs source selection and download authorization completed.
-- Some API routes and worker bindings for the analysis and export features are not registered yet, even where the underlying service exists.
+- Production startup composition, consent and retention authorities, real credentials and key management remain incomplete; opt-in modules are not enabled by default.
+- Vexa live capture, stop/reconciliation and safe recurring-link reuse require additional implementation and a separately authorized live trial.
+- Google Calendar integration, recurring meeting series and remaining management/lifecycle routes are not complete.
+- Real Gemini, GitHub, Jira and SMTP provider calls have not been verified in a live acceptance run.
+- The local installer and database-only backup rehearsal are development tools; production restore quarantine, deletion-journal replay, key/object recovery and retention policy are not complete.
+- Phase 1–7 final acceptance has not been signed off. Passing CI and merging this candidate do not waive these gates.
 
 ## License
 

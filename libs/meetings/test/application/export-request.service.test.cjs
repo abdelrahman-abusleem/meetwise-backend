@@ -1782,3 +1782,97 @@ test('storage boundary: out-of-enum export kind on a stored row throws (fail-clo
     /export-row-mapping-corrupt/,
   );
 });
+
+test('worker gate refuses an incomplete meeting identity without attempting a claim', async () => {
+  for (const meetingId of [null, '', ' ', undefined, 123]) {
+    const repo = inMemoryRepository({
+      getWorkerFacts() {
+        return {
+          exportExists: true,
+          meetingExists: true,
+          meetingId,
+          meetingKind: 'TECH',
+          kind: 'SUMMARY',
+          format: 'JSON',
+          exporterAuthorized: true,
+          idempotencyKey: 'key',
+          sourceItems: null,
+        };
+      },
+    });
+    const result = await new ExportRequestService(repo).claimForProcessing({
+      exportId: 'exp-1',
+    });
+    assert.equal(result.ok, false);
+    assert.equal(repo.countCalls('claimExportForProcessing'), 0);
+  }
+});
+
+test('a successful claim must return the committed RUNNING state without a refusal', async () => {
+  for (const claim of [
+    { claimed: true, refusal: null, currentStatus: 'QUEUED' },
+    { claimed: true, refusal: 'NOT_QUEUED', currentStatus: 'RUNNING' },
+    { claimed: 'yes', refusal: null, currentStatus: 'RUNNING' },
+  ]) {
+    const repo = inMemoryRepository({
+      claimExportForProcessing() {
+        return claim;
+      },
+    });
+    seedTechMeeting(repo, 'm1', 'u1');
+    const service = new ExportRequestService(repo);
+    const created = await service.requestExport(baseRequest('m1', 'u1'));
+    await assert.rejects(
+      service.claimForProcessing({ exportId: created.job.id }),
+      /export-result-boundary-corrupt/,
+    );
+  }
+});
+
+test('new creation rejects non-QUEUED state, missing identity and invalid discriminant', async () => {
+  for (const result of [
+    { created: true, job: { id: 'x', status: 'READY', expiresAt: null } },
+    { created: true, job: { id: '', status: 'QUEUED', expiresAt: null } },
+    { created: 'yes', job: { id: 'x', status: 'QUEUED', expiresAt: null } },
+    { created: false, job: { id: 'x', status: 'UNKNOWN', expiresAt: null } },
+    { created: false, job: { id: 'x', status: 'READY', expiresAt: 'bad' } },
+  ]) {
+    const repo = inMemoryRepository({ createExportJob: () => result });
+    seedTechMeeting(repo, 'm1', 'u1');
+    await assert.rejects(
+      new ExportRequestService(repo).requestExport(baseRequest('m1', 'u1')),
+      /export-result-boundary-corrupt/,
+    );
+  }
+});
+
+test('completion cannot report success for a foreign job or inconsistent stored outcome', async () => {
+  for (const outcome of ['SUCCEEDED', 'FAILED']) {
+    for (const field of ['id', 'status', 'expiresAt']) {
+      const repo = inMemoryRepository({
+        reportExportCompletion(request) {
+          const job = {
+            id: request.exportId,
+            status: outcome === 'SUCCEEDED' ? 'READY' : 'FAILED',
+            expiresAt: null,
+          };
+          job[field] =
+            field === 'id'
+              ? 'other-export'
+              : field === 'status'
+                ? 'RUNNING'
+                : 'bad';
+          return { reported: true, job };
+        },
+      });
+      seedTechMeeting(repo, 'm1', 'u1');
+      const service = new ExportRequestService(repo);
+      const created = await service.requestExport(baseRequest('m1', 'u1'));
+      await service.claimForProcessing({ exportId: created.job.id });
+      await assert.rejects(
+        service.reportCompletion({ exportId: created.job.id, outcome }),
+        /export-result-boundary-corrupt/,
+      );
+    }
+  }
+});

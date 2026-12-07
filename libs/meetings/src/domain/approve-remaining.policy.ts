@@ -11,6 +11,7 @@ export interface BulkItemState {
   readonly status: string;
   readonly itemVersion: number;
   readonly duplicatePending?: boolean;
+  readonly contentFingerprint?: string;
 }
 
 export interface PreviewRecord {

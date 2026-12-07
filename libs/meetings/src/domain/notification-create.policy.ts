@@ -2,6 +2,7 @@
 
 export const NOTIFICATION_KINDS: Readonly<string[]> = Object.freeze([
   'meeting.created.v1',
+  'cancellation.requested.v1',
   'meeting.cancelled.v1',
   'meeting.manager_transferred.v1',
   'analysis.finished.v1',

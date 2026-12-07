@@ -29,6 +29,13 @@ function resolve(value, depth = 0) {
 exports.assertHttpContract = (route, method, status, body) => {
   const operation = doc.paths[route]?.[method];
   assert(operation, 'Missing actual operation ' + method + ' ' + route);
+  if (status === 204) {
+    const response = operation.responses['204'];
+    assert(response, 'Missing response 204 for ' + route);
+    assert.equal(response.content, undefined);
+    assert.equal(body, '');
+    return;
+  }
   const schema =
     operation.responses[String(status)]?.content?.['application/json']?.schema;
   assert(schema, 'Missing response ' + status + ' for ' + route);
@@ -79,7 +86,7 @@ exports.assertImplementedDeclarations = () => {
         },
       ]);
     }
-  assert.equal(count, 23, 'Implemented nonwizard operation inventory changed');
+  assert.equal(count, 25, 'Implemented nonwizard operation inventory changed');
   assert.deepEqual(doc.paths['/setup/complete'].post.security, [
     { setupBootstrap: [] },
   ]);

@@ -8,6 +8,7 @@ import request, { type Response } from 'supertest';
 import { ApiModule } from '../src/api.module';
 import { GlobalExceptionFilter } from '../src/filters/global-exception.filter';
 import { PasswordHasherService } from '../src/modules/auth/services/password-hasher.service';
+import { ActorAuthorityService } from '../src/modules/auth/services/actor-authority.service';
 import { MeetingCreateStore } from '../src/modules/meetings/meeting-create.store';
 import { CancellationRequestStore } from '../src/modules/meetings/cancellation-request.store';
 import { CancellationDecisionStore } from '../src/modules/meetings/cancellation-decision.store';
@@ -162,6 +163,7 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
         await tx.$executeRaw`DELETE FROM cancellation_requests WHERE meeting_id=${id}::uuid`;
         await tx.$executeRaw`DELETE FROM meeting_create_requests WHERE meeting_id=${id}::uuid`;
         await tx.$executeRaw`DELETE FROM meeting_creation_audit WHERE meeting_id=${id}::uuid`;
+        await tx.$executeRaw`DELETE FROM meeting_schedule_revisions WHERE meeting_id=${id}::uuid`;
         await tx.$executeRaw`DELETE FROM outbox_events WHERE aggregate_id=${id}::uuid`;
         await tx.$executeRaw`DELETE FROM meeting_access WHERE meeting_id=${id}::uuid`;
         await tx.$executeRaw`DELETE FROM meetings WHERE id=${id}::uuid`;
@@ -170,6 +172,9 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
     await db.membershipEvent.deleteMany({ where: { userId: { in: ids } } });
     await db.departmentMembership.deleteMany({
       where: { userId: { in: ids } },
+    });
+    await db.notification.deleteMany({
+      where: { recipientUserId: { in: ids } },
     });
     await db.authSession.deleteMany({ where: { userId: { in: ids } } });
     await db.user.deleteMany({ where: { id: { in: ids } } });
@@ -472,7 +477,11 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
     ).toEqual([]);
     await decideCancellation(cookies, id, 'APPROVE', 0, key).expect(200);
   });
-  for (const method of ['appendAudit', 'appendOutbox'] as const)
+  for (const method of [
+    'appendAudit',
+    'appendOutbox',
+    'appendNotification',
+  ] as const)
     it(
       'cancellation decision rolls back request and meeting on ' +
         method +
@@ -537,14 +546,140 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
         title: 'Synthetic rival requests',
       }).expect(201),
     );
-    const results = await Promise.all([
-      cancelRequest(memberCookies, meeting.id),
-      cancelRequest(ownerCookies, meeting.id),
-    ]);
+    // Force owner to hold the meeting lock while the member (the recipient of
+    // the cancellation notification) already holds their actor row lock.
+    // The notification FK needs KEY SHARE on that member row.
+    let releaseFirst!: () => void;
+    let firstReady!: () => void;
+    let secondReady!: () => void;
+    const proceed = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const firstLocked = new Promise<void>((resolve) => {
+      firstReady = resolve;
+    });
+    const secondLocked = new Promise<void>((resolve) => {
+      secondReady = resolve;
+    });
+    const store = app.get(CancellationRequestStore);
+    const originalPending = store.pending.bind(store);
+    let first = true;
+    jest.spyOn(store, 'pending').mockImplementation(async (tx, id) => {
+      if (first) {
+        first = false;
+        firstReady();
+        await proceed;
+      }
+      return originalPending(tx, id);
+    });
+    const authority = app.get(ActorAuthorityService);
+    const originalAuthority = authority.assertActiveSystemActor.bind(authority);
+    jest
+      .spyOn(authority, 'assertActiveSystemActor')
+      .mockImplementation(async (...args) => {
+        await originalAuthority(...args);
+        if (args[1].id === member.id) secondReady();
+      });
+    const ownerCall = cancelRequest(ownerCookies, meeting.id).then(
+      (response) => response,
+    );
+    await firstLocked;
+    const memberCall = cancelRequest(memberCookies, meeting.id).then(
+      (response) => response,
+    );
+    await secondLocked;
+    releaseFirst();
+    const results = await Promise.all([ownerCall, memberCall]);
     expect(results.map((result) => result.status).sort()).toEqual([201, 409]);
     expect(
       await db.$queryRaw`SELECT count(*)::int AS count FROM cancellation_requests WHERE meeting_id=${meeting.id}::uuid`,
     ).toEqual([{ count: 1 }]);
+  });
+  it('schedules and reschedules only the current authorized meeting generation', async () => {
+    const memberCookies = await login(member.email);
+    const otherCookies = await login(manager.email);
+    const meeting = bodyOf(
+      await create(memberCookies, {
+        kind: 'TECH',
+        departmentId: tech,
+        title: 'Synthetic scheduling',
+      }).expect(201),
+    );
+    const schedule = (cookies: string[], body: object, key = randomUUID()) =>
+      request(server)
+        .post('/meetings/' + meeting.id + '/schedule')
+        .set('Cookie', cookies)
+        .set('Origin', origin)
+        .set('Idempotency-Key', key)
+        .send(body);
+    const initial = {
+      command: 'SCHEDULE',
+      expectedVersion: 0,
+      expectedScheduleVersion: 0,
+      scheduledAtUtc: '2035-01-01T12:00:00Z',
+      meetUrl: 'https://meet.google.com/abc-defg-hij',
+    };
+    await schedule(otherCookies, initial).expect(404);
+    await schedule(memberCookies, {
+      ...initial,
+      meetUrl: 'https://meet.google.com.evil.invalid/abc-defg-hij',
+    }).expect(400);
+    await schedule(memberCookies, {
+      ...initial,
+      scheduledAtUtc: '2035-02-30T12:00:00Z',
+    }).expect(400);
+    const key = randomUUID();
+    const scheduled = await schedule(memberCookies, initial, key).expect(200);
+    expect(scheduled.body).toEqual({
+      meetingId: meeting.id,
+      lifecycle: 'SCHEDULED',
+      version: 1,
+      scheduleVersion: 1,
+      scheduledAtUtc: '2035-01-01T12:00:00.000Z',
+    });
+    expect(
+      (await schedule(memberCookies, initial, key).expect(200)).body,
+    ).toEqual(scheduled.body);
+    await schedule(
+      memberCookies,
+      { ...initial, scheduledAtUtc: '2035-01-02T12:00:00Z' },
+      key,
+    ).expect(409);
+    const next = {
+      ...initial,
+      command: 'RESCHEDULE',
+      expectedVersion: 1,
+      expectedScheduleVersion: 1,
+      scheduledAtUtc: '2035-01-02T12:00:00Z',
+    };
+    const attempts = await Promise.all([
+      schedule(memberCookies, next),
+      schedule(memberCookies, next),
+    ]);
+    expect(attempts.map((result) => result.status).sort()).toEqual([200, 409]);
+    const persisted = await db.meeting.findUniqueOrThrow({
+      where: { id: meeting.id },
+    });
+    expect(persisted.scheduleVersion).toBe(2);
+    expect(persisted.version).toBe(2);
+    expect(persisted.scheduledAt?.toISOString()).toBe(
+      '2035-01-02T12:00:00.000Z',
+    );
+    expect(
+      await db.$queryRaw`SELECT schedule_version FROM meeting_schedule_revisions WHERE meeting_id=${meeting.id}::uuid ORDER BY schedule_version`,
+    ).toEqual([{ schedule_version: 1 }, { schedule_version: 2 }]);
+    expect(
+      await db.$queryRaw`SELECT type,payload FROM outbox_events WHERE aggregate_id=${meeting.id}::uuid AND type IN ('meeting.scheduled.v1','meeting.rescheduled.v1') ORDER BY aggregate_version`,
+    ).toEqual([
+      {
+        type: 'meeting.scheduled.v1',
+        payload: { meetingId: meeting.id, scheduleVersion: 1 },
+      },
+      {
+        type: 'meeting.rescheduled.v1',
+        payload: { meetingId: meeting.id, scheduleVersion: 2 },
+      },
+    ]);
   });
   it('cancellation submission denies a revoked session family', async () => {
     const cookies = await login(owner.email);
@@ -614,6 +749,37 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
         },
       },
     ]);
+    const notes = await db.notification.findMany({
+      where: { resourceId: response.id as string },
+    });
+    expect(notes).toHaveLength(1);
+    const note = notes[0];
+    expect(note).toMatchObject({
+      recipientUserId: meeting.meetingAdminId,
+      kind: 'cancellation.requested.v1',
+      resourceId: response.id,
+      bodySafe: 'A meeting cancellation request requires a decision.',
+      state: 'UNREAD',
+      seenAt: null,
+    });
+    expect(note.id).toMatch(/^fnv1a64:[a-f0-9]{16}$/);
+    const recipient = await db.user.findUniqueOrThrow({
+      where: { id: note.recipientUserId },
+    });
+    const recipientCookies = await login(recipient.email);
+    const inbox = await request(server)
+      .get('/notifications')
+      .set('Cookie', recipientCookies)
+      .expect(200);
+    expect(inbox.body).toEqual({
+      items: [{ id: note.id, kind: note.kind, read: false }],
+      nextCursor: null,
+    });
+    await request(server)
+      .post('/notifications/' + note.id + '/read')
+      .set('Cookie', recipientCookies)
+      .set('Origin', origin)
+      .expect(204);
     expect(bodyOf(await read(cookies, meeting.id).expect(200))).toEqual(
       meeting,
     );
@@ -758,6 +924,11 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
         expect(
           await db.$queryRaw`SELECT id FROM outbox_events WHERE aggregate_id=${meeting.id}::uuid AND type='cancellation.requested.v1'`,
         ).toEqual([]);
+        expect(
+          await db.notification.count({
+            where: { recipientUserId: owner.id },
+          }),
+        ).toBe(0);
         failure.mockRestore();
         await cancelRequest(cookies, meeting.id, key).expect(201);
       },
@@ -1272,5 +1443,97 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
       [201, 409],
       [422, 200],
     ]).toContainEqual([creation.status, revocation.status]);
+  });
+
+  it('lists and marks only the signed-in recipient notifications through the root API', async () => {
+    const memberCookies = await login(member.email);
+    const ownerCookies = await login(owner.email);
+    const own = [randomUUID(), randomUUID(), randomUUID()].sort().reverse();
+    const foreign = randomUUID();
+    const timestamp = new Date();
+    await db.notification.createMany({
+      data: [...own, foreign].map((id) => ({
+        id,
+        recipientUserId: id === foreign ? owner.id : member.id,
+        kind: 'meeting.created.v1',
+        resourceId: randomUUID(),
+        bodySafe: 'Synthetic private marker',
+        state: 'UNREAD',
+        createdAt: timestamp,
+      })),
+    });
+    await request(server).get('/notifications').expect(401);
+    const list = (cookies: string[], query = '') =>
+      request(server)
+        .get('/notifications' + query)
+        .set('Cookie', cookies);
+    const first = await list(memberCookies, '?limit=2&unread=true')
+      .expect('Cache-Control', 'no-store')
+      .expect(200);
+    assertHttpContract('/notifications', 'get', 200, first.body);
+    const page = first.body as {
+      items: { id: string; kind: string; read: boolean }[];
+      nextCursor: string;
+    };
+    expect(page.items).toEqual(
+      own.slice(0, 2).map((id) => ({
+        id,
+        kind: 'meeting.created.v1',
+        read: false,
+      })),
+    );
+    const second = await list(
+      memberCookies,
+      '?limit=2&cursor=' + page.nextCursor,
+    ).expect(200);
+    expect(second.body).toEqual({
+      items: [{ id: own[2], kind: 'meeting.created.v1', read: false }],
+      nextCursor: null,
+    });
+    await list(ownerCookies, '?cursor=' + page.nextCursor).expect(400);
+    await list(memberCookies, '?limit=0').expect(400);
+    await list(memberCookies, '?recipientUserId=' + owner.id).expect(400);
+    const mark = (cookies: string[], id: string, site = origin) =>
+      request(server)
+        .post('/notifications/' + id + '/read')
+        .set('Cookie', cookies)
+        .set('Origin', site);
+    const denied = await mark(ownerCookies, own[0]).expect(404);
+    assertHttpContract(
+      '/notifications/{notificationId}/read',
+      'post',
+      404,
+      denied.body,
+    );
+    await mark(memberCookies, foreign).expect(404);
+    await mark(memberCookies, own[0], 'https://evil.invalid').expect(403);
+    const marked = await mark(memberCookies, own[0]).expect(204);
+    assertHttpContract(
+      '/notifications/{notificationId}/read',
+      'post',
+      204,
+      marked.text,
+    );
+    const seen = await db.notification.findUniqueOrThrow({
+      where: { id: own[0] },
+    });
+    expect(seen.seenAt).not.toBeNull();
+    await mark(memberCookies, own[0]).expect(204);
+    expect(
+      await db.notification.findUniqueOrThrow({ where: { id: own[0] } }),
+    ).toEqual(seen);
+    const unread = await list(memberCookies, '?unread=true').expect(200);
+    expect(unread.body).toEqual({
+      items: own.slice(1).map((id) => ({
+        id,
+        kind: 'meeting.created.v1',
+        read: false,
+      })),
+      nextCursor: null,
+    });
+    expect((await list(ownerCookies).expect(200)).body).toEqual({
+      items: [{ id: foreign, kind: 'meeting.created.v1', read: false }],
+      nextCursor: null,
+    });
   });
 });

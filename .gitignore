@@ -41,7 +41,8 @@ Thumbs.db
 /agents/
 /rules/
 /docs/
-/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/quality.yml
 /skills/
 /_codex_handoff*/
 /AGENTS.md

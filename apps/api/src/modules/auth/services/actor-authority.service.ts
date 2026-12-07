@@ -33,6 +33,9 @@ export class ActorAuthorityService {
         ? [additionalUserId]
         : (additionalUserId ?? []);
     const lockIds = [...new Set([actor.id, ...additionalIds])].sort();
+    // Serialize actor writes and revocation without conflicting with foreign-key
+    // KEY SHARE locks (for example, notification delivery to another requester).
+    // FOR UPDATE here can deadlock with an actor waiting for the meeting lock.
     const users = await tx.$queryRaw<
       {
         id: string;
@@ -43,7 +46,7 @@ export class ActorAuthorityService {
       }[]
     >`
       SELECT id, role, is_active AS "isActive", must_change_password AS "mustChangePassword", token_version AS "tokenVersion"
-      FROM users WHERE id IN (${Prisma.join(lockIds.map((id) => Prisma.sql`${id}::uuid`))}) ORDER BY id FOR UPDATE`;
+      FROM users WHERE id IN (${Prisma.join(lockIds.map((id) => Prisma.sql`${id}::uuid`))}) ORDER BY id FOR NO KEY UPDATE`;
     const user = users.find((user) => user.id === actor.id);
     if (
       !user?.isActive ||

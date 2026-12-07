@@ -132,4 +132,30 @@ describe('Transcript durable wake-up dispatch (unit)', () => {
     expect(await dispatcher.dispatchPending()).toBe(1);
     expect(query.mock.calls[0].slice(1)).toEqual(query.mock.calls[1].slice(1));
   });
+
+  it('coalesces overlapping dispatch and drains before stopping', async () => {
+    let release: (() => void) | undefined;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const query = jest
+      .fn<Promise<{ id: string; createdAt: Date }[]>, unknown[]>()
+      .mockResolvedValue([{ id: 'synthetic', createdAt: new Date(10) }]);
+    const add = jest.fn<Promise<void>, unknown[]>().mockReturnValue(blocked);
+    const dispatcher = new TranscriptDispatcher(
+      { $queryRaw: query } as unknown as PrismaService,
+      { add } as unknown as Queue,
+    );
+    const first = dispatcher.dispatchPending();
+    expect(dispatcher.dispatchPending()).toBe(first);
+    const stopping = dispatcher.onModuleDestroy();
+    await expect(dispatcher.dispatchPending()).rejects.toThrow(
+      'Transcript dispatcher stopped',
+    );
+    release?.();
+    await stopping;
+    expect(await first).toBe(1);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(add).toHaveBeenCalledTimes(1);
+  });
 });
