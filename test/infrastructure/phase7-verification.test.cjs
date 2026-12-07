@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildPlan, runPlan } = require('../run-phase7-verification.cjs');
+const { buildPlan, runPlan, qualityPlan } = require('../run-phase7-verification.cjs');
 
 const plan = () =>
   buildPlan(
@@ -80,4 +80,23 @@ test('invalid verification plans fail before executing any stage', async () => {
     assert.equal(calls, 0);
     assert.deepEqual(report.stages, {});
   }
+});
+
+test('six required quality checks cover every full verification stage without removing prerequisites', () => {
+  const full = plan();
+  const groups = ['build', 'typecheck', 'lint', 'unit', 'e2e', 'security'];
+  const covered = new Set();
+  for (const group of groups) {
+    const selected = qualityPlan(full, group);
+    const prior = new Set();
+    assert(selected.length > 0);
+    for (const stage of selected) {
+      assert(stage.requires.every((id) => prior.has(id)));
+      prior.add(stage.id);
+      covered.add(stage.id);
+    }
+  }
+  assert.deepEqual([...covered].sort(), full.map((stage) => stage.id).sort());
+  assert.throws(() => qualityPlan(full, 'unknown'));
+  assert.throws(() => qualityPlan([...full, { id: 'new-unassigned', requires: [] }], 'build'));
 });

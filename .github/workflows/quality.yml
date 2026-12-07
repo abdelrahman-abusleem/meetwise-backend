@@ -1,0 +1,43 @@
+name: MeetWise quality
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  quality:
+    name: mw/${{ matrix.check }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [build, typecheck, lint, unit, e2e, security]
+    steps:
+      - name: Checkout candidate (PR merge commit)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Pull pinned disposable PostgreSQL and Redis images
+        if: matrix.check == 'e2e'
+        run: |
+          docker version
+          docker pull postgres@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+          docker pull redis@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+      - name: Pull pinned disposable security Redis image
+        if: matrix.check == 'security'
+        run: |
+          docker version
+          docker pull redis@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+      - name: Execute required quality check
+        env:
+          CHECK: ${{ matrix.check }}
+        run: npm run verify:phase7 -- --quality "$CHECK"

@@ -152,7 +152,7 @@ Both are operator commands, not smoke tests. They refuse to run without the buil
 | Schema, client generation, lint, strict typechecks and build | Passed |
 | Meetings, security, persistence, infrastructure and embedded PostgreSQL | Passed |
 
-The workflow lives on the separate verification branch. These are synthetic acceptance checks, not evidence of real provider operations.
+The previous full verification ran on the separate verification branch. The public quality workflow now runs the six required checks directly against pull requests to `main`. These are synthetic acceptance checks, not evidence of real provider operations.
 
 ## Known gaps
 

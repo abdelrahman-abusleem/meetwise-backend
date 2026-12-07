@@ -21,7 +21,6 @@ test('the published tree excludes product licensing and internal directories', (
     'apps/api/src/modules/license',
     'docs',
     'rules',
-    '.github/workflows',
     '.agents',
     '.codex',
     '.glm',
@@ -37,9 +36,25 @@ test('the published tree excludes product licensing and internal directories', (
   }
 });
 
+test('only the reviewed public quality workflow can be tracked', () => {
+  const workflows = fs.existsSync(path.join(root, '.git'))
+    ? execFileSync('git', ['ls-files', '-z', '--', '.github/workflows'], {
+        cwd: root,
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 10000,
+      })
+        .split('\0')
+        .filter(Boolean)
+    : fs.readdirSync(path.join(root, '.github/workflows')).map(
+        (name) => '.github/workflows/' + name,
+      );
+  assert.deepEqual(workflows, ['.github/workflows/quality.yml']);
+});
+
 test('ignored local documentation and workflows cannot be accidentally added', () => {
   const entries = new Set(read('.gitignore').split(/\r?\n/));
-  for (const entry of ['/docs/', '/rules/', '/.github/workflows/']) {
+  for (const entry of ['/docs/', '/rules/', '/.github/workflows/*', '!/.github/workflows/quality.yml']) {
     assert(entries.has(entry), entry);
   }
 });

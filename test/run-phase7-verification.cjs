@@ -98,6 +98,41 @@ async function runPlan(plan, execute) {
   };
 }
 
+const GROUPS = Object.freeze({
+  build: ['schema', 'prisma-client', 'build'],
+  typecheck: [],
+  lint: ['lint'],
+  unit: ['export-adapter-build', 'meetings', 'jest', 'persistence', 'infrastructure', 'embedded-postgres'],
+  e2e: ['postgres-redis-e2e'],
+  security: ['security', 'security-integration'],
+});
+
+function qualityPlan(plan, group) {
+  const groups = Object.fromEntries(
+    Object.entries(GROUPS).map(([name, ids]) => [name, [...ids]]),
+  );
+  groups.typecheck = plan
+    .filter((stage) => stage.id.startsWith('typecheck:'))
+    .map((stage) => stage.id);
+  const assigned = Object.values(groups).flat();
+  if (
+    new Set(assigned).size !== assigned.length ||
+    assigned.length !== plan.length ||
+    plan.some((stage) => !assigned.includes(stage.id)) ||
+    groups.typecheck.length === 0 ||
+    !Object.hasOwn(groups, group)
+  )
+    throw new Error('Quality check stage assignment invalid');
+  const required = new Set(groups[group]);
+  for (const stage of [...plan].reverse()) {
+    if (required.has(stage.id))
+      for (const dependency of stage.requires) required.add(dependency);
+  }
+  const selected = plan.filter((stage) => required.has(stage.id));
+  if (!selected.length) throw new Error('Quality check is empty');
+  return selected;
+}
+
 async function main() {
   if (process.versions.node.split('.')[0] !== '24') {
     throw new Error('Phase 7 verification requires Node.js 24');
@@ -112,7 +147,11 @@ async function main() {
     .map((name) => path.join('test/infrastructure', name));
   if (!files.length) throw new Error('Infrastructure tests are missing');
   const { scripts } = require('../package.json');
-  const plan = buildPlan(scripts, files);
+  const completePlan = buildPlan(scripts, files);
+  const args = process.argv.slice(2);
+  if (args.length && (args.length !== 2 || args[0] !== '--quality'))
+    throw new Error('Invalid verification arguments');
+  const plan = args.length ? qualityPlan(completePlan, args[1]) : completePlan;
   // Do not inherit application secrets or production connection settings.
   const env = {};
   for (const name of [
@@ -153,4 +192,4 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 }
-module.exports = { buildPlan, runPlan };
+module.exports = { buildPlan, runPlan, qualityPlan };
