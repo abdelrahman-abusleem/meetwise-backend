@@ -289,7 +289,9 @@ export class PostgresBulkApprovalStore {
         !candidate ||
         !id(candidate.id) ||
         seen.has(candidate.id) ||
-        typeof candidate.duplicatePending !== 'boolean'
+        typeof candidate.duplicatePending !== 'boolean' ||
+        (candidate.contentFingerprint !== undefined &&
+          !/^[a-f0-9]{64}$/.test(candidate.contentFingerprint))
       )
         throw new Error(CORRUPT);
       seen.add(candidate.id);
@@ -325,6 +327,9 @@ export class PostgresBulkApprovalStore {
           itemVersion: candidate.itemVersion,
           status,
           duplicatePending: candidate.duplicatePending,
+          ...(candidate.contentFingerprint === undefined
+            ? {}
+            : { contentFingerprint: candidate.contentFingerprint }),
         }),
       );
     }

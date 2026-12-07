@@ -24,6 +24,13 @@ import {
   ProtectedReviewService,
   type ReviewContentPolicy,
 } from '../../../../../libs/meetings/src/infrastructure/analysis/protected-review-content';
+import { BulkApprovalPreview } from '../../../../../libs/meetings/src/infrastructure/analysis/bulk-approval-preview';
+import { PostgresBulkApprovalStore } from '../../../../../libs/meetings/src/infrastructure/analysis/postgres-bulk-approval.store';
+import {
+  protectedBulkAdmission,
+  MAX_BULK_REVIEW_ITEMS,
+  type BulkReviewScope,
+} from '../../../../../libs/meetings/src/infrastructure/analysis/protected-bulk-approval';
 import { PostgresInternalApprovalStore } from '../../../../../libs/meetings/src/infrastructure/analysis/postgres-internal-approval.store';
 import {
   ProtectedReviewEdit,
@@ -44,6 +51,11 @@ export interface ProtectedAnalysisReviewConfig {
   readonly runner: AnalysisRunSqlRunner;
   readonly content: ProtectedReviewContent;
   readonly policy: ReviewContentPolicy;
+  readonly bulk?: Readonly<{
+    key: Uint8Array;
+    ttlMs: number;
+    scope: BulkReviewScope;
+  }>;
   readonly edit?: Readonly<{
     envelope: ReviewRevisionEnvelope;
     validation: ProtectedEditValidation;
@@ -66,6 +78,18 @@ function bind(config: ProtectedAnalysisReviewConfig) {
   const admission = review.admission();
   return Object.freeze({
     review,
+    bulk: config.bulk
+      ? new PostgresBulkApprovalStore(
+          config.runner,
+          new BulkApprovalPreview(config.bulk.key, config.bulk.ttlMs),
+          protectedBulkAdmission(
+            config.content,
+            admission,
+            config.policy,
+            config.bulk.scope,
+          ),
+        )
+      : null,
     edit: config.edit
       ? new ProtectedReviewEdit(
           config.runner,
@@ -292,6 +316,121 @@ export class ProtectedAnalysisReviewController {
   }
 }
 
+@Controller('meetings/:meetingId/analysis/approve-remaining')
+@UseGuards(AccessTokenGuard, AuthOriginGuard)
+export class ProtectedBulkApprovalController {
+  constructor(@Inject(TOKEN) private readonly binding: Binding) {}
+
+  @Post('preview')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async preview(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
+    @Body() body: unknown,
+  ) {
+    if (
+      body !== undefined &&
+      (!body ||
+        typeof body !== 'object' ||
+        Array.isArray(body) ||
+        Object.keys(body).length !== 0)
+    )
+      throw new BadRequestException();
+    const bulk = this.binding.bulk;
+    if (!bulk) throw new ServiceUnavailableException();
+    return this.safe(() => bulk.preview(this.actor(actor, meetingId)));
+  }
+
+  @Post('confirm')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async confirm(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
+    @Body() body: unknown,
+    @Headers('idempotency-key') key: unknown,
+  ) {
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      Array.isArray(body) ||
+      typeof key !== 'string' ||
+      !/^[\x21-\x7e]{1,128}$/.test(key)
+    )
+      throw new BadRequestException();
+    const input = body as Record<string, unknown>;
+    if (
+      Object.keys(input).sort().join(',') !==
+        'acceptedIds,confirmPartial,token' ||
+      typeof input.token !== 'string' ||
+      input.token.length > 100 ||
+      !Array.isArray(input.acceptedIds) ||
+      input.acceptedIds.length > MAX_BULK_REVIEW_ITEMS ||
+      !input.acceptedIds.every(
+        (id: unknown): id is string => typeof id === 'string' && UUID.test(id),
+      ) ||
+      new Set(input.acceptedIds).size !== input.acceptedIds.length ||
+      typeof input.confirmPartial !== 'boolean'
+    )
+      throw new BadRequestException();
+    const bulk = this.binding.bulk;
+    if (!bulk) throw new ServiceUnavailableException();
+    const confirmation = {
+      token: input.token,
+      acceptedIds: input.acceptedIds as string[],
+      confirmPartial: input.confirmPartial,
+      idempotencyKey: key,
+    };
+    return this.safe(() =>
+      bulk.confirm(this.actor(actor, meetingId), confirmation),
+    );
+  }
+
+  private actor(actor: AuthenticatedUser, meetingId: string) {
+    return {
+      actorId: actor.id,
+      familyId: actor.familyId,
+      tokenVersion: actor.tokenVersion,
+      meetingId,
+    };
+  }
+
+  private async safe<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      if (
+        code === 'bulk-approval-not-authorized' ||
+        code === 'bulk-preview-not-authorized' ||
+        code === 'internal-approval-not-authorized'
+      )
+        throw new NotFoundException();
+      if (code === 'bulk-approval-invalid' || code === 'bulk-preview-invalid')
+        throw new BadRequestException();
+      if (
+        [
+          'bulk-approval-conflict',
+          'bulk-approval-scope-too-large',
+          'bulk-preview-stale',
+          'bulk-preview-PREVIEW_STALE',
+          'bulk-preview-STALE_ITEM_VERSION',
+          'bulk-preview-MEETING_VERSION_MISMATCH',
+          'bulk-preview-UNPREVIEWED_ACCEPTANCE',
+          'bulk-preview-CONFIRM_PARTIAL_REQUIRED',
+          'internal-approval-conflict',
+          'internal-approval-evidence-invalid',
+          'internal-approval-snapshot-unverified',
+          'internal-approval-policy-refused',
+        ].includes(code)
+      )
+        throw new ConflictException('Bulk approval unavailable');
+      throw new ServiceUnavailableException('Review service unavailable');
+    }
+  }
+}
+
 @Module({})
 export class ProtectedAnalysisReviewModule {
   static registerAsync(
@@ -301,7 +440,10 @@ export class ProtectedAnalysisReviewModule {
     return {
       module: ProtectedAnalysisReviewModule,
       imports: [AuthModule, ...(options.imports ?? [])],
-      controllers: [ProtectedAnalysisReviewController],
+      controllers: [
+        ProtectedAnalysisReviewController,
+        ProtectedBulkApprovalController,
+      ],
       providers: [
         {
           provide: configToken,

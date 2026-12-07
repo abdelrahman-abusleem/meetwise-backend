@@ -155,7 +155,9 @@ export class BulkApprovalPreview {
           !item ||
           !isId(item.id) ||
           !version(item.itemVersion) ||
-          typeof item.duplicatePending !== 'boolean'
+          typeof item.duplicatePending !== 'boolean' ||
+          (item.contentFingerprint !== undefined &&
+            !/^[a-f0-9]{64}$/.test(item.contentFingerprint))
         )
           throw new Error(INVALID);
         return {
@@ -163,6 +165,9 @@ export class BulkApprovalPreview {
           itemVersion: item.itemVersion,
           status: item.status,
           duplicatePending: item.duplicatePending,
+          ...(item.contentFingerprint === undefined
+            ? {}
+            : { contentFingerprint: item.contentFingerprint }),
         };
       })
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

@@ -37,6 +37,7 @@
     "../libs/meetings/src/infrastructure/analysis/protected-review-rejection.ts",
     "../libs/meetings/src/infrastructure/analysis/review-rejection-envelope.ts",
     "../libs/meetings/src/infrastructure/analysis/review-revision-envelope.ts",
-    "../libs/meetings/src/infrastructure/analysis/protected-review-edit.ts"
+    "../libs/meetings/src/infrastructure/analysis/protected-review-edit.ts",
+    "../libs/meetings/src/infrastructure/analysis/protected-bulk-approval.ts"
   ]
 }
