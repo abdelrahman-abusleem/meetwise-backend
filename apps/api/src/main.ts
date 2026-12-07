@@ -6,9 +6,18 @@ import { ApiModule } from './api.module';
 import { GlobalExceptionFilter } from './filters/global-exception.filter';
 import { configureSwagger } from './swagger/swagger.config';
 import cookieParser from 'cookie-parser';
+import { loadPhase7RuntimeConfig } from '../../../libs/meetings/src/infrastructure/nest/phase7-runtime-config';
 
 async function bootstrap() {
-  const app = await NestFactory.create(ApiModule);
+  // Fail closed before Nest starts when Phase 7 is explicitly enabled and its
+  // operator-managed configuration is missing or malformed.
+  const phase7 =
+    process.env.PHASE7_RUNTIME_ENABLED === 'true'
+      ? loadPhase7RuntimeConfig(process.env, 'api')
+      : null;
+  const app = await NestFactory.create(
+    phase7 ? ApiModule.registerProduction(phase7) : ApiModule,
+  );
   app.enableShutdownHooks();
 
   app.use(cookieParser());

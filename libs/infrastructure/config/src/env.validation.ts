@@ -108,6 +108,22 @@ export class EnvironmentVariables {
   @IsString()
   @IsNotEmpty()
   WEB_APP_URL!: string;
+
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  PHASE7_RUNTIME_ENABLED?: string;
+
+  @IsOptional()
+  @IsString()
+  TRANSCRIPT_KEYRING_FILE?: string;
+
+  @IsOptional()
+  @IsString()
+  PHASE7_SECRETS_FILE?: string;
+
+  @IsOptional()
+  @IsString()
+  PHASE7_EXPORT_ROOT?: string;
 }
 
 export function validateEnvironment(

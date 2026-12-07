@@ -80,6 +80,26 @@ export class MailService {
     }
   }
 
+  // Low-level delivery used by the notification worker. Transport errors are
+  // surfaced to the caller for SMTP outcome classification instead of being
+  // mapped to an HTTP exception here.
+  async sendEnvelope(options: {
+    to: string;
+    subject: string;
+    text: string;
+  }): Promise<{
+    messageId?: string | undefined;
+    accepted?: readonly string[];
+    rejected?: readonly string[];
+  }> {
+    return this.transporter.sendMail({
+      from: this.from,
+      to: options.to,
+      subject: options.subject,
+      text: options.text,
+    });
+  }
+
   async verifyConnection(): Promise<boolean> {
     try {
       await this.transporter.verify();
