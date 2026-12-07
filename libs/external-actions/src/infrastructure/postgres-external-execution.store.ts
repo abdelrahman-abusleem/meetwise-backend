@@ -188,8 +188,7 @@ export class PostgresExternalExecutionStore {
       `,
     );
     if (!source) return 'SNAPSHOT_DIVERGED';
-    if (source.meetingKind !== 'TECH')
-      return 'GENERAL_EXECUTION_FORBIDDEN';
+    if (source.meetingKind !== 'TECH') return 'GENERAL_EXECUTION_FORBIDDEN';
     if (source.enabled !== true || source.departmentStatus !== 'ACTIVE')
       return 'CONNECTION_UNAVAILABLE';
     if (
@@ -436,9 +435,7 @@ export class PostgresExternalExecutionStore {
 
   async prepareReconciliation(executionId: string) {
     if (!id(executionId)) throw new Error(INVALID);
-    return this.runner.$transaction((tx) =>
-      this.unknownBinding(tx, executionId),
-    );
+    return this.runner.$transaction((tx) => this.unknownBinding(tx, executionId));
   }
 
   // Recheck current authority and the exact observation generation after

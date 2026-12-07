@@ -3641,7 +3641,13 @@ test('external CREATE approval atomically commits a scoped immutable execution a
     assert.equal(lookupCalls,2);
     revokeDuringLookup=false;
     loadAllowed=true;
-    assert.equal(await runtime.reconcileUnknown(created.executionId),'ACK');
+    const {ExternalExecutionDispatcher}=require('../../libs/external-actions/src/infrastructure/nest/external-execution.module.ts');
+    const dispatcher=new ExternalExecutionDispatcher(runner(db),dispatch,{
+      async add(){throw Error('Reconciliation must not enqueue CREATE');},
+    },{pageSize:10,intervalMs:60000,reconcileUnknown:true},()=>{},runtime);
+    assert.equal(await dispatcher.runOnce(),0);
+    assert.equal(await dispatcher.runOnce(),0);
+    await dispatcher.onModuleDestroy();
     assert.equal(await runtime.runTurn(created.executionId),'ACK');
     assert.equal(providerCalls,1);
     assert.equal(lookupCalls,3);
