@@ -37,7 +37,9 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const KEY_VERSION = /^[a-zA-Z0-9_.-]{1,128}$/;
 const UNAVAILABLE = 'review-rejection-content-unavailable';
 
-export function requireRejectionBinding(binding: ReviewRejectionIdentity): void {
+export function requireRejectionBinding(
+  binding: ReviewRejectionIdentity,
+): void {
   if (
     !binding ||
     ![binding.itemId, binding.actorId, binding.reasonRef].every(

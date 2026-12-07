@@ -954,9 +954,14 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           if (title === marker + ' action') actionId = id;
           if (title === marker + ' rejected') rejectedId = id;
         }
-        if (!actionId || !rejectedId) throw new Error('Review fixtures missing');
+        if (!actionId || !rejectedId)
+          throw new Error('Review fixtures missing');
         const rejectUrl =
-          '/meetings/' + meetingId + '/analysis/items/' + rejectedId + '/reject';
+          '/meetings/' +
+          meetingId +
+          '/analysis/items/' +
+          rejectedId +
+          '/reject';
         const reject = (reason: string, expectedVersion = 0) =>
           request(server)
             .post(rejectUrl)
