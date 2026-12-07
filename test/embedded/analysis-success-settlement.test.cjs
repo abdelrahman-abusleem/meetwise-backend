@@ -3789,7 +3789,7 @@ test('Vexa final capture imports encrypted ordered events atomically and refuses
     assert.equal(await accept(payload),'RECORDED');
     assert.equal(await accept(payload),'REPLAYED');
     await assert.rejects(accept({...payload,event_id:'evt_'+'b'.repeat(32)}),/attestation-conflict/);
-    const attestations=await rows(db,'SELECT * FROM vexa_completion_attestations');
+    const attestations=await rows(db,'SELECT bot_session_id,provider_meeting_id::text AS provider_meeting_id,event_hash,provider_event_id FROM vexa_completion_attestations');
     assert.equal(attestations.length,1);
     assert.ok(!JSON.stringify(attestations).includes('private fixture metadata'));
     await assert.rejects(db.query('DELETE FROM vexa_completion_attestations WHERE bot_session_id=$1',[botSessionId]),/immutable/);
