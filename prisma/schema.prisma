@@ -613,6 +613,7 @@ model BotSession {
  transcripts Transcript[]
  @@unique([id,meetingId])
  @@index([meetingId],map:"bot_sessions_meeting_idx")
+ vexaDispatch VexaCaptureDispatch?
  @@map("bot_sessions")
 }
 model TranscriptInbox {
@@ -1042,4 +1043,24 @@ model ReviewRevisionContent {
  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
  revision ReviewRevision @relation(fields:[revisionId],references:[id],onDelete:Restrict,onUpdate:NoAction)
  @@map("review_revision_contents")
+}
+
+model VexaCaptureDispatch {
+ botSessionId String @id @map("bot_session_id") @db.Uuid
+ meetingId String @map("meeting_id") @db.Uuid
+ scheduleVersion Int @map("schedule_version")
+ connectionId String @map("connection_id") @db.Uuid
+ nativeMeetingId String @map("native_meeting_id")
+ attempt Int
+ requestHash String @map("request_hash") @db.VarChar(64)
+ state String @default("DISPATCHING")
+ providerMeetingId BigInt? @map("provider_meeting_id")
+ observation String?
+ claimedAt DateTime @default(now()) @map("claimed_at") @db.Timestamptz(3)
+ settledAt DateTime? @map("settled_at") @db.Timestamptz(3)
+ session BotSession @relation(fields:[botSessionId,meetingId],references:[id,meetingId],onDelete:Restrict,onUpdate:NoAction,map:"vexa_capture_dispatch_session_fkey")
+ @@unique([botSessionId,meetingId],map:"vexa_capture_dispatch_context_key")
+ @@unique([connectionId,nativeMeetingId],map:"vexa_capture_native_claim_key")
+ @@unique([connectionId,providerMeetingId],map:"vexa_capture_provider_record_key")
+ @@map("vexa_capture_dispatches")
 }

@@ -1165,7 +1165,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         expect(issueCalls).toBe(1);
         executionAllowed = false;
 
-        const bulkUrl = '/meetings/' + meetingId + '/analysis/approve-remaining';
+        const bulkUrl =
+          '/meetings/' + meetingId + '/analysis/approve-remaining';
         const bulkPreview = () =>
           request(server)
             .post(bulkUrl + '/preview')
@@ -1184,7 +1185,10 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
             .set('Origin', origin)
             .set('Idempotency-Key', key)
             .send({ token, acceptedIds, confirmPartial });
-        await authenticated.post(bulkUrl + '/preview').send({}).expect(404);
+        await authenticated
+          .post(bulkUrl + '/preview')
+          .send({})
+          .expect(404);
         await request(server)
           .post(bulkUrl + '/preview')
           .set('Cookie', reviewerCookies)
@@ -1262,12 +1266,9 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           (await confirmBulk(ready.token, bulkKey, bulkIds, true).expect(200))
             .body,
         ).toEqual(bulkConfirmed.body);
-        await confirmBulk(
-          ready.token,
-          bulkKey,
-          [firstBulkId],
-          true,
-        ).expect(409);
+        await confirmBulk(ready.token, bulkKey, [firstBulkId], true).expect(
+          409,
+        );
         expect(
           (
             await pool.query(

@@ -378,7 +378,7 @@ export class ProtectedBulkApprovalController {
     if (!bulk) throw new ServiceUnavailableException();
     const confirmation = {
       token: input.token,
-      acceptedIds: input.acceptedIds as string[],
+      acceptedIds: input.acceptedIds,
       confirmPartial: input.confirmPartial,
       idempotencyKey: key,
     };
