@@ -363,7 +363,7 @@ describe('Shared desired bot display (owned PostgreSQL)', () => {
       while (Date.now() < deadline) {
         const rows = await prisma.$queryRaw<
           { waiting: boolean }[]
-        >`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%FROM users%' AND query LIKE '%FOR UPDATE%') AS waiting`;
+        >`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%FROM users%' AND (query LIKE '%FOR UPDATE%' OR query LIKE '%FOR NO KEY UPDATE%')) AS waiting`;
         if (rows[0]?.waiting) {
           waiting = true;
           break;

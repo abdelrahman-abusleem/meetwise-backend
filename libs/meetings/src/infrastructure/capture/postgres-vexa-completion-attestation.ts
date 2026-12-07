@@ -15,11 +15,7 @@ export interface VexaCompletionAttestationPolicy {
   ): Promise<boolean>;
 }
 export type CompletionAttestationResult =
-  | 'REJECTED'
-  | 'IGNORED'
-  | 'DEFER'
-  | 'RECORDED'
-  | 'REPLAYED';
+  'REJECTED' | 'IGNORED' | 'DEFER' | 'RECORDED' | 'REPLAYED';
 
 const INVALID = 'vexa-completion-attestation-invalid';
 const CONFLICT = 'vexa-completion-attestation-conflict';
@@ -88,8 +84,7 @@ export class PostgresVexaCompletionAttestation {
       const clock = one(
         await tx.$queryRaw`SELECT floor(extract(epoch FROM clock_timestamp()))::text AS seconds`,
       );
-      if (!clock || typeof clock.seconds !== 'string')
-        throw new Error(INVALID);
+      if (!clock || typeof clock.seconds !== 'string') throw new Error(INVALID);
       const verified = this.verifier.verify(
         rawBody,
         signature,
@@ -155,9 +150,7 @@ export class PostgresVexaCompletionAttestation {
         !positive(bound.scheduleVersion, 2147483647) ||
         bound.dispatchVersion !== bound.scheduleVersion ||
         bound.sessionVersion !== bound.scheduleVersion ||
-        !['SCHEDULED', 'IN_PROGRESS', 'ENDED'].includes(
-          String(bound.lifecycle),
-        )
+        !['SCHEDULED', 'IN_PROGRESS', 'ENDED'].includes(String(bound.lifecycle))
       )
         return 'REJECTED';
       const session = Object.freeze({
@@ -169,8 +162,7 @@ export class PostgresVexaCompletionAttestation {
       });
       const read: Read = { $queryRaw: (q, ...v) => tx.$queryRaw(q, ...v) };
       if (
-        (await this.policy.authorize(read, session, this.connectionId)) !==
-        true
+        (await this.policy.authorize(read, session, this.connectionId)) !== true
       )
         return 'REJECTED';
       const eventHash = createHash('sha256')
