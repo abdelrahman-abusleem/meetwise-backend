@@ -7,6 +7,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/auth.types';
@@ -16,6 +17,7 @@ import { AuthOriginGuard } from '../auth/guards/auth-origin.guard';
 import { CreateMeetingDto } from './create-meeting.dto';
 import { MeetingCreateService } from './meeting-create.service';
 import { MeetingReadService } from './meeting-read.service';
+import { MeetingListService } from './meeting-list.service';
 import { CancellationRequestDto } from './cancellation-request.dto';
 import { CancellationRequestService } from './cancellation-request.service';
 
@@ -25,8 +27,27 @@ export class MeetingsController {
   constructor(
     private readonly meetings: MeetingCreateService,
     private readonly reads: MeetingReadService,
+    private readonly listings: MeetingListService,
     private readonly cancellations: CancellationRequestService,
   ) {}
+  @Get()
+  @Header('Cache-Control', 'no-store')
+  list(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Query('limit') limit?: string,
+    @Query('cursor') cursor?: string,
+    @Query('kind') kind?: string,
+    @Query('departmentId') departmentId?: string,
+    @Query('lifecycle') lifecycle?: string,
+  ) {
+    return this.listings.list(actor, {
+      limit,
+      cursor,
+      kind,
+      departmentId,
+      lifecycle,
+    });
+  }
   @Post(':meetingId/cancellation-requests')
   @Header('Cache-Control', 'no-store')
   requestCancellation(

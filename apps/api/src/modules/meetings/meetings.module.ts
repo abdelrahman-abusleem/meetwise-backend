@@ -7,6 +7,7 @@ import { MeetingSchedulingService } from './meeting-scheduling.service';
 import { MeetingCreateService } from './meeting-create.service';
 import { MeetingCreateStore } from './meeting-create.store';
 import { MeetingReadService } from './meeting-read.service';
+import { MeetingListService } from './meeting-list.service';
 import { CancellationRequestService } from './cancellation-request.service';
 import { CancellationRequestStore } from './cancellation-request.store';
 import { CancellationDecisionsController } from './cancellation-decisions.controller';
@@ -24,6 +25,7 @@ import { CancellationDecisionStore } from './cancellation-decision.store';
     MeetingCreateService,
     MeetingCreateStore,
     MeetingReadService,
+    MeetingListService,
     MeetingSchedulingService,
     CancellationRequestService,
     CancellationRequestStore,
