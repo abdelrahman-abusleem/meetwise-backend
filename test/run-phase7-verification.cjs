@@ -124,6 +124,8 @@ function qualityPlan(plan, group) {
   )
     throw new Error('Quality check stage assignment invalid');
   const required = new Set(groups[group]);
+  // ESLint resolves Prisma types even when it runs in a separate job.
+  if (group === 'lint') required.add('prisma-client');
   for (const stage of [...plan].reverse()) {
     if (required.has(stage.id))
       for (const dependency of stage.requires) required.add(dependency);

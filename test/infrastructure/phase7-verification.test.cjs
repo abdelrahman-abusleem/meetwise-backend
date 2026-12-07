@@ -97,6 +97,7 @@ test('six required quality checks cover every full verification stage without re
     }
   }
   assert.deepEqual([...covered].sort(), full.map((stage) => stage.id).sort());
+  assert.deepEqual(qualityPlan(full, 'lint').map((stage) => stage.id), ['schema', 'prisma-client', 'lint']);
   assert.throws(() => qualityPlan(full, 'unknown'));
   assert.throws(() => qualityPlan([...full, { id: 'new-unassigned', requires: [] }], 'build'));
 });
