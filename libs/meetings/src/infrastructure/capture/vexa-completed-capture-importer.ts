@@ -91,9 +91,7 @@ function text(value: unknown, limit: number): value is string {
   );
 }
 function millis(value: unknown): value is number {
-  return (
-    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-  );
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
 // Explicit final-snapshot import only. Not a streaming webhook or a provider
@@ -232,7 +230,9 @@ export class VexaCompletedCaptureImporter {
           locked.dispatchVersion !== locked.scheduleVersion
         )
           return UNAVAILABLE;
-        const read: Read = { $queryRaw: (q, ...v) => tx.$queryRaw(q, ...v) };
+        const read: Read = {
+          $queryRaw: (q, ...v: unknown[]) => tx.$queryRaw(q, ...v),
+        };
         const allowed = () =>
           this.policy.authorize(read, session, this.connectionId, proof);
         if ((await allowed()) !== true) return UNAVAILABLE;

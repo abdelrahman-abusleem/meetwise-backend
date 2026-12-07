@@ -8,6 +8,7 @@ import request, { type Response } from 'supertest';
 import { ApiModule } from '../src/api.module';
 import { GlobalExceptionFilter } from '../src/filters/global-exception.filter';
 import { PasswordHasherService } from '../src/modules/auth/services/password-hasher.service';
+import { ActorAuthorityService } from '../src/modules/auth/services/actor-authority.service';
 import { MeetingCreateStore } from '../src/modules/meetings/meeting-create.store';
 import { CancellationRequestStore } from '../src/modules/meetings/cancellation-request.store';
 import { CancellationDecisionStore } from '../src/modules/meetings/cancellation-decision.store';
@@ -544,10 +545,50 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
         title: 'Synthetic rival requests',
       }).expect(201),
     );
-    const results = await Promise.all([
-      cancelRequest(memberCookies, meeting.id),
-      cancelRequest(ownerCookies, meeting.id),
-    ]);
+    // Force owner to hold the meeting lock while the member (the recipient of
+    // the cancellation notification) already holds their actor row lock.
+    // The notification FK needs KEY SHARE on that member row.
+    let releaseFirst!: () => void;
+    let firstReady!: () => void;
+    let secondReady!: () => void;
+    const proceed = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const firstLocked = new Promise<void>((resolve) => {
+      firstReady = resolve;
+    });
+    const secondLocked = new Promise<void>((resolve) => {
+      secondReady = resolve;
+    });
+    const store = app.get(CancellationRequestStore);
+    const originalPending = store.pending.bind(store);
+    let first = true;
+    jest.spyOn(store, 'pending').mockImplementation(async (tx, id) => {
+      if (first) {
+        first = false;
+        firstReady();
+        await proceed;
+      }
+      return originalPending(tx, id);
+    });
+    const authority = app.get(ActorAuthorityService);
+    const originalAuthority = authority.assertActiveSystemActor.bind(authority);
+    jest
+      .spyOn(authority, 'assertActiveSystemActor')
+      .mockImplementation(async (...args) => {
+        await originalAuthority(...args);
+        if (args[1].id === member.id) secondReady();
+      });
+    const ownerCall = cancelRequest(ownerCookies, meeting.id).then(
+      (response) => response,
+    );
+    await firstLocked;
+    const memberCall = cancelRequest(memberCookies, meeting.id).then(
+      (response) => response,
+    );
+    await secondLocked;
+    releaseFirst();
+    const results = await Promise.all([ownerCall, memberCall]);
     expect(results.map((result) => result.status).sort()).toEqual([201, 409]);
     expect(
       await db.$queryRaw`SELECT count(*)::int AS count FROM cancellation_requests WHERE meeting_id=${meeting.id}::uuid`,

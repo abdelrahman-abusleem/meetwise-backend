@@ -3819,8 +3819,13 @@ test('Vexa final capture imports encrypted ordered events atomically and refuses
       assert.equal((await rows(db,'SELECT count(*)::int AS count FROM '+table))[0].count,0);
     }
     await db.exec('DROP TRIGGER test_reject_capture_completion ON outbox_events');
+    const {VexaCompletedCaptureDispatcher}=require('../../libs/meetings/src/infrastructure/nest/vexa-completed-capture.module.ts');
+    const dispatcher=new VexaCompletedCaptureDispatcher({runner:runner(db),connections:[{connectionId,importer}],intervalMs:60000,pageSize:10});
+    assert.deepEqual(await dispatcher.runOnce(),{inspected:1,imported:1,unavailable:0,failed:0});
+    assert.deepEqual(await dispatcher.runOnce(),{inspected:0,imported:0,unavailable:0,failed:0});
     const imported=await importer.importCompleted(session);
-    assert.equal(imported.kind,'IMPORTED');
+    assert.equal(imported.kind,'REPLAYED');
+    await dispatcher.onModuleDestroy();
     assert.equal(imported.segmentCount,2);
     const stored=await rows(db,'SELECT encrypted_event FROM transcript_inbox');
     assert.equal(stored.length,3);

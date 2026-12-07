@@ -13,8 +13,7 @@ type VerifiedWebhook = Readonly<{
   payload: Readonly<Record<string, unknown>>;
 }>;
 export type VexaWebhookVerification =
-  | VerifiedWebhook
-  | Readonly<{ kind: 'REJECTED' }>;
+  VerifiedWebhook | Readonly<{ kind: 'REJECTED' }>;
 
 // One verifier per configured provider connection. Only the documented
 // timestamped raw-body signature is accepted; legacy Bearer auth is not a
