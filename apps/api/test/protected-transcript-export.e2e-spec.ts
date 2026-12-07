@@ -304,6 +304,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         let expiryAvailable = true;
         let reviewAllowed = true;
         let duplicateComplete = false;
+        let forcedDuplicateBlockId: string | null = null;
+        let bulkDuplicateBlockedId: string | null = null;
         const reviewContentStore = new PostgresAnalysisOutputContentStore(
           runner,
           new AnalysisContentEnvelope(
@@ -403,6 +405,23 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
                 useFactory: () => ({
                   runner,
                   content: protectedReviewContent,
+                  bulk: {
+                    key: Buffer.alloc(32, 79),
+                    ttlMs: 120000,
+                    scope: {
+                      authorize: (_read, actor) =>
+                        Promise.resolve(
+                          reviewAllowed &&
+                            actor.actorId === approverId &&
+                            actor.meetingId === meetingId,
+                        ),
+                      duplicateReady: (_read, item) =>
+                        Promise.resolve(
+                          duplicateComplete &&
+                            item.itemId !== bulkDuplicateBlockedId,
+                        ),
+                    },
+                  },
                   edit: {
                     envelope: revisionEnvelope,
                     maxTextBytes: 4096,
@@ -433,7 +452,11 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
                             context.actorId === reviewerId) &&
                           context.meetingId === meetingId,
                       ),
-                    duplicateComplete: () => Promise.resolve(duplicateComplete),
+                    duplicateComplete: (_read, command) =>
+                      Promise.resolve(
+                        duplicateComplete &&
+                          command.itemId !== forcedDuplicateBlockId,
+                      ),
                   },
                 }),
               },
@@ -701,6 +724,18 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
                                   body: marker,
                                   evidence: [{ segmentId, quote: marker }],
                                 },
+                                {
+                                  kind: 'ACTION_ITEM',
+                                  title: marker + ' bulk one',
+                                  body: marker,
+                                  evidence: [{ segmentId, quote: marker }],
+                                },
+                                {
+                                  kind: 'ACTION_ITEM',
+                                  title: marker + ' bulk two',
+                                  body: marker,
+                                  evidence: [{ segmentId, quote: marker }],
+                                },
                               ],
                             }),
                           },
@@ -885,6 +920,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           { status: 'PENDING' },
           { status: 'PENDING' },
           { status: 'PENDING' },
+          { status: 'PENDING' },
+          { status: 'PENDING' },
         ]);
         const encryptedOutput = await pool.query<{ purpose: string }>(
           'SELECT purpose,encrypted_content FROM analysis_output_contents WHERE run_id=$1 ORDER BY purpose',
@@ -894,10 +931,16 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           'BODY',
           'BODY',
           'BODY',
+          'BODY',
+          'BODY',
           'MANIFEST',
           'QUOTE',
           'QUOTE',
           'QUOTE',
+          'QUOTE',
+          'QUOTE',
+          'TITLE',
+          'TITLE',
           'TITLE',
           'TITLE',
           'TITLE',
@@ -911,7 +954,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         const actionIds = itemRows.rows
           .filter((row) => row.kind === 'ACTION_ITEM')
           .map((row) => row.id);
-        if (!itemId || actionIds.length !== 2)
+        if (!itemId || actionIds.length !== 4)
           throw new Error('Synthetic review items missing');
         const reviewUrl =
           '/meetings/' + meetingId + '/analysis/items/' + itemId;
@@ -976,6 +1019,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         });
         let actionId: string | undefined;
         let rejectedId: string | undefined;
+        const bulkIds: string[] = [];
         for (const id of actionIds) {
           const response = await request(server)
             .get('/meetings/' + meetingId + '/analysis/items/' + id)
@@ -984,8 +1028,10 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           const title = (response.body as { title: string }).title;
           if (title === marker + ' action') actionId = id;
           if (title === marker + ' rejected') rejectedId = id;
+          if (title.startsWith(marker + ' bulk ')) bulkIds.push(id);
         }
-        if (!actionId || !rejectedId)
+        bulkIds.sort();
+        if (!actionId || !rejectedId || bulkIds.length !== 2)
           throw new Error('Review fixtures missing');
         const rejectUrl =
           '/meetings/' +
@@ -1034,11 +1080,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           (value: string) => value.split(';')[0],
         );
         const editUrl = actionUrl.slice(0, -'/approve'.length) + '/edit';
-        const edit = (
-          title: string,
-          expectedVersion: number,
-          body = marker,
-        ) =>
+        const edit = (title: string, expectedVersion: number, body = marker) =>
           request(server)
             .post(editUrl)
             .set('Cookie', reviewerCookies)
@@ -1122,7 +1164,122 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         await duplicateJob.waitUntilFinished(issueEvents, 5000);
         expect(issueCalls).toBe(1);
         executionAllowed = false;
+
+        const bulkUrl = '/meetings/' + meetingId + '/analysis/approve-remaining';
+        const bulkPreview = () =>
+          request(server)
+            .post(bulkUrl + '/preview')
+            .set('Cookie', approverCookies)
+            .set('Origin', origin)
+            .send({});
+        const confirmBulk = (
+          token: string,
+          key: string,
+          acceptedIds: readonly string[],
+          confirmPartial: boolean,
+        ) =>
+          request(server)
+            .post(bulkUrl + '/confirm')
+            .set('Cookie', approverCookies)
+            .set('Origin', origin)
+            .set('Idempotency-Key', key)
+            .send({ token, acceptedIds, confirmPartial });
+        await authenticated.post(bulkUrl + '/preview').send({}).expect(404);
+        await request(server)
+          .post(bulkUrl + '/preview')
+          .set('Cookie', reviewerCookies)
+          .set('Origin', origin)
+          .send({})
+          .expect(404);
+        const firstBulkId = bulkIds[0];
+        const secondBulkId = bulkIds[1];
+        if (!firstBulkId || !secondBulkId)
+          throw new Error('Bulk fixtures missing');
+        bulkDuplicateBlockedId = firstBulkId;
+        const blockedPreview = await bulkPreview().expect(200);
+        const blocked = blockedPreview.body as {
+          token: string;
+          preview: {
+            readyItemIds: string[];
+            duplicatePendingItemIds: string[];
+          };
+        };
+        expect(blocked.preview.readyItemIds).toEqual([secondBulkId]);
+        expect(blocked.preview.duplicatePendingItemIds).toEqual([firstBulkId]);
+        bulkDuplicateBlockedId = null;
+        await confirmBulk(
+          blocked.token,
+          randomUUID(),
+          [secondBulkId],
+          true,
+        ).expect(409);
+        const readyPreview = await bulkPreview().expect(200);
+        const ready = readyPreview.body as {
+          token: string;
+          preview: {
+            readyItemIds: string[];
+            alreadyApprovedItemIds: string[];
+            notReadyItemIds: string[];
+          };
+        };
+        expect(ready.preview.readyItemIds).toEqual(bulkIds);
+        expect(ready.preview.alreadyApprovedItemIds.sort()).toEqual(
+          [itemId, actionId].sort(),
+        );
+        expect(ready.preview.notReadyItemIds).toEqual([rejectedId]);
+        await confirmBulk(ready.token, randomUUID(), bulkIds, false).expect(
+          409,
+        );
+        await confirmBulk(
+          ready.token,
+          randomUUID(),
+          [randomUUID()],
+          true,
+        ).expect(409);
+        const bulkKey = randomUUID();
+        forcedDuplicateBlockId = secondBulkId;
+        await confirmBulk(ready.token, bulkKey, bulkIds, true).expect(409);
+        const afterRollback = await pool.query(
+          'SELECT id,status FROM analysis_items WHERE id=ANY($1::uuid[]) ORDER BY id',
+          [bulkIds],
+        );
+        expect(afterRollback.rows).toEqual(
+          bulkIds.map((id) => ({ id, status: 'PENDING' })),
+        );
+        forcedDuplicateBlockId = null;
+        const bulkConfirmed = await confirmBulk(
+          ready.token,
+          bulkKey,
+          bulkIds,
+          true,
+        ).expect(200);
+        expect(bulkConfirmed.body).toMatchObject({
+          approvedItemIds: bulkIds,
+          executionIds: [],
+          excluded: [{ id: rejectedId, reason: 'NOT_READY' }],
+        });
+        expect(
+          (await confirmBulk(ready.token, bulkKey, bulkIds, true).expect(200))
+            .body,
+        ).toEqual(bulkConfirmed.body);
+        await confirmBulk(
+          ready.token,
+          bulkKey,
+          [firstBulkId],
+          true,
+        ).expect(409);
+        expect(
+          (
+            await pool.query(
+              'SELECT id FROM executions WHERE analysis_item_id=ANY($1::uuid[])',
+              [bulkIds],
+            )
+          ).rows,
+        ).toHaveLength(0);
+        expect(issueCalls).toBe(1);
         reviewAllowed = false;
+        await bulkPreview().expect(404);
+        await confirmBulk(ready.token, bulkKey, bulkIds, true).expect(404);
         await reject(rejectionReason).expect(404);
         await reviewGet().expect(404);
         await approve(approval).expect(404);
@@ -1133,6 +1290,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         );
         await reviewGet().expect(404);
         await approve(approval).expect(404);
+        await bulkPreview().expect(404);
+        await confirmBulk(ready.token, bulkKey, bulkIds, true).expect(404);
         expect(
           (
             await pool.query(

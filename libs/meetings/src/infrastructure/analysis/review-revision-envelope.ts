@@ -37,9 +37,7 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const KEY_VERSION = /^[a-zA-Z0-9_.-]{1,128}$/;
 const UNAVAILABLE = 'review-revision-content-unavailable';
 
-export function requireRevisionBinding(
-  binding: ReviewRevisionIdentity,
-): void {
+export function requireRevisionBinding(binding: ReviewRevisionIdentity): void {
   if (
     !binding ||
     ![binding.itemId, binding.actorId, binding.snapshotRef].every(
