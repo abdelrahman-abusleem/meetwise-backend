@@ -3732,3 +3732,70 @@ test('Vexa dispatch ledger fences network effects, exact records and ambiguous r
     await assert.rejects(db.query('DELETE FROM vexa_capture_dispatches WHERE bot_session_id=$1',[ambiguous.job.botSessionId]),/immutable/);
   } finally {await db.close();}
 });
+
+test('Vexa final capture imports encrypted ordered events atomically and refuses contradictory replay', async () => {
+  const db=new PGlite();
+  try {
+    for(const name of versions) await db.exec(sql(name));
+    const {VexaCompletedCaptureImporter}=require('../../libs/meetings/src/infrastructure/capture/vexa-completed-capture-importer.ts');
+    const {TranscriptEnvelope}=require('../../libs/meetings/src/infrastructure/transcript-envelope.ts');
+    const {PostgresTranscriptExportSnapshot}=require('../../libs/meetings/src/infrastructure/export/postgres-transcript-export-snapshot.ts');
+    const userId=randomUUID(),meetingId=randomUUID(),botSessionId=randomUUID(),connectionId=randomUUID();
+    const session={meetingId,botSessionId,attempt:1,nativeMeetingId:'abc-defg-hij',providerMeetingId:321};
+    await db.transaction(async(tx)=>{
+      await tx.exec('SET CONSTRAINTS ALL DEFERRED');
+      await tx.query("INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES($1,$2,'Fixture owner','OWNER','unusable',clock_timestamp())",[userId,userId+'@example.invalid']);
+      await tx.query("INSERT INTO meetings(id,kind,visibility,title,created_by_id,meeting_admin_id,lifecycle,schedule_version) VALUES($1,'GENERAL','COMPANY','Fixture capture',$2,$2,'ENDED',1)",[meetingId,userId]);
+      await tx.query("INSERT INTO meeting_access(meeting_id,user_id,role) VALUES($1,$2,'MEETING_ADMIN')",[meetingId,userId]);
+      await tx.query('INSERT INTO bot_sessions(id,meeting_id,schedule_version) VALUES($1,$2,1)',[botSessionId,meetingId]);
+      await tx.query("INSERT INTO vexa_capture_dispatches(bot_session_id,meeting_id,schedule_version,connection_id,native_meeting_id,attempt,request_hash) VALUES($1,$2,1,$3,$4,1,$5)",[botSessionId,meetingId,connectionId,session.nativeMeetingId,hash]);
+      await tx.query("UPDATE vexa_capture_dispatches SET state='BOUND',provider_meeting_id=321,observation='JOINING',settled_at=clock_timestamp() WHERE bot_session_id=$1",[botSessionId]);
+    });
+    const marker='private synthetic capture transcript';
+    const first={providerSegmentId:'segment-1',startMs:0,endMs:1000,text:marker,speakerLabel:'speaker',language:'en'};
+    const second={providerSegmentId:'segment-2',startMs:1000,endMs:2000,text:'synthetic later segment',speakerLabel:null,language:'ar'};
+    let candidate={kind:'CANDIDATE',session,segments:[second,first]};
+    let permitted=false;
+    const encryption=new TranscriptEnvelope({activeVersion:()=> 'test',keyFor:()=>Buffer.alloc(32,80)});
+    const source={readCompletedCandidate:async()=>candidate};
+    const policy={async authorize(read,binding,connection,proof){
+      assert.equal(read.$executeRaw,undefined);
+      assert.deepEqual(binding,session);
+      assert.equal(connection,connectionId);
+      assert.equal(proof.segmentCount,2);
+      assert.match(proof.candidateFingerprint,/^[a-f0-9]{64}$/);
+      return permitted;
+    }};
+    const make=()=>new VexaCompletedCaptureImporter(runner(db),source,encryption,connectionId,policy,Buffer.alloc(32,81),10,4096);
+    let importer=make();
+    assert.deepEqual(await importer.importCompleted(session),{kind:'UNAVAILABLE'});
+    permitted=true;
+    assert.deepEqual(await importer.importCompleted({...session,providerMeetingId:999}),{kind:'UNAVAILABLE'});
+    await db.exec("CREATE FUNCTION test_reject_capture_completion() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN IF NEW.type='transcript.revision_ready.v1' THEN RAISE EXCEPTION 'synthetic completion failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER test_reject_capture_completion BEFORE INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION test_reject_capture_completion()");
+    await assert.rejects(importer.importCompleted(session),/synthetic completion failure/);
+    for(const table of ['transcript_inbox','transcript_inbox_receipts','transcript_segments','transcripts','transcript_processing_audit','outbox_events']){
+      assert.equal((await rows(db,'SELECT count(*)::int AS count FROM '+table))[0].count,0);
+    }
+    await db.exec('DROP TRIGGER test_reject_capture_completion ON outbox_events');
+    const imported=await importer.importCompleted(session);
+    assert.equal(imported.kind,'IMPORTED');
+    assert.equal(imported.segmentCount,2);
+    const stored=await rows(db,'SELECT encrypted_event FROM transcript_inbox');
+    assert.equal(stored.length,3);
+    assert.ok(!JSON.stringify(stored).includes(marker));
+    const [head]=await rows(db,'SELECT id,revision,snapshot_hash,state FROM transcripts');
+    assert.equal(head.state,'COMPLETE');
+    assert.equal(head.id,imported.transcriptId);
+    const snapshot=await runner(db).$transaction(tx=>new PostgresTranscriptExportSnapshot(encryption,8192).read(tx,{meetingId,transcriptId:head.id,revision:head.revision,snapshotHash:head.snapshot_hash}));
+    assert.deepEqual(snapshot.rows.map(r=>r.text),[first.text,second.text]);
+    importer=make();
+    assert.deepEqual(await importer.importCompleted(session),{...imported,kind:'REPLAYED'});
+    assert.equal((await rows(db,"SELECT id FROM outbox_events WHERE type='transcript.revision_ready.v1'")).length,1);
+    candidate={...candidate,segments:[first,{...second,text:'different provider payload'}]};
+    await assert.rejects(importer.importCompleted(session),/import-conflict/);
+    candidate={...candidate,segments:[first,second]};
+    permitted=false;
+    assert.deepEqual(await importer.importCompleted(session),{kind:'UNAVAILABLE'});
+    assert.equal((await rows(db,'SELECT id FROM transcript_inbox')).length,3);
+  } finally {await db.close();}
+});

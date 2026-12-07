@@ -109,9 +109,8 @@ function base(value: string): string {
 }
 export function vexaNativeMeetingId(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 256) return null;
-  const match = /^https:\/\/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})$/.exec(
-    value,
-  );
+  const match =
+    /^https:\/\/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})$/.exec(value);
   return match?.[1] ?? null;
 }
 function observation(status: unknown): Observation | null {
