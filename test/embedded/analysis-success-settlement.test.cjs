@@ -3599,7 +3599,7 @@ test('external CREATE approval atomically commits a scoped immutable execution a
     assert.equal((await dispatch.resolveUnknown({...ctx,expectedAttemptCount:1,command:'RESOLVE_UNKNOWN_NOT_EXECUTED',reason:'fixture-proven-no-effect'})).settled,true);
     const {ExternalExecutionRuntime}=require('../../libs/external-actions/src/infrastructure/external-execution-runtime.ts');
     const {BoundIssueProviderRegistry}=require('../../libs/external-actions/src/infrastructure/bound-issue-provider.ts');
-    let providerCalls=0;
+    let providerCalls=0,lookupCalls=0,issueBody=null,allowLookup=false,revokeDuringLookup=false;
     const registry=new BoundIssueProviderRegistry([{
       routeId,connectionId,departmentId,
       config:{
@@ -3609,6 +3609,12 @@ test('external CREATE approval atomically commits a scoped immutable execution a
         maxRequestBytes:16384,maxResponseBytes:16384,
       },
     }],async(url,init)=>{
+      if(init.method==='GET'){
+        lookupCalls++;
+        assert.equal(url,'https://api.github.com/repos/fixture/repo/issues?state=all&per_page=100&page=1');
+        if(revokeDuringLookup)loadAllowed=false;
+        return new Response(JSON.stringify(allowLookup?[issueBody]:[]),{status:200});
+      }
       providerCalls++;
       assert.equal(url,'https://api.github.com/repos/fixture/repo/issues');
       assert.equal(init.method,'POST');
@@ -3618,19 +3624,38 @@ test('external CREATE approval atomically commits a scoped immutable execution a
       assert.equal((await dispatch.getExecutionFacts(ctx)).status,'DISPATCHING');
       assert.equal((await dispatch.claimExecution(ctx)).refusal,'CLAIM_RACE_LOST');
       assert.equal((await dispatch.settleDispatchOutcome({...ctx,fence:first.fence,command:'CONFIRM_SUCCESS',externalRef:'42'})).settled,false);
-      return new Response(JSON.stringify({
-        number:42,body:body.body,user:{id:123},html_url:'https://github.com/fixture/repo/issues/42',
-      }),{status:201});
+      issueBody={number:42,body:body.body,user:{id:123},html_url:'https://github.com/fixture/repo/issues/42'};
+      throw Error('synthetic lost response after external create');
     });
     const runtime=new ExternalExecutionRuntime(dispatch,registry);
     assert.equal(await runtime.runTurn(created.executionId),'RETRY_REQUIRED');
     assert.equal(providerCalls,0);
-    assert.equal(await runtime.retryProvenNoEffect(created.executionId),'ACK');
+    assert.equal(await runtime.retryProvenNoEffect(created.executionId),'RECONCILIATION_REQUIRED');
+    assert.equal(await runtime.runTurn(created.executionId),'RECONCILIATION_REQUIRED');
+    assert.equal(await runtime.reconcileUnknown(created.executionId),'RECONCILIATION_REQUIRED');
+    allowLookup=true;
+    revokeDuringLookup=true;
+    assert.equal(await runtime.reconcileUnknown(created.executionId),'RECONCILIATION_REQUIRED');
+    assert.equal((await dispatch.getExecutionFacts(ctx)).status,'UNKNOWN');
+    assert.equal(await runtime.reconcileUnknown(created.executionId),'RECONCILIATION_REQUIRED');
+    assert.equal(lookupCalls,2);
+    revokeDuringLookup=false;
+    loadAllowed=true;
+    const {ExternalExecutionDispatcher}=require('../../libs/external-actions/src/infrastructure/nest/external-execution.module.ts');
+    const dispatcher=new ExternalExecutionDispatcher(runner(db),dispatch,{
+      async add(){throw Error('Reconciliation must not enqueue CREATE');},
+    },{pageSize:10,intervalMs:60000,reconcileUnknown:true},()=>{},runtime);
+    assert.equal(await dispatcher.runOnce(),0);
+    assert.equal(await dispatcher.runOnce(),0);
+    await dispatcher.onModuleDestroy();
     assert.equal(await runtime.runTurn(created.executionId),'ACK');
     assert.equal(providerCalls,1);
+    assert.equal(lookupCalls,3);
+    assert.deepEqual(await rows(db,'SELECT attempt_number,resolution,external_id FROM execution_reconciliations ORDER BY attempt_number'),[{attempt_number:1,resolution:'PROVEN_NO_EFFECT',external_id:null},{attempt_number:2,resolution:'FOUND',external_id:'42'}]);
+    await assert.rejects(db.query('DELETE FROM execution_reconciliations WHERE execution_id=$1',[created.executionId]),/immutable/);
     assert.equal((await dispatch.getExecutionFacts(ctx)).status,'SUCCEEDED');
     assert.equal((await dispatch.claimExecution(ctx)).refusal,'CLAIM_RACE_LOST');
-    assert.deepEqual(await rows(db,'SELECT attempt_number,outcome FROM execution_attempts ORDER BY attempt_number'),[{attempt_number:1,outcome:'UNKNOWN'},{attempt_number:2,outcome:'SUCCEEDED'}]);
+    assert.deepEqual(await rows(db,'SELECT attempt_number,outcome FROM execution_attempts ORDER BY attempt_number'),[{attempt_number:1,outcome:'UNKNOWN'},{attempt_number:2,outcome:'UNKNOWN'}]);
     await assert.rejects(db.query("UPDATE execution_attempts SET outcome='SUCCEEDED' WHERE id=$1",[first.fence.attemptId]),/immutable/);
     allowed=false;
     await assert.rejects(store.approve(command),/not-authorized/);

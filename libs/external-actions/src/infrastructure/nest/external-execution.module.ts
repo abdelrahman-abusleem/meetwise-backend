@@ -29,12 +29,17 @@ export interface ExternalExecutionWorkerBindings {
   readonly providers: ExecutionProviderBindings;
   readonly leaseSeconds: number;
   readonly maxAttempts: number;
-  readonly dispatch?: Readonly<{ pageSize: number; intervalMs: number }>;
+  readonly dispatch?: Readonly<{
+    pageSize: number;
+    intervalMs: number;
+    reconcileUnknown?: boolean;
+  }>;
 }
 
 export class ExternalExecutionDispatcher {
   private cursor: string | null = null;
   private expiryCursor: string | null = null;
+  private reconcileCursor: string | null = null;
   private timer: ReturnType<typeof setInterval> | undefined;
   private inFlight: Promise<number> | undefined;
   private stopped = false;
@@ -50,6 +55,10 @@ export class ExternalExecutionDispatcher {
       ExternalExecutionWorkerBindings['dispatch']
     >,
     private readonly report: () => void,
+    private readonly reconciliation?: Pick<
+      ExternalExecutionRuntime,
+      'reconcileUnknown'
+    >,
   ) {
     if (
       typeof runner?.$queryRaw !== 'function' ||
@@ -62,7 +71,11 @@ export class ExternalExecutionDispatcher {
       !Number.isSafeInteger(config.intervalMs) ||
       config.intervalMs < 1 ||
       config.intervalMs > 2147483647 ||
-      typeof report !== 'function'
+      typeof report !== 'function' ||
+      (config.reconcileUnknown !== undefined &&
+        typeof config.reconcileUnknown !== 'boolean') ||
+      (config.reconcileUnknown === true &&
+        typeof reconciliation?.reconcileUnknown !== 'function')
     )
       throw new Error('execution-dispatch-config-invalid');
   }
@@ -122,7 +135,35 @@ export class ExternalExecutionDispatcher {
       );
     this.cursor =
       pending.length === this.config.pageSize ? (pending.at(-1) ?? null) : null;
+    if (this.config.reconcileUnknown === true) await this.reconcilePage();
     return pending.length;
+  }
+
+  private async reconcilePage(): Promise<void> {
+    const runtime = this.reconciliation;
+    if (!runtime) throw new Error('execution-dispatch-config-invalid');
+    const unknown = this.ids(
+      await this.runner.$queryRaw`
+        SELECT id FROM executions WHERE status='UNKNOWN'
+          AND (${this.reconcileCursor}::uuid IS NULL OR id>${this.reconcileCursor}::uuid)
+        ORDER BY id LIMIT ${this.config.pageSize}::integer
+      `,
+    );
+    for (const id of unknown) {
+      if (this.stopped) break;
+      try {
+        await runtime.reconcileUnknown(id);
+      } catch {
+        // An unavailable lookup never permits a CREATE or blocks later IDs.
+        try {
+          this.report();
+        } catch {
+          // Reporting is not part of reconciliation.
+        }
+      }
+    }
+    this.reconcileCursor =
+      unknown.length === this.config.pageSize ? (unknown.at(-1) ?? null) : null;
   }
 
   onModuleInit(): void {
@@ -226,11 +267,13 @@ export class ExternalExecutionModule {
             token,
             PostgresExternalExecutionStore,
             getQueueToken(EXTERNAL_EXECUTION_QUEUE),
+            ExternalExecutionRuntime,
           ],
           useFactory: (
             config: ExternalExecutionWorkerBindings,
             store: PostgresExternalExecutionStore,
             queue: Queue<unknown>,
+            runtime: ExternalExecutionRuntime,
           ) => {
             if (!config.dispatch) return Object.freeze({});
             const logger = new Logger(ExternalExecutionDispatcher.name);
@@ -240,6 +283,7 @@ export class ExternalExecutionModule {
               queue,
               config.dispatch,
               () => logger.error('External execution dispatch unavailable'),
+              runtime,
             );
           },
         },

@@ -14,6 +14,8 @@ type Repository = Pick<
   | 'claimExecution'
   | 'settleDispatchOutcome'
   | 'markExpiredUnknown'
+  | 'prepareReconciliation'
+  | 'confirmReconciliation'
 >;
 
 export interface ExecutionProviderBindings {
@@ -101,6 +103,8 @@ export class ExternalExecutionRuntime {
       typeof repository.claimExecution !== 'function' ||
       typeof repository.settleDispatchOutcome !== 'function' ||
       typeof repository.markExpiredUnknown !== 'function' ||
+      typeof repository.prepareReconciliation !== 'function' ||
+      typeof repository.confirmReconciliation !== 'function' ||
       typeof providers?.select !== 'function'
     )
       throw new Error('execution-runtime-config-invalid');
@@ -114,6 +118,38 @@ export class ExternalExecutionRuntime {
   // work. Ordinary queue redelivery cannot enter this branch.
   retryProvenNoEffect(executionId: string): Promise<ExecutionTurnVerdict> {
     return this.turn(executionId, true);
+  }
+
+  // Positive evidence only. Even a provider claiming NOT_FOUND_PROVEN is
+  // insufficient here: search visibility and eventual consistency can lie.
+  async reconcileUnknown(executionId: string): Promise<ExecutionTurnVerdict> {
+    if (!UUID.test(executionId)) return 'REFUSED';
+    const expected = await this.repository.prepareReconciliation(executionId);
+    if (!expected) return 'RECONCILIATION_REQUIRED';
+    let result: Outcome;
+    try {
+      const provider = this.providers.select(expected.identity);
+      if (!provider) return 'RECONCILIATION_REQUIRED';
+      const lookup = await provider.lookupExternalByCorrelation({
+        executionId,
+        operation: 'CREATE',
+        destination: expected.identity.destination,
+        targetKey: expected.identity.targetKey,
+      });
+      if (lookup.k !== 'FOUND') return 'RECONCILIATION_REQUIRED';
+      result = outcome({ ...lookup, k: 'CONFIRMED' });
+    } catch {
+      return 'RECONCILIATION_REQUIRED';
+    }
+    if (result.command !== 'CONFIRM_SUCCESS' || !result.externalRef)
+      return 'RECONCILIATION_REQUIRED';
+    return (await this.repository.confirmReconciliation(
+      expected,
+      result.externalRef,
+      result.externalUrl,
+    ))
+      ? 'ACK'
+      : 'RECONCILIATION_REQUIRED';
   }
 
   private async turn(
