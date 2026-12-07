@@ -156,6 +156,73 @@ export class PostgresExternalExecutionStore {
     return { executionExists: true, ...facts };
   }
 
+  private async lockIdentity(
+    tx: Sql,
+    executionId: string,
+  ): Promise<
+    | ExecutionSnapshotIdentity
+    | 'SNAPSHOT_DIVERGED'
+    | 'GENERAL_EXECUTION_FORBIDDEN'
+    | 'CONNECTION_UNAVAILABLE'
+  > {
+    const source = one(
+      await tx.$queryRaw`
+        SELECT e.approved_snapshot_id AS "snapshotId",e.analysis_item_id AS "itemId",
+          e.approved_revision AS "itemVersion",e.route_id AS "routeId",e.connection_id AS "connectionId",
+          e.destination,e.target_key AS "targetKey",i.meeting_id AS "meetingId",m.department_id AS "departmentId",
+          m.kind AS "meetingKind",r.enabled,d.status::text AS "departmentStatus",
+          s.body_encrypted_ref AS "bodyRef",s.fingerprint
+        FROM executions e JOIN approved_payload_snapshots s ON s.id=e.approved_snapshot_id
+        JOIN approval_decisions a ON a.id=s.approval_decision_id
+        JOIN analysis_items i ON i.id=s.item_id AND i.item_version=s.approved_revision
+        JOIN meetings m ON m.id=i.meeting_id
+        JOIN external_execution_routes r ON r.id=e.route_id AND r.department_id=m.department_id
+        JOIN departments d ON d.id=r.department_id
+        WHERE e.id=${executionId}::uuid AND i.status='APPROVED' AND i.schema_fields_validated
+          AND a.duplicate_decision='CREATE_NEW'
+          AND EXISTS(SELECT 1 FROM outbox_events o WHERE o.aggregate_id=e.id AND o.aggregate_type='Execution'
+            AND o.type='execution.requested.v1' AND o.aggregate_version=0 AND o.event_version=1)
+          AND EXISTS(SELECT 1 FROM item_evidence v WHERE v.item_id=i.id)
+          AND NOT EXISTS(SELECT 1 FROM item_evidence v WHERE v.item_id=i.id AND v.verification_status<>'VERIFIED')
+        FOR SHARE OF s,a,i,m,r,d
+      `,
+    );
+    if (!source) return 'SNAPSHOT_DIVERGED';
+    if (source.meetingKind !== 'TECH')
+      return 'GENERAL_EXECUTION_FORBIDDEN';
+    if (source.enabled !== true || source.departmentStatus !== 'ACTIVE')
+      return 'CONNECTION_UNAVAILABLE';
+    if (
+      !id(source.snapshotId) ||
+      !id(source.itemId) ||
+      !integer(source.itemVersion) ||
+      !id(source.routeId) ||
+      !id(source.connectionId) ||
+      !id(source.meetingId) ||
+      !id(source.departmentId) ||
+      !id(source.bodyRef) ||
+      !text(source.fingerprint) ||
+      !HASH.test(source.fingerprint) ||
+      (source.destination !== 'github' && source.destination !== 'jira') ||
+      !text(source.targetKey)
+    )
+      throw new Error(CORRUPT);
+    return Object.freeze({
+      executionId,
+      snapshotId: source.snapshotId,
+      itemId: source.itemId,
+      itemVersion: source.itemVersion,
+      meetingId: source.meetingId,
+      departmentId: source.departmentId,
+      connectionId: source.connectionId,
+      routeId: source.routeId,
+      destination: source.destination,
+      targetKey: source.targetKey,
+      bodyRef: source.bodyRef,
+      fingerprint: source.fingerprint,
+    });
+  }
+
   async claimExecution(
     context: ExecutionQueryContext,
     expected?: Readonly<{
@@ -196,62 +263,8 @@ export class PostgresExternalExecutionStore {
         return refused('CLAIM_RACE_LOST');
       if (current.attemptCount >= this.config.maxAttempts)
         return refused('CLAIM_RACE_LOST');
-      const source = one(
-        await tx.$queryRaw`
-          SELECT e.approved_snapshot_id AS "snapshotId",e.analysis_item_id AS "itemId",
-            e.approved_revision AS "itemVersion",e.route_id AS "routeId",e.connection_id AS "connectionId",
-            e.destination,e.target_key AS "targetKey",i.meeting_id AS "meetingId",m.department_id AS "departmentId",
-            m.kind AS "meetingKind",r.enabled,d.status::text AS "departmentStatus",
-            s.body_encrypted_ref AS "bodyRef",s.fingerprint
-          FROM executions e JOIN approved_payload_snapshots s ON s.id=e.approved_snapshot_id
-          JOIN approval_decisions a ON a.id=s.approval_decision_id
-          JOIN analysis_items i ON i.id=s.item_id AND i.item_version=s.approved_revision
-          JOIN meetings m ON m.id=i.meeting_id
-          JOIN external_execution_routes r ON r.id=e.route_id AND r.department_id=m.department_id
-          JOIN departments d ON d.id=r.department_id
-          WHERE e.id=${executionId}::uuid AND i.status='APPROVED' AND i.schema_fields_validated
-            AND a.duplicate_decision='CREATE_NEW'
-            AND EXISTS(SELECT 1 FROM outbox_events o WHERE o.aggregate_id=e.id AND o.aggregate_type='Execution'
-              AND o.type='execution.requested.v1' AND o.aggregate_version=0 AND o.event_version=1)
-            AND EXISTS(SELECT 1 FROM item_evidence v WHERE v.item_id=i.id)
-            AND NOT EXISTS(SELECT 1 FROM item_evidence v WHERE v.item_id=i.id AND v.verification_status<>'VERIFIED')
-          FOR SHARE OF s,a,i,m,r,d
-        `,
-      );
-      if (!source) return refused('SNAPSHOT_DIVERGED');
-      if (source.meetingKind !== 'TECH')
-        return refused('GENERAL_EXECUTION_FORBIDDEN');
-      if (source.enabled !== true || source.departmentStatus !== 'ACTIVE')
-        return refused('CONNECTION_UNAVAILABLE');
-      if (
-        !id(source.snapshotId) ||
-        !id(source.itemId) ||
-        !integer(source.itemVersion) ||
-        !id(source.routeId) ||
-        !id(source.connectionId) ||
-        !id(source.meetingId) ||
-        !id(source.departmentId) ||
-        !id(source.bodyRef) ||
-        !text(source.fingerprint) ||
-        !HASH.test(source.fingerprint) ||
-        (source.destination !== 'github' && source.destination !== 'jira') ||
-        !text(source.targetKey)
-      )
-        throw new Error(CORRUPT);
-      const identity: ExecutionSnapshotIdentity = Object.freeze({
-        executionId,
-        snapshotId: source.snapshotId,
-        itemId: source.itemId,
-        itemVersion: source.itemVersion,
-        meetingId: source.meetingId,
-        departmentId: source.departmentId,
-        connectionId: source.connectionId,
-        routeId: source.routeId,
-        destination: source.destination,
-        targetKey: source.targetKey,
-        bodyRef: source.bodyRef,
-        fingerprint: source.fingerprint,
-      });
+      const identity = await this.lockIdentity(tx, executionId);
+      if (typeof identity === 'string') return refused(identity);
       const approved = await this.admission.load(
         { $queryRaw: (query, ...values) => tx.$queryRaw(query, ...values) },
         identity,
@@ -390,6 +403,88 @@ export class PostgresExternalExecutionStore {
     });
   }
 
+  private async unknownBinding(tx: Sql, executionId: string) {
+    const current = one(
+      await tx.$queryRaw`
+        SELECT e.attempt_count AS "attemptCount",e.version
+        FROM executions e JOIN execution_attempts a
+          ON a.execution_id=e.id AND a.attempt_number=e.attempt_count
+        WHERE e.id=${executionId}::uuid AND e.status='UNKNOWN' AND a.outcome='UNKNOWN'
+        FOR UPDATE OF e
+      `,
+    );
+    if (!current) return null;
+    if (
+      !integer(current.attemptCount) ||
+      current.attemptCount < 1 ||
+      !integer(current.version)
+    )
+      throw new Error(CORRUPT);
+    const identity = await this.lockIdentity(tx, executionId);
+    if (typeof identity === 'string') return null;
+    const approved = await this.admission.load(
+      { $queryRaw: (query, ...values) => tx.$queryRaw(query, ...values) },
+      identity,
+    );
+    if (!approved || !Object.hasOwn(approved, 'payload')) return null;
+    return Object.freeze({
+      identity,
+      attemptCount: current.attemptCount,
+      version: current.version,
+    });
+  }
+
+  async prepareReconciliation(executionId: string) {
+    if (!id(executionId)) throw new Error(INVALID);
+    return this.runner.$transaction((tx) =>
+      this.unknownBinding(tx, executionId),
+    );
+  }
+
+  // Recheck current authority and the exact observation generation after
+  // lookup. No network call is made in the settlement transaction.
+  async confirmReconciliation(
+    expected: NonNullable<
+      Awaited<
+        ReturnType<PostgresExternalExecutionStore['prepareReconciliation']>
+      >
+    >,
+    externalRef: string,
+    externalUrl?: string,
+  ): Promise<boolean> {
+    if (
+      !id(expected?.identity.executionId) ||
+      !integer(expected.attemptCount) ||
+      !integer(expected.version) ||
+      !text(externalRef) ||
+      externalRef.length > 256 ||
+      (externalUrl !== undefined &&
+        (!text(externalUrl) || externalUrl.length > 2048))
+    )
+      throw new Error(INVALID);
+    return this.runner.$transaction(async (tx) => {
+      const current = await this.unknownBinding(
+        tx,
+        expected.identity.executionId,
+      );
+      if (
+        !current ||
+        current.attemptCount !== expected.attemptCount ||
+        current.version !== expected.version ||
+        JSON.stringify(current.identity) !== JSON.stringify(expected.identity)
+      )
+        return false;
+      const result = await this.resolveLocked(tx, {
+        executionId: current.identity.executionId,
+        expectedAttemptCount: current.attemptCount,
+        command: 'RESOLVE_UNKNOWN_FOUND',
+        externalRef,
+        ...(externalUrl === undefined ? {} : { externalUrl }),
+      });
+      return result.settled;
+    });
+  }
+
   // Called exclusively after trusted provider reconciliation; UNKNOWN cannot
   // be reclaimed, and a stale attempt number cannot resolve a newer attempt.
   async resolveUnknown(
@@ -401,6 +496,13 @@ export class PostgresExternalExecutionStore {
       request.expectedAttemptCount < 1
     )
       throw new Error(INVALID);
+    return this.runner.$transaction((tx) => this.resolveLocked(tx, request));
+  }
+
+  private async resolveLocked(
+    tx: Sql,
+    request: UnknownResolutionRequest,
+  ): Promise<UnknownResolutionResult> {
     const found = request.command === 'RESOLVE_UNKNOWN_FOUND';
     if (!found && request.command !== 'RESOLVE_UNKNOWN_NOT_EXECUTED')
       throw new Error(INVALID);
@@ -419,13 +521,22 @@ export class PostgresExternalExecutionStore {
     )
       throw new Error(INVALID);
     const changed = one(
-      await this.runner.$queryRaw`
+      await tx.$queryRaw`
         UPDATE executions SET status=${found ? 'SUCCEEDED' : 'RETRYABLE_FAILED'},version=version+1,external_id=${externalId},external_url=${externalUrl}
         WHERE id=${request.executionId}::uuid AND status='UNKNOWN' AND attempt_count=${request.expectedAttemptCount}
         RETURNING id,status,attempt_count AS "attemptCount",operation,destination,target_key AS "targetKey",
           external_id AS "externalId",external_url AS "externalUrl"
       `,
     );
+    if (changed)
+      written(
+        await tx.$executeRaw`
+          INSERT INTO execution_reconciliations(execution_id,attempt_number,resolution,external_id,external_url,reason_code)
+          VALUES(${request.executionId}::uuid,${request.expectedAttemptCount},
+            ${found ? 'FOUND' : 'PROVEN_NO_EFFECT'},${externalId},${externalUrl},
+            ${found ? 'provider-correlation-found' : request.reason})
+        `,
+      );
     return changed
       ? { settled: true, refusal: null, run: view(changed) }
       : { settled: false, refusal: 'RESOLVE_RACE_LOST', run: null };

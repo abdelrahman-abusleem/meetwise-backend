@@ -1028,6 +1028,7 @@ model ExecutionAttempt {
  activeExecutions Execution[] @relation("ActiveExecutionAttempt")
  @@unique([executionId,attemptNumber],map:"execution_attempt_number_key")
  @@unique([executionId,id,attemptNumber,leaseToken],map:"execution_attempt_fence_key")
+ reconciliation ExecutionReconciliation?
  @@map("execution_attempts")
 }
 
@@ -1101,4 +1102,17 @@ model MeetingScheduleRevision {
  @@unique([actorId,keyHash],map:"meeting_schedule_revision_actor_key")
  @@unique([meetingId,scheduleVersion],map:"meeting_schedule_revision_generation_key")
  @@map("meeting_schedule_revisions")
+}
+
+model ExecutionReconciliation {
+ executionId String @map("execution_id") @db.Uuid
+ attemptNumber Int @map("attempt_number")
+ resolution String
+ externalId String? @map("external_id")
+ externalUrl String? @map("external_url")
+ reasonCode String @map("reason_code")
+ resolvedAt DateTime @default(now()) @map("resolved_at") @db.Timestamptz(3)
+ attempt ExecutionAttempt @relation(fields:[executionId,attemptNumber],references:[executionId,attemptNumber],onDelete:Restrict,onUpdate:NoAction,map:"execution_reconciliation_attempt_fkey")
+ @@id([executionId,attemptNumber])
+ @@map("execution_reconciliations")
 }
