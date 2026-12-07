@@ -126,6 +126,8 @@ function qualityPlan(plan, group) {
   const required = new Set(groups[group]);
   // ESLint resolves Prisma types even when it runs in a separate job.
   if (group === 'lint') required.add('prisma-client');
+  // The E2E bootstrap and recovery tests launch the actual compiled CLIs.
+  if (group === 'e2e') required.add('build');
   for (const stage of [...plan].reverse()) {
     if (required.has(stage.id))
       for (const dependency of stage.requires) required.add(dependency);
