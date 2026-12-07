@@ -79,14 +79,14 @@ describe('phase 7 runtime config', () => {
     writeFileSync(transcriptKeyring, JSON.stringify(ring()), {
       mode: 0o600,
     });
-    mkdirSync(exportRoot, { recursive: true });
+    mkdirSync(exportRoot, { recursive: true, mode: 0o700 });
   });
 
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  const env = (overrides?: Record<string, string>) => ({
+  const env = (overrides?: Record<string, string | undefined>) => ({
     PHASE7_RUNTIME_ENABLED: 'true',
     TRANSCRIPT_KEYRING_FILE: transcriptKeyring,
     PHASE7_SECRETS_FILE: secretsFile,
@@ -128,7 +128,10 @@ describe('phase 7 runtime config', () => {
       loadPhase7RuntimeConfig(env({ PHASE7_RUNTIME_ENABLED: 'false' }), 'api'),
     ).toThrow();
     expect(() =>
-      loadPhase7RuntimeConfig(env({ PHASE7_RUNTIME_ENABLED: undefined }), 'api'),
+      loadPhase7RuntimeConfig(
+        env({ PHASE7_RUNTIME_ENABLED: undefined }),
+        'api',
+      ),
     ).toThrow();
     expect(() =>
       loadPhase7RuntimeConfig(env({ PHASE7_RUNTIME_ENABLED: 'TRUE' }), 'api'),
@@ -154,9 +157,7 @@ describe('phase 7 runtime config', () => {
   });
 
   it('fails closed when a ring lacks its active key version', () => {
-    writeSecrets(
-      validSecrets(),
-    );
+    writeSecrets(validSecrets());
     writeFileSync(
       secretsFile,
       JSON.stringify({

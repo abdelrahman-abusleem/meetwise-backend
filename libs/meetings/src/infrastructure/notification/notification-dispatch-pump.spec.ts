@@ -6,9 +6,7 @@ interface CapturedJob {
   options?: { jobId?: string };
 }
 
-function fakeRead(
-  claimPages: readonly (readonly { id: string }[])[],
-) {
+function fakeRead(claimPages: readonly (readonly { id: string }[])[]) {
   const reads: string[] = [];
   let claimIndex = 0;
   return {

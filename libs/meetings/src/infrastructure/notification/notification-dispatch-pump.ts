@@ -116,6 +116,7 @@ export class NotificationDispatchPump {
       this.cursor = { createdAt: EPOCH, id: FIRST };
     } else if (mapped.length > 0) {
       const last = mapped[mapped.length - 1];
+      if (!last) throw new Error(ROW_INVALID);
       const anchor = one(
         await this.read
           .$queryRaw`SELECT created_at::text AS "createdAt" FROM notifications WHERE id=${last.id}::uuid`,

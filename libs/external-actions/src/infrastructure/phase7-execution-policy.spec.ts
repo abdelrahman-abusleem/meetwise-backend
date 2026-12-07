@@ -27,9 +27,9 @@ function identity() {
 
 type Row = Record<string, unknown>;
 
-function fakeRead(
-  responses: readonly (readonly Row[])[],
-): { $queryRaw(...args: unknown[]): Promise<readonly unknown[]> } {
+function fakeRead(responses: readonly (readonly Row[])[]): {
+  $queryRaw(...args: unknown[]): Promise<readonly unknown[]>;
+} {
   let index = 0;
   return {
     $queryRaw(
@@ -57,7 +57,7 @@ describe('phase 7 execution content policy', () => {
   const routeRow: Row = { id: ROUTE_ID };
 
   it('authorizes a live TECH meeting with an enabled matching route', async () => {
-    const registry = { select: jest.fn(() => ({}) as unknown) };
+    const registry = { select: jest.fn(() => ({})) };
     const policy = new Phase7ExecutionContentPolicy(registry);
     const read = fakeRead([[meetingRow], [departmentRow], [routeRow]]);
     await expect(policy.authorize(read, identity())).resolves.toBe(true);
@@ -83,9 +83,9 @@ describe('phase 7 execution content policy', () => {
       [],
       [],
     ]);
-    await expect(
-      policy.authorize(generalRead, identity()),
-    ).resolves.toBe(false);
+    await expect(policy.authorize(generalRead, identity())).resolves.toBe(
+      false,
+    );
   });
 
   it('refuses when the approved department no longer matches the meeting', async () => {
