@@ -58,11 +58,12 @@ describe('Authorized meeting listing (owned PostgreSQL/Redis/HTTP)', () => {
   const seedMeeting = async (spec: SeedSpec): Promise<string> => {
     const id = randomUUID();
     const adminId = owner.id;
+    const title = 'Listed meeting ' + spec.key;
     await db.$transaction(async (tx) => {
       await tx.$executeRaw`
         INSERT INTO meetings(id,kind,department_id,visibility,title,created_by_id,meeting_admin_id,lifecycle,scheduled_at,time_zone)
         VALUES(${id}::uuid,${spec.kind},${spec.departmentId}::uuid,${spec.visibility},
-          'Listed meeting ' + ${spec.key},${adminId}::uuid,${adminId}::uuid,
+          ${title},${adminId}::uuid,${adminId}::uuid,
           ${spec.lifecycle ?? 'DRAFT'},
           ${spec.lifecycle === 'SCHEDULED' ? new Date(Date.now() + 3600_000) : null}::timestamptz,
           'UTC')`;
