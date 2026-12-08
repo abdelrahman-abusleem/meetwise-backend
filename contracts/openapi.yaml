@@ -1254,7 +1254,10 @@ paths:
         - Meetings
       summary: Create TECH, SALES or GENERAL meeting
       operationId: post_meetings
-      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
       responses:
         '201':
           description: Success
@@ -1267,58 +1270,57 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version mismatch
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       description: >-
-        Candidate draft-creation endpoint; full HTTP/database verification and local integration
-        are pending. GENERAL may be created by OWNER/MANAGER without guests. Scope, current
+        Implemented and verified by HTTP/database E2E. GENERAL may be created by OWNER/MANAGER without guests. Scope, current
         creation rights and PRIVATE selection are checked independently. Creation returns DRAFT
         and dispatches no bot job; optional scheduledAt is draft metadata. seriesId is not yet
         supported and returns422. Same actor/key and normalized payload replays the committed
@@ -1352,7 +1354,10 @@ paths:
         - Meetings
       summary: List meetings scoped by visibility
       operationId: get_meetings
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
       responses:
         '200':
           description: Success
@@ -1365,55 +1370,55 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version mismatch
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
       parameters:
@@ -1433,7 +1438,10 @@ paths:
         - Meetings
       summary: Get authorized meeting
       operationId: get_meetings_meetingId
-      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
       description: Returns operational metadata only after current database-backed actor and resource authorization. Hidden and absent resources return the same 404. No transcript, evidence, summary, join URL, export or approval grant is included. Administrative PRIVATE metadata access never grants content access. Responses use Cache-Control no-store.
       responses:
         '200':
@@ -1447,55 +1455,55 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version mismatch
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
       parameters:
@@ -1697,7 +1705,7 @@ paths:
         - Meetings
       summary: Request cancellation; not immediate cancellation
       operationId: post_meetings_meetingId_cancellation_requests
-      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      x-meetwise-status: IMPLEMENTED_LOCAL
       description: Atomically records a pending cancellation request, audit and ID-only outbox intent. Does not cancel the meeting or claim notification delivery. Current scoped request authority is required even for idempotent replay.
       responses:
         '201':
@@ -1803,7 +1811,7 @@ paths:
         - Meetings
       summary: Decide cancellation by authorized Admin
       operationId: post_cancellation_requests_requestId_decide
-      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      x-meetwise-status: IMPLEMENTED_LOCAL
       description: Current scoped administrator decisions only. APPROVE cancels DRAFT or SCHEDULED atomically and invalidates the schedule generation. REJECT leaves the meeting unchanged. IN_PROGRESS approval returns409 until capture-stop coordination is implemented. REASSIGN returns422. Exact authorized idempotent replays return the original response. No provider stop or notification delivery is claimed.
       responses:
         '200':
@@ -2670,7 +2678,10 @@ paths:
         - Access
       summary: Assign authorized approver(s) by department Admin
       operationId: post_meetings_meetingId_approver_assignments
-      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
       description: >-
         MW-044 assignment. GLOBAL scope for OWNER / system MANAGER; DEPARTMENT scope for the
         meeting department's ADMIN. GENERAL meetings accept GLOBAL assigners only. The target
@@ -2689,58 +2700,57 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version mismatch
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       requestBody:
         required: true
         content:
@@ -2748,6 +2758,12 @@ paths:
             schema:
               $ref: '#/components/schemas/AssignUser'
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
         - name: meetingId
           in: path
           required: true
@@ -2760,7 +2776,10 @@ paths:
         - Access
       summary: Assign reviewers (MW-044 approved scope)
       operationId: post_meetings_meetingId_reviewer_assignments
-      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
       description: >-
         MW-044 assignment. GLOBAL scope for OWNER / system MANAGER; DEPARTMENT scope for the
         meeting department's ADMIN; a delegated MEETING_ADMIN may assign REVIEWER only, within
@@ -2779,58 +2798,57 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version mismatch
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       requestBody:
         required: true
         content:
@@ -2838,6 +2856,12 @@ paths:
             schema:
               $ref: '#/components/schemas/AssignUser'
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
         - name: meetingId
           in: path
           required: true
@@ -3553,7 +3577,10 @@ paths:
         - Operations
       summary: Process liveness
       operationId: get_health_live
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
       responses:
         '200':
           description: Success
@@ -3566,55 +3593,55 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version mismatch
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
   /health/ready:
     get:
       security: []
@@ -3622,7 +3649,10 @@ paths:
         - Operations
       summary: Dependency readiness
       operationId: get_health_ready
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
       responses:
         '200':
           description: Success
@@ -3635,55 +3665,55 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version mismatch
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
   /users:
     get:
       tags:
@@ -5213,11 +5243,14 @@ paths:
         - Exports
       summary: Request transcript, summary or analysis export
       operationId: post_meetings__id__exports
-      description: PROPOSED — meeting export permission, privacy and retention checks.
-      x-meetwise-status: PROPOSED
+      description: Implemented transcript export request (JSON/CSV) in the Phase 7 runtime composition; requires approved source/purpose/expiry/key bindings.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
       responses:
         '202':
-          description: Proposed result
+          description: Accepted
           content:
             application/json:
               schema:
@@ -5227,59 +5260,64 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found or not accessible
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain command
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Service temporarily unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
         - name: id
           in: path
           required: true
@@ -5305,11 +5343,14 @@ paths:
         - Exports
       summary: Read export job metadata
       operationId: get_exports__id
-      description: PROPOSED — ongoing source-resource authorization.
-      x-meetwise-status: PROPOSED
+      description: Implemented export metadata read with ongoing source-resource authorization.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
       responses:
         '200':
-          description: Proposed result
+          description: Success
           content:
             application/json:
               schema:
@@ -5319,55 +5360,55 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found or not accessible
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain command
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Service temporarily unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
       parameters:
@@ -5383,10 +5424,11 @@ paths:
         - Exports
       summary: Download authorized export
       operationId: get_exports__id__download
-      description:
-        PROPOSED — ongoing object authorization, short-lived access, access audit. Actual response
-        content-type/streaming is pending storage implementation.
-      x-meetwise-status: PROPOSED
+      description: Implemented export download with ongoing authorization, no-store and access audit.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
       responses:
         '200':
           description:
@@ -5411,55 +5453,55 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found or not accessible
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain command
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Service temporarily unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
       parameters:
