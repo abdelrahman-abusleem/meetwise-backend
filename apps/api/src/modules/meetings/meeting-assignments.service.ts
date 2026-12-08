@@ -1,0 +1,266 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import {
+  MeetingAssignmentPolicy,
+  type AssignerScope,
+} from '../../../../../libs/meetings/src/domain/meeting-assignment.policy';
+import {
+  Prisma,
+  PrismaService,
+  SystemRole,
+} from '@meetwise/infrastructure/database';
+import type { AuthenticatedUser } from '../auth/auth.types';
+import { ActorAuthorityService } from '../auth/services/actor-authority.service';
+
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
+export type AssignmentRole = 'APPROVER' | 'REVIEWER';
+
+export interface AssignmentAccepted {
+  readonly operationId: string;
+  readonly status: string;
+}
+
+interface MeetingFacts {
+  id: string;
+  kind: string;
+  departmentId: string | null;
+  visibility: string;
+  meetingAdminId: string;
+}
+
+/**
+ * Meeting-scoped reviewer/approver assignment (MW-044). The decision policy is
+ * the single authority for scope and eligibility; this service gathers the
+ * facts it needs and persists the grant in `meeting_access`.
+ *
+ * - OWNER / system MANAGER assign with GLOBAL scope.
+ * - The meeting department's ADMIN assigns with DEPARTMENT scope.
+ * - A delegated MEETING_ADMIN assigns REVIEWER only, within this meeting.
+ * - GENERAL meetings only accept GLOBAL assigners.
+ * - An APPROVER target must be an active member of the meeting department with
+ *   `canApproveMeetings` eligibility; a REVIEWER target must be an active
+ *   department member or a global role. No transcript read grant is implied
+ *   (MW-025).
+ */
+@Injectable()
+export class MeetingAssignmentsService {
+  private readonly policy = new MeetingAssignmentPolicy();
+
+  constructor(
+    private readonly db: PrismaService,
+    private readonly authority: ActorAuthorityService,
+  ) {}
+
+  async assign(
+    actor: AuthenticatedUser,
+    meetingId: string,
+    role: AssignmentRole,
+    body: unknown,
+  ): Promise<AssignmentAccepted> {
+    if (!UUID.test(meetingId)) throw new BadRequestException();
+    const targetUserId = this.parseBody(body);
+    try {
+      return await this.db.$transaction(
+        async (tx) => {
+          await this.authority.assertActiveSystemActor(tx, actor, [
+            SystemRole.OWNER,
+            SystemRole.MANAGER,
+            SystemRole.MEMBER,
+          ]);
+          const user = await tx.user.findUniqueOrThrow({
+            where: { id: actor.id },
+            select: { role: true, isActive: true },
+          });
+          const meeting = (
+            await tx.$queryRaw<MeetingFacts[]>`
+              SELECT id,kind,department_id AS "departmentId",visibility,
+                meeting_admin_id AS "meetingAdminId"
+              FROM meetings WHERE id=${meetingId}::uuid FOR UPDATE
+            `
+          )[0];
+          if (!meeting) throw new NotFoundException();
+          const membership =
+            meeting.departmentId === null
+              ? null
+              : ((
+                  await tx.$queryRaw<
+                    { role: string; canApproveMeetings: boolean }[]
+                  >`
+                    SELECT role,can_approve_meetings AS "canApproveMeetings"
+                    FROM department_memberships
+                    WHERE department_id=${meeting.departmentId}::uuid
+                      AND user_id=${actor.id}::uuid AND revoked_at IS NULL
+                  `
+                )[0] ?? null);
+          const access = (
+            await tx.$queryRaw<{ role: string }[]>`
+              SELECT role FROM meeting_access
+              WHERE meeting_id=${meetingId}::uuid AND user_id=${actor.id}::uuid
+            `
+          )[0];
+          const visible =
+            meeting.visibility === 'COMPANY' ||
+            (meeting.visibility === 'DEPARTMENT' && membership !== null) ||
+            user.role === SystemRole.OWNER ||
+            user.role === SystemRole.MANAGER ||
+            access !== undefined ||
+            membership?.role === 'ADMIN';
+          if (!visible) throw new NotFoundException();
+          const scope = this.assignerScope(
+            user.role,
+            membership,
+            meeting,
+            actor,
+          );
+          if (scope === null)
+            throw new ForbiddenException(
+              'Assignment requires department administration or delegated meeting management',
+            );
+
+          const target = (
+            await tx.$queryRaw<
+              { id: string; role: string; isActive: boolean }[]
+            >`
+              SELECT id,role,is_active AS "isActive"
+              FROM users WHERE id=${targetUserId}::uuid
+            `
+          )[0];
+          if (!target || target.isActive !== true)
+            throw new UnprocessableEntityException(
+              'Target user is not eligible',
+            );
+          const targetMembership =
+            meeting.departmentId === null
+              ? null
+              : ((
+                  await tx.$queryRaw<
+                    { canApproveMeetings: boolean; role: string }[]
+                  >`
+                    SELECT can_approve_meetings AS "canApproveMeetings",role
+                    FROM department_memberships
+                    WHERE department_id=${meeting.departmentId}::uuid
+                      AND user_id=${targetUserId}::uuid AND revoked_at IS NULL
+                  `
+                )[0] ?? null);
+          const globalTarget =
+            target.role === SystemRole.OWNER ||
+            target.role === SystemRole.MANAGER;
+          const eligible =
+            meeting.kind === 'GENERAL'
+              ? true
+              : role === 'APPROVER'
+                ? targetMembership?.canApproveMeetings === true
+                : targetMembership !== null || globalTarget;
+          const decision = this.policy.decide({
+            command: 'ASSIGN',
+            role,
+            meetingId,
+            meetingKind: meeting.kind,
+            assignerUserId: actor.id,
+            assignerScope: scope,
+            ...(scope === 'MEETING_DELEGATED'
+              ? { meetingScopeDelegationVerified: true as const }
+              : {}),
+            userIds: [targetUserId],
+            eligibleUserIds: eligible ? [targetUserId] : [],
+          });
+          if (decision.ok !== true) this.rejectAssignment(decision);
+          if (decision.k !== 'ASSIGN')
+            throw new ForbiddenException('Assignment is not authorized');
+
+          const existing = (
+            await tx.$queryRaw<{ role: string }[]>`
+              SELECT role FROM meeting_access
+              WHERE meeting_id=${meetingId}::uuid AND user_id=${targetUserId}::uuid
+              FOR UPDATE
+            `
+          )[0];
+          if (existing && existing.role !== role)
+            throw new ConflictException(
+              'The target already holds a different meeting access role',
+            );
+          if (!existing) {
+            await tx.$executeRaw`
+              INSERT INTO meeting_access(meeting_id,user_id,role)
+              VALUES(${meetingId}::uuid,${targetUserId}::uuid,${role})
+            `;
+          }
+          // Idempotent by the composite meeting_access key: re-assigning the
+          // same role acknowledges the existing grant without a second row.
+          return { operationId: targetUserId, status: 'ASSIGNED' };
+        },
+        { timeout: 10000, maxWait: 5000 },
+      );
+    } catch (error) {
+      throw this.mapFailure(error);
+    }
+  }
+
+  private parseBody(body: unknown): string {
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      throw new BadRequestException('Invalid assignment request');
+    const value = (body as Record<string, unknown>).userId;
+    if (typeof value !== 'string' || !UUID.test(value))
+      throw new BadRequestException('A valid target userId is required');
+    return value;
+  }
+
+  private assignerScope(
+    systemRole: SystemRole,
+    membership: Readonly<{ role: string }> | null,
+    meeting: MeetingFacts,
+    actor: AuthenticatedUser,
+  ): AssignerScope | null {
+    if (systemRole === SystemRole.OWNER || systemRole === SystemRole.MANAGER)
+      return 'GLOBAL';
+    if (membership?.role === 'ADMIN' && meeting.departmentId !== null)
+      return 'DEPARTMENT';
+    if (meeting.meetingAdminId === actor.id) return 'MEETING_DELEGATED';
+    return null;
+  }
+
+  private rejectAssignment(decision: {
+    reason: string;
+    preventEnumeration: boolean;
+  }): never {
+    if (
+      decision.reason === 'ASSIGNER_NOT_AUTHORIZED' ||
+      decision.reason === 'GENERAL_ASSIGNER_NOT_AUTHORIZED'
+    )
+      throw new ForbiddenException('Assignment is not authorized');
+    if (decision.reason === 'TARGET_NOT_ELIGIBLE')
+      throw new UnprocessableEntityException('Target user is not eligible');
+    // Remaining reasons mean the facts assembled here are incomplete, which is
+    // a server defect rather than a client error.
+    throw new Error('meeting-assignment-facts-incomplete');
+  }
+
+  private mapFailure(error: unknown): unknown {
+    if (
+      error instanceof NotFoundException ||
+      error instanceof ForbiddenException ||
+      error instanceof ConflictException ||
+      error instanceof BadRequestException ||
+      error instanceof UnprocessableEntityException ||
+      error instanceof UnauthorizedException
+    )
+      return error;
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      ['P1001', 'P1002', 'P1008', 'P1017', 'P2024', 'P2028', 'P2034'].includes(
+        error.code,
+      )
+    )
+      return new ServiceUnavailableException('Meeting service is unavailable');
+    return error;
+  }
+}
