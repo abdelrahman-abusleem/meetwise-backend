@@ -2670,7 +2670,13 @@ paths:
         - Access
       summary: Assign authorized approver(s) by department Admin
       operationId: post_meetings_meetingId_approver_assignments
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      description: >-
+        MW-044 assignment. GLOBAL scope for OWNER / system MANAGER; DEPARTMENT scope for the
+        meeting department's ADMIN. GENERAL meetings accept GLOBAL assigners only. The target
+        must be an active member of the meeting department with canApproveMeetings eligibility;
+        assignment never grants transcript read access. Re-assigning the same role is idempotent;
+        a different existing meeting role is a conflict.
       responses:
         '201':
           description: Success
@@ -2752,9 +2758,15 @@ paths:
     post:
       tags:
         - Access
-      summary: Assign reviewers (MW-044 pending)
+      summary: Assign reviewers (MW-044 approved scope)
       operationId: post_meetings_meetingId_reviewer_assignments
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      description: >-
+        MW-044 assignment. GLOBAL scope for OWNER / system MANAGER; DEPARTMENT scope for the
+        meeting department's ADMIN; a delegated MEETING_ADMIN may assign REVIEWER only, within
+        this meeting. GENERAL meetings accept GLOBAL assigners only. The target must be an active
+        department member or a global role; assignment never grants transcript read access.
+        Re-assigning the same role is idempotent; a different existing meeting role is a conflict.
       responses:
         '201':
           description: Success
