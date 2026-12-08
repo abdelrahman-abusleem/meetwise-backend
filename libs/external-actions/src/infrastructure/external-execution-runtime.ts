@@ -115,9 +115,14 @@ export class ExternalExecutionRuntime {
   }
 
   // Reserved for an explicitly authorized operator retry of proven no-effect
-  // work. Ordinary queue redelivery cannot enter this branch.
-  retryProvenNoEffect(executionId: string): Promise<ExecutionTurnVerdict> {
-    return this.turn(executionId, true);
+  // work. Ordinary queue redelivery cannot enter this branch. The operator's
+  // observed attempt ordinal is a stale-retry fence: a retry enqueued for a
+  // different attempt must be refused, not re-executed.
+  retryProvenNoEffect(
+    executionId: string,
+    expectedAttemptCount?: number,
+  ): Promise<ExecutionTurnVerdict> {
+    return this.turn(executionId, true, expectedAttemptCount);
   }
 
   // Positive evidence only. Even a provider claiming NOT_FOUND_PROVEN is
@@ -155,6 +160,7 @@ export class ExternalExecutionRuntime {
   private async turn(
     executionId: string,
     retry: boolean,
+    expectedAttemptCount?: number,
   ): Promise<ExecutionTurnVerdict> {
     if (!UUID.test(executionId)) return 'REFUSED';
     const context = { executionId };
@@ -173,6 +179,11 @@ export class ExternalExecutionRuntime {
           : 'DEFER';
       case 'RETRYABLE_FAILED':
         if (!retry) return 'RETRY_REQUIRED';
+        if (
+          expectedAttemptCount !== undefined &&
+          facts.attemptCount !== expectedAttemptCount
+        )
+          return 'REFUSED';
         break;
       case 'PENDING':
         if (retry) return 'REFUSED';

@@ -17,11 +17,21 @@ import {
   ExternalExecutionRuntime,
   type ExecutionProviderBindings,
 } from '../external-execution-runtime';
+import {
+  EXTERNAL_EXECUTION_JOB,
+  EXTERNAL_EXECUTION_QUEUE,
+  EXTERNAL_EXECUTION_RETRY_JOB,
+  UUID,
+  jobId,
+  retryJobId,
+} from '../external-execution.constants';
 
-export const EXTERNAL_EXECUTION_QUEUE = 'external-execution';
-export const EXTERNAL_EXECUTION_JOB = 'execute.create.v1';
-const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const jobId = (id: string) => 'execution-create-' + id;
+export {
+  EXTERNAL_EXECUTION_JOB,
+  EXTERNAL_EXECUTION_QUEUE,
+  EXTERNAL_EXECUTION_RETRY_JOB,
+  retryJobId,
+};
 
 export interface ExternalExecutionWorkerBindings {
   readonly runner: AnalysisRunSqlRunner;
@@ -199,25 +209,69 @@ export class ExternalExecutionProcessor extends WorkerHost {
 
   async process(job: Job<unknown>): Promise<void> {
     const data = job.data;
-    if (
-      job.name !== EXTERNAL_EXECUTION_JOB ||
-      !data ||
-      typeof data !== 'object' ||
-      Array.isArray(data) ||
-      Object.keys(data).length !== 1
-    )
-      throw new UnrecoverableError('execution-job-refused');
-    const id: unknown = Object.getOwnPropertyDescriptor(
-      data,
-      'executionId',
-    )?.value;
-    if (typeof id !== 'string' || !UUID.test(id) || job.id !== jobId(id))
-      throw new UnrecoverableError('execution-job-refused');
-    const verdict = await this.runtime.runTurn(id).catch(() => {
-      throw new UnrecoverableError('execution-runtime-unavailable');
-    });
-    if (verdict !== 'ACK')
-      throw new UnrecoverableError('execution-job-' + verdict.toLowerCase());
+    if (job.name === EXTERNAL_EXECUTION_JOB) {
+      if (
+        !data ||
+        typeof data !== 'object' ||
+        Array.isArray(data) ||
+        Object.keys(data).length !== 1
+      )
+        throw new UnrecoverableError('execution-job-refused');
+      const id: unknown = Object.getOwnPropertyDescriptor(
+        data,
+        'executionId',
+      )?.value;
+      if (typeof id !== 'string' || !UUID.test(id) || job.id !== jobId(id))
+        throw new UnrecoverableError('execution-job-refused');
+      const verdict = await this.runtime.runTurn(id).catch(() => {
+        throw new UnrecoverableError('execution-runtime-unavailable');
+      });
+      if (verdict !== 'ACK')
+        throw new UnrecoverableError('execution-job-' + verdict.toLowerCase());
+      return;
+    }
+    if (job.name === EXTERNAL_EXECUTION_RETRY_JOB) {
+      // Operator retry: only a proven no-effect execution may re-enter through
+      // this fenced branch, and only for the exact attempt ordinal it was
+      // authorized for.
+      if (
+        !data ||
+        typeof data !== 'object' ||
+        Array.isArray(data) ||
+        Object.keys(data).length !== 2 ||
+        !Object.hasOwn(data, 'executionId') ||
+        !Object.hasOwn(data, 'expectedAttemptCount')
+      )
+        throw new UnrecoverableError('execution-retry-job-refused');
+      const id: unknown = Object.getOwnPropertyDescriptor(
+        data,
+        'executionId',
+      )?.value;
+      const attemptCount: unknown = Object.getOwnPropertyDescriptor(
+        data,
+        'expectedAttemptCount',
+      )?.value;
+      if (
+        typeof id !== 'string' ||
+        !UUID.test(id) ||
+        typeof attemptCount !== 'number' ||
+        !Number.isSafeInteger(attemptCount) ||
+        attemptCount < 0 ||
+        job.id !== retryJobId(id, attemptCount)
+      )
+        throw new UnrecoverableError('execution-retry-job-refused');
+      const verdict = await this.runtime
+        .retryProvenNoEffect(id, attemptCount)
+        .catch(() => {
+          throw new UnrecoverableError('execution-runtime-unavailable');
+        });
+      if (verdict !== 'ACK')
+        throw new UnrecoverableError(
+          'execution-retry-' + verdict.toLowerCase(),
+        );
+      return;
+    }
+    throw new UnrecoverableError('execution-job-refused');
   }
 }
 

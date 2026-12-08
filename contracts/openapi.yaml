@@ -3070,7 +3070,11 @@ paths:
         - Executions
       summary: Get per-destination result
       operationId: get_executions_executionId
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      description: >-
+        Metadata-only execution facts for a record the caller may view under meeting visibility
+        rules. Errors return sanitized bodies and use Cache-Control no-store; the external URL is
+        never a content preview channel.
       responses:
         '200':
           description: Success
@@ -3147,7 +3151,12 @@ paths:
         - Executions
       summary: Safe retry; UNKNOWN forbidden
       operationId: post_executions_executionId_retry
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      description: >-
+        Re-queues only a proven no-effect execution from its immutable approval. If-Match must
+        quote the current execution version; a stale version is 412 and any other state is 409.
+        Retries require OWNER, system MANAGER, the meeting department's ADMIN or an assigned
+        APPROVER. Duplicate submissions for the same attempt ordinal collapse on one queue job.
       responses:
         '202':
           description: Success
@@ -3236,9 +3245,15 @@ paths:
     post:
       tags:
         - Executions
-      summary: Manual confirmation (MW-034 pending)
+      summary: Manual confirmation (MW-034 audited operator resolution)
       operationId: post_executions_executionId_resolve_unknown
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      description: >-
+        Resolves an UNKNOWN outcome with audited operator evidence. REMOTE_FOUND settles SUCCEEDED
+        with the supplied external reference; PROVEN_NO_EFFECT returns the execution to
+        RETRYABLE_FAILED; KEEP_UNKNOWN parks it for provider reconciliation. Every state change is
+        recorded in the reconciliation ledger; exact replays are acknowledged, not re-applied.
+        Operators are OWNER, system MANAGER or the meeting department's ADMIN.
       responses:
         '200':
           description: Success

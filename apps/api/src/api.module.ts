@@ -26,6 +26,7 @@ import { AuthModule } from './modules/auth/auth.module';
 import { DepartmentMembershipsModule } from './modules/departments/department-memberships.module';
 import { MeetingsModule } from './modules/meetings/meetings.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
+import { ExecutionsModule } from './modules/executions/executions.module';
 import {
   ProtectedTranscriptExportsModule,
   type ProtectedTranscriptHttpConfig,
@@ -55,6 +56,7 @@ import { buildApiPhase7Bindings } from './phase7/api-phase7.composition';
     DepartmentMembershipsModule,
     MeetingsModule,
     NotificationsModule,
+    ExecutionsModule,
   ],
   controllers: [ApiController],
   providers: [ApiService, SystemQueueService],
