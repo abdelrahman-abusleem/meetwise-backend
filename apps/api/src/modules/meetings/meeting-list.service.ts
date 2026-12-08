@@ -108,67 +108,67 @@ export class MeetingListService {
           const companyWide =
             user.role === SystemRole.OWNER || user.role === SystemRole.MANAGER;
 
-          // The keyset anchor is opaque and carries only the ordering key.
-          const scope = Prisma.sql`
-            ${
-              companyWide
-                ? Prisma.empty
-                : Prisma.sql`(
-                    visibility='COMPANY'
-                    OR EXISTS (
-                      SELECT 1 FROM meeting_access a
-                      WHERE a.meeting_id = meetings.id AND a.user_id = ${actor.id}::uuid
-                    )
-                    OR (
-                      meetings.department_id IS NOT NULL AND visibility='DEPARTMENT'
-                      AND EXISTS (
-                        SELECT 1 FROM department_memberships dm
-                        WHERE dm.department_id = meetings.department_id
-                          AND dm.user_id = ${actor.id}::uuid
-                          AND dm.role IN ('MEMBER','ADMIN')
-                          AND dm.revoked_at IS NULL
-                      )
-                    )
-                    OR (
-                      meetings.department_id IS NOT NULL
-                      AND EXISTS (
-                        SELECT 1 FROM department_memberships da
-                        WHERE da.department_id = meetings.department_id
-                          AND da.user_id = ${actor.id}::uuid
-                          AND da.role = 'ADMIN'
-                          AND da.revoked_at IS NULL
-                      )
-                    )
-                  )`
-            }
-            ${
-              query.kind !== undefined && query.kind !== ''
-                ? Prisma.sql` AND kind = ${query.kind}`
-                : Prisma.empty
-            }
-            ${
-              query.lifecycle !== undefined && query.lifecycle !== ''
-                ? Prisma.sql` AND lifecycle = ${query.lifecycle}`
-                : Prisma.empty
-            }
-            ${
-              query.departmentId !== undefined && query.departmentId !== ''
-                ? Prisma.sql` AND department_id = ${query.departmentId}::uuid`
-                : Prisma.empty
-            }
-            ${
-              cursor
-                ? Prisma.sql` AND (created_at, id) < (${new Date(
-                    cursor.createdAt,
-                  )}::timestamptz, ${cursor.id}::uuid)`
-                : Prisma.empty
-            }
-          `;
+          // Conditions compose into a single WHERE so that a company-wide
+          // actor (no scope) never leaves a dangling clause behind.
+          const conditions: Prisma.Sql[] = [];
+          if (!companyWide) {
+            conditions.push(
+              Prisma.sql`(
+                visibility='COMPANY'
+                OR EXISTS (
+                  SELECT 1 FROM meeting_access a
+                  WHERE a.meeting_id = meetings.id AND a.user_id = ${actor.id}::uuid
+                )
+                OR (
+                  meetings.department_id IS NOT NULL AND visibility='DEPARTMENT'
+                  AND EXISTS (
+                    SELECT 1 FROM department_memberships dm
+                    WHERE dm.department_id = meetings.department_id
+                      AND dm.user_id = ${actor.id}::uuid
+                      AND dm.role IN ('MEMBER','ADMIN')
+                      AND dm.revoked_at IS NULL
+                  )
+                )
+                OR (
+                  meetings.department_id IS NOT NULL
+                  AND EXISTS (
+                    SELECT 1 FROM department_memberships da
+                    WHERE da.department_id = meetings.department_id
+                      AND da.user_id = ${actor.id}::uuid
+                      AND da.role = 'ADMIN'
+                      AND da.revoked_at IS NULL
+                  )
+                )
+              )`,
+            );
+          }
+          if (query.kind !== undefined && query.kind !== '') {
+            conditions.push(Prisma.sql`kind = ${query.kind}`);
+          }
+          if (query.lifecycle !== undefined && query.lifecycle !== '') {
+            conditions.push(Prisma.sql`lifecycle = ${query.lifecycle}`);
+          }
+          if (query.departmentId !== undefined && query.departmentId !== '') {
+            conditions.push(
+              Prisma.sql`department_id = ${query.departmentId}::uuid`,
+            );
+          }
+          if (cursor) {
+            conditions.push(
+              Prisma.sql`(created_at, id) < (${new Date(
+                cursor.createdAt,
+              )}::timestamptz, ${cursor.id}::uuid)`,
+            );
+          }
+          const whereClause =
+            conditions.length > 0
+              ? Prisma.sql`WHERE ${Prisma.join(conditions, ' AND ')}`
+              : Prisma.empty;
           const rows = await tx.$queryRaw<RawRow[]>`
             SELECT id,kind,department_id AS "departmentId",visibility,title,lifecycle,
               scheduled_at AS "scheduledAt",created_at AS "createdAt"
             FROM meetings
-            WHERE ${scope}
+            ${whereClause}
             ORDER BY created_at DESC, id DESC
             LIMIT ${limit + 1}
           `;

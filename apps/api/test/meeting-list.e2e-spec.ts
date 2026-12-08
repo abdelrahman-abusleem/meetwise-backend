@@ -233,7 +233,10 @@ describe('Authorized meeting listing (owned PostgreSQL/Redis/HTTP)', () => {
           rows: { id: string; kind: string; visibility: string }[];
           nextCursor: string | null;
         };
-        if (!Array.isArray(page.rows) || typeof page.nextCursor !== 'string')
+        if (
+          !Array.isArray(page.rows) ||
+          !(page.nextCursor === null || typeof page.nextCursor === 'string')
+        )
           throw Error('Meeting list page shape invalid');
         return page;
       });
