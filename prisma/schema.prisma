@@ -136,6 +136,8 @@ model User {
   meetingAccess MeetingAccess[]
   meetingCreateRequests MeetingCreateRequest[]
   meetingCreationAudit MeetingCreationAudit[]
+  meetingAssignmentAuditActed MeetingAssignmentAudit[] @relation("MeetingAssignmentAuditActor")
+  meetingAssignmentAuditTargeted MeetingAssignmentAudit[] @relation("MeetingAssignmentAuditTarget")
   meetingScheduleRevisions MeetingScheduleRevision[]
   cancellationRequests CancellationRequest[]
   cancellationSubmissions CancellationSubmission[]
@@ -428,6 +430,7 @@ model Meeting {
   managerAccess MeetingAccess @relation("AssignedManagerAccess", fields:[id,meetingAdminId], references:[meetingId,userId], onDelete:NoAction,onUpdate:NoAction)
   requests MeetingCreateRequest[]
   creationAudit MeetingCreationAudit[]
+  assignmentAudit MeetingAssignmentAudit[] @relation("MeetingAssignmentAuditEntries")
   scheduleRevisions MeetingScheduleRevision[]
   cancellationRequests CancellationRequest[]
   botSessions BotSession[]
@@ -474,6 +477,22 @@ model MeetingCreationAudit {
   meeting Meeting @relation(fields:[meetingId],references:[id],onDelete:Restrict)
   @@index([meetingId])
   @@map("meeting_creation_audit")
+}
+
+model MeetingAssignmentAudit {
+  id String @id @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  targetUserId String @map("target_user_id") @db.Uuid
+  role String
+  action String @default("meeting.assignment.granted.v1")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  meeting Meeting @relation("MeetingAssignmentAuditEntries", fields:[meetingId],references:[id],onDelete:Restrict)
+  actor User @relation("MeetingAssignmentAuditActor", fields:[actorId],references:[id],onDelete:Restrict)
+  target User @relation("MeetingAssignmentAuditTarget", fields:[targetUserId],references:[id],onDelete:Restrict)
+  @@index([meetingId])
+  @@index([targetUserId])
+  @@map("meeting_assignment_audit")
 }
 
 model OutboxEvent {

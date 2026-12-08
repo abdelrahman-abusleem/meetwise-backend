@@ -26,12 +26,16 @@ interface Script {
   readonly targetUser?: Row | null;
   readonly targetMembership?: Row | null;
   readonly targetAccess?: Row | null;
+  readonly targetAccessAfterInsert?: Row | null;
+  readonly insertReturnsRow?: boolean;
   readonly actorRole?: string;
 }
 
 function fakeDb(script: Script) {
-  const inserts: { sql: string; values: readonly unknown[] }[] = [];
+  const grants: { sql: string; values: readonly unknown[] }[] = [];
+  const audits: { sql: string; values: readonly unknown[] }[] = [];
   const queries: string[] = [];
+  let accessSelects = 0;
   const db = {
     $transaction: async (work: (tx: unknown) => Promise<unknown>) =>
       work({
@@ -56,16 +60,25 @@ function fakeDb(script: Script) {
                   ? [script.actorMembership]
                   : [],
             );
-          if (sql.includes('FROM meeting_access'))
+          if (sql.includes('INSERT INTO meeting_access')) {
+            grants.push({ sql, values });
             return Promise.resolve(
-              values.includes(TARGET_ID)
-                ? script.targetAccess
-                  ? [script.targetAccess]
-                  : []
-                : script.actorAccess
-                  ? [script.actorAccess]
-                  : [],
+              script.insertReturnsRow === false ? [] : [{ id: TARGET_ID }],
             );
+          }
+          if (sql.includes('FROM meeting_access')) {
+            if (values.includes(TARGET_ID)) {
+              accessSelects += 1;
+              const row =
+                script.insertReturnsRow === false && accessSelects > 1
+                  ? script.targetAccessAfterInsert
+                  : script.targetAccess;
+              return Promise.resolve(row ? [row] : []);
+            }
+            return Promise.resolve(
+              script.actorAccess ? [script.actorAccess] : [],
+            );
+          }
           if (sql.includes('FROM users'))
             return Promise.resolve(
               script.targetUser ? [script.targetUser] : [],
@@ -77,7 +90,7 @@ function fakeDb(script: Script) {
           ...values: readonly unknown[]
         ) {
           const sql = parts.join(' ').replace(/\s+/g, ' ');
-          inserts.push({ sql, values });
+          audits.push({ sql, values });
           return Promise.resolve(1);
         },
         user: {
@@ -93,7 +106,7 @@ function fakeDb(script: Script) {
     assertActiveSystemActor: () => Promise.resolve(undefined),
   };
   const service = new MeetingAssignmentsService(db as never, authority);
-  return { service, inserts, queries };
+  return { service, grants, audits, queries };
 }
 
 const techMeeting = {
@@ -106,7 +119,7 @@ const techMeeting = {
 
 describe('meeting reviewer/approver assignment', () => {
   it('lets the department admin assign an eligible approver', async () => {
-    const { service, inserts } = fakeDb({
+    const { service, grants, audits } = fakeDb({
       meeting: techMeeting,
       actorMembership: { role: 'ADMIN', canApproveMeetings: false },
       targetUser: { id: TARGET_ID, role: 'MEMBER', isActive: true },
@@ -115,13 +128,14 @@ describe('meeting reviewer/approver assignment', () => {
     await expect(
       service.assign(ACTOR, MEETING_ID, 'APPROVER', { userId: TARGET_ID }),
     ).resolves.toEqual({ operationId: TARGET_ID, status: 'ASSIGNED' });
-    expect(inserts).toHaveLength(1);
-    expect(inserts[0]?.sql).toContain('INSERT INTO meeting_access');
-    expect(inserts[0]?.values).toContain('APPROVER');
+    expect(grants).toHaveLength(1);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]?.sql).toContain('INSERT INTO meeting_assignment_audit');
+    expect(audits[0]?.values).toContain('APPROVER');
   });
 
   it('refuses an approver without department approver eligibility', async () => {
-    const { service, inserts } = fakeDb({
+    const { service, grants, audits } = fakeDb({
       meeting: techMeeting,
       actorMembership: { role: 'ADMIN', canApproveMeetings: false },
       targetUser: { id: TARGET_ID, role: 'MEMBER', isActive: true },
@@ -130,7 +144,8 @@ describe('meeting reviewer/approver assignment', () => {
     await expect(
       service.assign(ACTOR, MEETING_ID, 'APPROVER', { userId: TARGET_ID }),
     ).rejects.toBeInstanceOf(UnprocessableEntityException);
-    expect(inserts).toHaveLength(0);
+    expect(grants).toHaveLength(0);
+    expect(audits).toHaveLength(0);
   });
 
   it('lets the delegated meeting admin assign a reviewer but not an approver', async () => {
@@ -158,11 +173,12 @@ describe('meeting reviewer/approver assignment', () => {
         userId: TARGET_ID,
       }),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(approver.inserts).toHaveLength(0);
+    expect(approver.grants).toHaveLength(0);
+    expect(approver.audits).toHaveLength(0);
   });
 
   it('refuses assignment on GENERAL meetings by a delegated meeting admin', async () => {
-    const { service, inserts } = fakeDb({
+    const { service, grants, audits } = fakeDb({
       meeting: {
         ...techMeeting,
         kind: 'GENERAL',
@@ -176,11 +192,12 @@ describe('meeting reviewer/approver assignment', () => {
     await expect(
       service.assign(ACTOR, MEETING_ID, 'REVIEWER', { userId: TARGET_ID }),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(inserts).toHaveLength(0);
+    expect(grants).toHaveLength(0);
+    expect(audits).toHaveLength(0);
   });
 
   it('lets a global role assign a reviewer on a GENERAL meeting', async () => {
-    const { service, inserts } = fakeDb({
+    const { service, grants, audits } = fakeDb({
       meeting: {
         ...techMeeting,
         kind: 'GENERAL',
@@ -193,7 +210,8 @@ describe('meeting reviewer/approver assignment', () => {
     await expect(
       service.assign(ACTOR, MEETING_ID, 'REVIEWER', { userId: TARGET_ID }),
     ).resolves.toEqual({ operationId: TARGET_ID, status: 'ASSIGNED' });
-    expect(inserts).toHaveLength(1);
+    expect(grants).toHaveLength(1);
+    expect(audits).toHaveLength(1);
   });
 
   it('hides a foreign private meeting from an uninvolved member', async () => {
@@ -213,7 +231,7 @@ describe('meeting reviewer/approver assignment', () => {
   });
 
   it('refuses a visible member without assignment authority', async () => {
-    const { service, inserts } = fakeDb({
+    const { service, grants, audits } = fakeDb({
       meeting: {
         ...techMeeting,
         visibility: 'COMPANY',
@@ -225,11 +243,12 @@ describe('meeting reviewer/approver assignment', () => {
     await expect(
       service.assign(ACTOR, MEETING_ID, 'REVIEWER', { userId: TARGET_ID }),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(inserts).toHaveLength(0);
+    expect(grants).toHaveLength(0);
+    expect(audits).toHaveLength(0);
   });
 
   it('acknowledges an identical existing grant without a second row', async () => {
-    const { service, inserts } = fakeDb({
+    const { service, grants, audits } = fakeDb({
       meeting: { ...techMeeting, visibility: 'COMPANY' },
       actorMembership: { role: 'ADMIN', canApproveMeetings: false },
       targetUser: { id: TARGET_ID, role: 'MEMBER', isActive: true },
@@ -239,11 +258,12 @@ describe('meeting reviewer/approver assignment', () => {
     await expect(
       service.assign(ACTOR, MEETING_ID, 'REVIEWER', { userId: TARGET_ID }),
     ).resolves.toEqual({ operationId: TARGET_ID, status: 'ASSIGNED' });
-    expect(inserts).toHaveLength(0);
+    expect(grants).toHaveLength(0);
+    expect(audits).toHaveLength(0);
   });
 
   it('refuses replacing a different existing meeting role', async () => {
-    const { service, inserts } = fakeDb({
+    const { service, grants, audits } = fakeDb({
       meeting: { ...techMeeting, visibility: 'COMPANY' },
       actorMembership: { role: 'ADMIN', canApproveMeetings: false },
       targetUser: { id: TARGET_ID, role: 'MEMBER', isActive: true },
@@ -253,11 +273,12 @@ describe('meeting reviewer/approver assignment', () => {
     await expect(
       service.assign(ACTOR, MEETING_ID, 'REVIEWER', { userId: TARGET_ID }),
     ).rejects.toBeInstanceOf(ConflictException);
-    expect(inserts).toHaveLength(0);
+    expect(grants).toHaveLength(0);
+    expect(audits).toHaveLength(0);
   });
 
   it('refuses an inactive target', async () => {
-    const { service, inserts } = fakeDb({
+    const { service, grants, audits } = fakeDb({
       meeting: { ...techMeeting, visibility: 'COMPANY' },
       actorMembership: { role: 'ADMIN', canApproveMeetings: false },
       targetUser: { id: TARGET_ID, role: 'MEMBER', isActive: false },
@@ -265,7 +286,25 @@ describe('meeting reviewer/approver assignment', () => {
     await expect(
       service.assign(ACTOR, MEETING_ID, 'REVIEWER', { userId: TARGET_ID }),
     ).rejects.toBeInstanceOf(UnprocessableEntityException);
-    expect(inserts).toHaveLength(0);
+    expect(grants).toHaveLength(0);
+    expect(audits).toHaveLength(0);
+  });
+
+  it('refuses a concurrently granted different role', async () => {
+    const { service, grants, audits } = fakeDb({
+      meeting: { ...techMeeting, visibility: 'COMPANY' },
+      actorMembership: { role: 'ADMIN', canApproveMeetings: false },
+      targetUser: { id: TARGET_ID, role: 'MEMBER', isActive: true },
+      targetMembership: { canApproveMeetings: false, role: 'MEMBER' },
+      targetAccess: null,
+      insertReturnsRow: false,
+      targetAccessAfterInsert: { role: 'APPROVER' },
+    });
+    await expect(
+      service.assign(ACTOR, MEETING_ID, 'REVIEWER', { userId: TARGET_ID }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(grants).toHaveLength(1);
+    expect(audits).toHaveLength(0);
   });
 
   it('validates the target identifier before any database work', async () => {

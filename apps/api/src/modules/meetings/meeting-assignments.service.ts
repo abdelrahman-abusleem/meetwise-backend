@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -189,10 +190,34 @@ export class MeetingAssignmentsService {
               'The target already holds a different meeting access role',
             );
           if (!existing) {
-            await tx.$executeRaw`
+            // ON CONFLICT keeps concurrent grants of the same role idempotent.
+            // The audit row is written only for the transaction that actually
+            // durably grants access.
+            const granted = await tx.$queryRaw<{ id: string }[]>`
               INSERT INTO meeting_access(meeting_id,user_id,role)
               VALUES(${meetingId}::uuid,${targetUserId}::uuid,${role})
+              ON CONFLICT (meeting_id,user_id) DO NOTHING
+              RETURNING user_id AS id
             `;
+            if (granted.length > 0) {
+              await tx.$executeRaw`
+                INSERT INTO meeting_assignment_audit(id,meeting_id,actor_id,target_user_id,role)
+                VALUES(${randomUUID()}::uuid,${meetingId}::uuid,${actor.id}::uuid,${targetUserId}::uuid,${role})
+              `;
+            } else {
+              // A concurrent transaction granted access between the locked
+              // lookup and the insert. Never acknowledge a different role.
+              const raced = (
+                await tx.$queryRaw<{ role: string }[]>`
+                  SELECT role FROM meeting_access
+                  WHERE meeting_id=${meetingId}::uuid AND user_id=${targetUserId}::uuid
+                `
+              )[0];
+              if (raced && raced.role !== role)
+                throw new ConflictException(
+                  'The target already holds a different meeting access role',
+                );
+            }
           }
           // Idempotent by the composite meeting_access key: re-assigning the
           // same role acknowledges the existing grant without a second row.
