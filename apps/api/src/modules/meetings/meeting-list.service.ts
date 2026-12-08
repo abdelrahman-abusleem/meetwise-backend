@@ -68,7 +68,8 @@ export class MeetingListService {
   ): Promise<MeetingListPage> {
     const limit = this.limit(query.limit);
     const cursor = this.cursor(query.cursor);
-    if (limit === null || cursor === undefined || cursor === null) {
+    // `undefined` cursor means first page; `null` means unparsable.
+    if (limit === null || cursor === null) {
       throw new BadRequestException('Invalid meeting list query');
     }
     if (
