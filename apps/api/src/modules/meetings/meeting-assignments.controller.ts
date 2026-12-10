@@ -1,7 +1,9 @@
 import {
   Body,
   Controller,
+  Delete,
   Header,
+  Headers,
   HttpCode,
   Param,
   ParseUUIDPipe,
@@ -23,6 +25,30 @@ import {
 @UseGuards(AccessTokenGuard, AuthOriginGuard)
 export class MeetingAssignmentsController {
   constructor(private readonly assignments: MeetingAssignmentsService) {}
+
+  @Delete('approver-assignments/:userId')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  revokeApprover(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
+    @Param('userId', new ParseUUIDPipe()) userId: string,
+    @Headers('idempotency-key') key: unknown,
+  ) {
+    return this.assignments.revoke(actor, meetingId, 'APPROVER', userId, key);
+  }
+
+  @Delete('reviewer-assignments/:userId')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  revokeReviewer(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
+    @Param('userId', new ParseUUIDPipe()) userId: string,
+    @Headers('idempotency-key') key: unknown,
+  ) {
+    return this.assignments.revoke(actor, meetingId, 'REVIEWER', userId, key);
+  }
 
   @Post('approver-assignments')
   @HttpCode(201)

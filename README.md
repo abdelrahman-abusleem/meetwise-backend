@@ -154,6 +154,23 @@ Both are operator commands, not smoke tests. They refuse to run without the buil
 
 The previous full verification ran on the separate verification branch. The public quality workflow now runs the six required checks directly against pull requests to `main`. These are synthetic acceptance checks, not evidence of real provider operations.
 
+## Meeting management
+
+Meeting management uses `POST /meetings/{meetingId}/transfers` with a quoted
+`If-Match` version, `Idempotency-Key`, and `{newMeetingAdminId, reason}`. Only
+global management or the meeting department's ADMIN can transfer management.
+The creator and independently granted transcript permissions remain unchanged.
+An existing target REVIEWER/APPROVER assignment must be revoked first.
+
+Reviewer and approver assignments can be revoked through
+`DELETE /meetings/{meetingId}/reviewer-assignments/{userId}` and
+`DELETE /meetings/{meetingId}/approver-assignments/{userId}` with
+`Idempotency-Key`. Revocation prevents future review/approval; previous immutable
+approval snapshots remain. Replaying a completed revocation preserves a later
+regrant. A former role holder with an independent transcript grant remains a
+VIEWER. Department ADMIN and global roles manage approvers; delegated meeting
+administrators manage reviewers only. GENERAL requires global management.
+
 ## Known gaps
 
 - Production startup composition, consent and retention authorities, real credentials and key management remain incomplete; opt-in modules are not enabled by default.

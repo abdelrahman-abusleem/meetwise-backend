@@ -100,6 +100,10 @@ function fakeDb(script: Script) {
               isActive: true,
             }),
         },
+        authSession: {
+          findUnique: () =>
+            Promise.resolve({ expiresAt: new Date(Date.now() + 60000) }),
+        },
       }),
   };
   const authority = {
@@ -268,7 +272,7 @@ describe('meeting reviewer/approver assignment', () => {
       actorMembership: { role: 'ADMIN', canApproveMeetings: false },
       targetUser: { id: TARGET_ID, role: 'MEMBER', isActive: true },
       targetMembership: { canApproveMeetings: false, role: 'MEMBER' },
-      targetAccess: { role: 'VIEWER' },
+      targetAccess: { role: 'APPROVER' },
     });
     await expect(
       service.assign(ACTOR, MEETING_ID, 'REVIEWER', { userId: TARGET_ID }),

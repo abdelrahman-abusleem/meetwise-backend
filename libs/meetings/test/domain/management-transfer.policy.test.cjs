@@ -81,6 +81,26 @@ test('initiate: department admin of the meeting department transfers a departmen
   assert.ok(Object.isFrozen(decision));
 });
 
+test('initiate and commit accept a fresh draft at version zero', () => {
+  const initial = facts({
+    expectedMeetingVersion: 0,
+    currentMeetingVersion: 0,
+  });
+  const decision = policy.initiateTransfer(initial);
+  assert.equal(decision.ok, true);
+  assert.equal(
+    policy.commitTransfer(
+      {
+        ...initial,
+        transfererStillAuthorizedAfterRereview: true,
+        targetStillEligible: true,
+      },
+      decision.transferId,
+    ).ok,
+    true,
+  );
+});
+
 test('initiate: global roles transfer department meetings and GENERAL meetings', () => {
   assert.equal(
     policy.initiateTransfer(facts({ transfererDeptMatches: false })).ok,
@@ -124,7 +144,7 @@ test('initiate: malformed and non-canonical facts fail closed', () => {
     'TERMINAL_MEETING_NOT_TRANSFERABLE',
   );
   for (const mutation of [
-    { currentMeetingVersion: 0 },
+    { currentMeetingVersion: -1 },
     { expectedMeetingVersion: 1.5 },
     { currentMeetingVersion: Number.NaN },
     { expectedMeetingVersion: Number.POSITIVE_INFINITY },

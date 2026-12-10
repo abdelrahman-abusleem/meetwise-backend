@@ -209,8 +209,8 @@ export class ManagementTransferPolicy {
       return this.reject('TERMINAL_MEETING_NOT_TRANSFERABLE', false);
     }
     if (
-      !this.isSafePositive(facts.expectedMeetingVersion) ||
-      !this.isSafePositive(facts.currentMeetingVersion)
+      !this.isSafeVersion(facts.expectedMeetingVersion) ||
+      !this.isSafeVersion(facts.currentMeetingVersion)
     ) {
       return this.reject('DECISION_FACTS_REQUIRED', false);
     }
@@ -272,9 +272,12 @@ export class ManagementTransferPolicy {
     return Object.freeze({ ok: true as const });
   }
 
-  private isSafePositive(value: unknown): value is number {
+  private isSafeVersion(value: unknown): value is number {
     return (
-      typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+      typeof value === 'number' &&
+      Number.isSafeInteger(value) &&
+      value >= 0 &&
+      value < 2147483647
     );
   }
 

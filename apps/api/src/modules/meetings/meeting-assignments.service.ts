@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -67,16 +67,39 @@ export class MeetingAssignmentsService {
     role: AssignmentRole,
     body: unknown,
   ): Promise<AssignmentAccepted> {
+    return this.apply(actor, meetingId, role, body);
+  }
+
+  async revoke(
+    actor: AuthenticatedUser,
+    meetingId: string,
+    role: AssignmentRole,
+    targetUserId: string,
+    key: unknown,
+  ): Promise<AssignmentAccepted> {
+    if (typeof key !== 'string' || !/^[\x21-\x7e]{1,128}$/.test(key))
+      throw new BadRequestException('Idempotency-Key is required');
+    return this.apply(actor, meetingId, role, { userId: targetUserId }, key);
+  }
+
+  private async apply(
+    actor: AuthenticatedUser,
+    meetingId: string,
+    role: AssignmentRole,
+    body: unknown,
+    revokeKey?: string,
+  ): Promise<AssignmentAccepted> {
     if (!UUID.test(meetingId)) throw new BadRequestException();
     const targetUserId = this.parseBody(body);
     try {
       return await this.db.$transaction(
         async (tx) => {
-          await this.authority.assertActiveSystemActor(tx, actor, [
-            SystemRole.OWNER,
-            SystemRole.MANAGER,
-            SystemRole.MEMBER,
-          ]);
+          await this.authority.assertActiveSystemActor(
+            tx,
+            actor,
+            [SystemRole.OWNER, SystemRole.MANAGER, SystemRole.MEMBER],
+            targetUserId,
+          );
           const user = await tx.user.findUniqueOrThrow({
             where: { id: actor.id },
             select: { role: true, isActive: true },
@@ -126,6 +149,30 @@ export class MeetingAssignmentsService {
             throw new ForbiddenException(
               'Assignment requires department administration or delegated meeting management',
             );
+
+          if (revokeKey !== undefined) {
+            const decision = this.policy.decide({
+              command: 'REVOKE',
+              role,
+              meetingId,
+              meetingKind: meeting.kind,
+              assignerUserId: actor.id,
+              assignerScope: scope,
+              assignmentId: targetUserId,
+              ...(scope === 'MEETING_DELEGATED'
+                ? { meetingScopeDelegationVerified: true as const }
+                : {}),
+            });
+            if (!decision.ok) this.rejectAssignment(decision);
+            return this.persistRevocation(
+              tx,
+              actor,
+              meetingId,
+              targetUserId,
+              role,
+              revokeKey,
+            );
+          }
 
           const target = (
             await tx.$queryRaw<
@@ -185,11 +232,17 @@ export class MeetingAssignmentsService {
               FOR UPDATE
             `
           )[0];
-          if (existing && existing.role !== role)
+          if (existing && existing.role !== role && existing.role !== 'VIEWER')
             throw new ConflictException(
               'The target already holds a different meeting access role',
             );
-          if (!existing) {
+          if (existing?.role === 'VIEWER') {
+            await tx.$executeRaw`UPDATE meeting_access SET role=${role}
+              WHERE meeting_id=${meetingId}::uuid AND user_id=${targetUserId}::uuid AND role='VIEWER'`;
+            await tx.$executeRaw`
+              INSERT INTO meeting_assignment_audit(id,meeting_id,actor_id,target_user_id,role)
+              VALUES(${randomUUID()}::uuid,${meetingId}::uuid,${actor.id}::uuid,${targetUserId}::uuid,${role})`;
+          } else if (!existing) {
             // ON CONFLICT keeps concurrent grants of the same role idempotent.
             // The audit row is written only for the transaction that actually
             // durably grants access.
@@ -221,6 +274,7 @@ export class MeetingAssignmentsService {
           }
           // Idempotent by the composite meeting_access key: re-assigning the
           // same role acknowledges the existing grant without a second row.
+          await this.assertSessionLive(tx, actor);
           return { operationId: targetUserId, status: 'ASSIGNED' };
         },
         { timeout: 10000, maxWait: 5000 },
@@ -230,11 +284,82 @@ export class MeetingAssignmentsService {
     }
   }
 
+  private async persistRevocation(
+    tx: Prisma.TransactionClient,
+    actor: AuthenticatedUser,
+    meetingId: string,
+    targetUserId: string,
+    role: AssignmentRole,
+    key: string,
+  ): Promise<AssignmentAccepted> {
+    const digest = (value: string) =>
+      createHash('sha256').update(value).digest('hex');
+    const keyHash = digest(key),
+      payloadHash = digest(JSON.stringify([meetingId, targetUserId, role]));
+    const prior = (
+      await tx.$queryRaw<{ payloadHash: string }[]>`
+      SELECT payload_hash AS "payloadHash" FROM meeting_assignment_revocations
+      WHERE actor_id=${actor.id}::uuid AND key_hash=${keyHash}`
+    )[0];
+    if (prior) {
+      if (prior.payloadHash !== payloadHash)
+        throw new ConflictException('Idempotency key payload conflict');
+      await this.assertSessionLive(tx, actor);
+      return { operationId: targetUserId, status: 'REVOKED' };
+    }
+    const target = await tx.$queryRaw<
+      { id: string }[]
+    >`SELECT id FROM users WHERE id=${targetUserId}::uuid`;
+    if (target.length !== 1)
+      throw new UnprocessableEntityException('Target user does not exist');
+    const existing = (
+      await tx.$queryRaw<{ role: string; canRead: boolean }[]>`
+      SELECT role,can_read_transcript AS "canRead" FROM meeting_access
+      WHERE meeting_id=${meetingId}::uuid AND user_id=${targetUserId}::uuid FOR UPDATE`
+    )[0];
+    if (existing && existing.role !== role && existing.role !== 'VIEWER')
+      throw new ConflictException('Target holds a different meeting role');
+    if (existing?.role === role) {
+      if (existing.canRead) {
+        await tx.$executeRaw`UPDATE meeting_access SET role='VIEWER'
+          WHERE meeting_id=${meetingId}::uuid AND user_id=${targetUserId}::uuid AND role=${role}`;
+      } else {
+        await tx.$executeRaw`DELETE FROM meeting_access
+          WHERE meeting_id=${meetingId}::uuid AND user_id=${targetUserId}::uuid AND role=${role}`;
+      }
+      await tx.$executeRaw`
+        INSERT INTO meeting_assignment_audit(id,meeting_id,actor_id,target_user_id,role,action)
+        VALUES(${randomUUID()}::uuid,${meetingId}::uuid,${actor.id}::uuid,${targetUserId}::uuid,${role},'meeting.assignment.revoked.v1')`;
+    }
+    // Persist even an absent grant, so replay cannot revoke a subsequent regrant.
+    await tx.$executeRaw`
+      INSERT INTO meeting_assignment_revocations(actor_id,key_hash,payload_hash,meeting_id,target_user_id,role)
+      VALUES(${actor.id}::uuid,${keyHash},${payloadHash},${meetingId}::uuid,${targetUserId}::uuid,${role})`;
+    await this.assertSessionLive(tx, actor);
+    return { operationId: targetUserId, status: 'REVOKED' };
+  }
+
+  private async assertSessionLive(
+    tx: Prisma.TransactionClient,
+    actor: AuthenticatedUser,
+  ) {
+    const row = await tx.authSession.findUnique({
+      where: { id: actor.familyId },
+      select: { expiresAt: true },
+    });
+    if (!row || row.expiresAt.getTime() <= Date.now())
+      throw new UnauthorizedException('Invalid session');
+  }
+
   private parseBody(body: unknown): string {
     if (!body || typeof body !== 'object' || Array.isArray(body))
       throw new BadRequestException('Invalid assignment request');
     const value = (body as Record<string, unknown>).userId;
-    if (typeof value !== 'string' || !UUID.test(value))
+    if (
+      Object.keys(body).join(',') !== 'userId' ||
+      typeof value !== 'string' ||
+      !UUID.test(value)
+    )
       throw new BadRequestException('A valid target userId is required');
     return value;
   }

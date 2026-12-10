@@ -10,6 +10,8 @@ import { MeetingReadService } from './meeting-read.service';
 import { MeetingListService } from './meeting-list.service';
 import { MeetingAssignmentsController } from './meeting-assignments.controller';
 import { MeetingAssignmentsService } from './meeting-assignments.service';
+import { MeetingTransfersController } from './meeting-transfers.controller';
+import { MeetingTransfersService } from './meeting-transfers.service';
 import { CancellationRequestService } from './cancellation-request.service';
 import { CancellationRequestStore } from './cancellation-request.store';
 import { CancellationDecisionsController } from './cancellation-decisions.controller';
@@ -23,6 +25,7 @@ import { CancellationDecisionStore } from './cancellation-decision.store';
     CancellationDecisionsController,
     MeetingSchedulingController,
     MeetingAssignmentsController,
+    MeetingTransfersController,
   ],
   providers: [
     MeetingCreateService,
@@ -31,6 +34,7 @@ import { CancellationDecisionStore } from './cancellation-decision.store';
     MeetingListService,
     MeetingSchedulingService,
     MeetingAssignmentsService,
+    MeetingTransfersService,
     CancellationRequestService,
     CancellationRequestStore,
     CancellationDecisionService,
