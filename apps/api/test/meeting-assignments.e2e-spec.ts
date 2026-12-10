@@ -204,6 +204,16 @@ describe('MW-044 meeting reviewer/approver assignment (owned PostgreSQL/HTTP)', 
       const meetings = createdMeetings.map((id) => Prisma.sql`${id}::uuid`);
       await db.$transaction(async (tx) => {
         await tx.$executeRaw`DELETE FROM meeting_assignment_audit WHERE meeting_id IN (${Prisma.join(meetings)})`;
+        // Fixture-only cleanup in the owned disposable database; production
+        // receipts remain protected against mutation and deletion.
+        await tx.$executeRaw`ALTER TABLE meeting_management_transfers DISABLE TRIGGER management_transfer_immutable`;
+        await tx.$executeRaw`DELETE FROM meeting_management_transfers WHERE meeting_id IN (${Prisma.join(meetings)})`;
+        await tx.$executeRaw`ALTER TABLE meeting_management_transfers ENABLE TRIGGER management_transfer_immutable`;
+        await tx.$executeRaw`ALTER TABLE meeting_assignment_revocations DISABLE TRIGGER assignment_revocation_immutable`;
+        await tx.$executeRaw`DELETE FROM meeting_assignment_revocations WHERE meeting_id IN (${Prisma.join(meetings)})`;
+        await tx.$executeRaw`ALTER TABLE meeting_assignment_revocations ENABLE TRIGGER assignment_revocation_immutable`;
+        await tx.$executeRaw`DELETE FROM notifications WHERE resource_id IN (${Prisma.join(createdMeetings)})`;
+        await tx.$executeRaw`DELETE FROM outbox_events WHERE aggregate_id IN (${Prisma.join(meetings)})`;
         await tx.$executeRaw`DELETE FROM meeting_access WHERE meeting_id IN (${Prisma.join(meetings)})`;
         await tx.$executeRaw`DELETE FROM meetings WHERE id IN (${Prisma.join(meetings)})`;
       });
@@ -314,6 +324,221 @@ describe('MW-044 meeting reviewer/approver assignment (owned PostgreSQL/HTTP)', 
     await assign(cookies, assignable, 'reviewer', {
       userId: reviewer.id,
     }).expect(404);
+  });
+
+  const revoke = (
+    cookies: string[],
+    meetingId: string,
+    role: 'reviewer' | 'approver',
+    targetId: string,
+    key: string,
+  ) =>
+    request(server)
+      .delete(
+        '/meetings/' + meetingId + '/' + role + '-assignments/' + targetId,
+      )
+      .set('Origin', origin)
+      .set('Cookie', cookies)
+      .set('Idempotency-Key', key);
+
+  it('audits revocation once and preserves a later regrant on replay', async () => {
+    const cookies = await login(deptAdmin.email);
+    await assign(cookies, assignable, 'approver', {
+      userId: approver.id,
+    }).expect(201);
+    await revoke(cookies, assignable, 'approver', approver.id, 'revoke').expect(
+      200,
+    );
+    expect(await accessRows(assignable, approver.id)).toHaveLength(0);
+    await assign(cookies, assignable, 'approver', {
+      userId: approver.id,
+    }).expect(201);
+    await revoke(cookies, assignable, 'approver', approver.id, 'revoke').expect(
+      200,
+    );
+    expect(await accessRows(assignable, approver.id)).toHaveLength(1);
+    const audit = await db.$queryRaw<
+      { count: number }[]
+    >`SELECT count(*)::int AS count FROM meeting_assignment_audit
+      WHERE meeting_id=${assignable}::uuid AND action='meeting.assignment.revoked.v1'`;
+    expect(audit[0]?.count).toBe(1);
+  });
+
+  it('revokes reviewer authority while preserving independent transcript permission', async () => {
+    const cookies = await login(deptAdmin.email);
+    await assign(cookies, assignable, 'reviewer', {
+      userId: reviewer.id,
+    }).expect(201);
+    await db.$executeRaw`UPDATE meeting_access SET can_read_transcript=true
+      WHERE meeting_id=${assignable}::uuid AND user_id=${reviewer.id}::uuid`;
+    await revoke(
+      cookies,
+      assignable,
+      'reviewer',
+      reviewer.id,
+      'revoke-read',
+    ).expect(200);
+    expect(await accessRows(assignable, reviewer.id)).toEqual([
+      { role: 'VIEWER', canRead: true },
+    ]);
+    await assign(cookies, assignable, 'reviewer', {
+      userId: reviewer.id,
+    }).expect(201);
+    expect(await accessRows(assignable, reviewer.id)).toEqual([
+      { role: 'REVIEWER', canRead: true },
+    ]);
+  });
+
+  it('denies delegated approver revocation and hides out-of-scope revocation', async () => {
+    const ownerCookies = await login(owner.email);
+    await assign(ownerCookies, delegatedMeeting, 'approver', {
+      userId: approver.id,
+    }).expect(201);
+    await revoke(
+      await login(delegated.email),
+      delegatedMeeting,
+      'approver',
+      approver.id,
+      'delegated-deny',
+    ).expect(403);
+    await revoke(
+      await login(outsider.email),
+      assignable,
+      'reviewer',
+      reviewer.id,
+      'outsider-deny',
+    ).expect(404);
+    await revoke(
+      ownerCookies,
+      assignable,
+      'reviewer',
+      owner.id,
+      'manager-protected',
+    ).expect(409);
+  });
+
+  const transfer = (
+    cookies: string[],
+    meetingId: string,
+    targetId: string,
+    key: string,
+    version = 0,
+  ) =>
+    request(server)
+      .post('/meetings/' + meetingId + '/transfers')
+      .set('Origin', origin)
+      .set('Cookie', cookies)
+      .set('If-Match', '"' + version + '"')
+      .set('Idempotency-Key', key)
+      .send({ newMeetingAdminId: targetId, reason: 'Synthetic rotation' });
+
+  it('transfers a fresh meeting with immutable creator, atomic audit and idempotent notifications', async () => {
+    const cookies = await login(owner.email);
+    const first = await transfer(
+      cookies,
+      assignable,
+      deptAdmin.id,
+      'transfer',
+    ).expect(200);
+    expect(first.body).toMatchObject({
+      meetingId: assignable,
+      meetingAdminId: deptAdmin.id,
+      version: 1,
+    });
+    const replay = await transfer(
+      cookies,
+      assignable,
+      deptAdmin.id,
+      'transfer',
+    ).expect(200);
+    expect(replay.body).toEqual(first.body);
+    const meeting = await db.meeting.findUniqueOrThrow({
+      where: { id: assignable },
+    });
+    expect(meeting.createdById).toBe(owner.id);
+    expect(meeting.meetingAdminId).toBe(deptAdmin.id);
+    expect(await accessRows(assignable, owner.id)).toEqual([
+      { role: 'VIEWER', canRead: true },
+    ]);
+    expect(await accessRows(assignable, deptAdmin.id)).toEqual([
+      { role: 'MEETING_ADMIN', canRead: false },
+    ]);
+    const audits = await db.$queryRaw<
+      { id: string }[]
+    >`SELECT id FROM meeting_management_transfers WHERE meeting_id=${assignable}::uuid`;
+    expect(audits).toHaveLength(1);
+    expect(
+      await db.notification.count({ where: { resourceId: assignable } }),
+    ).toBe(2);
+  });
+
+  it('permits same-department administration but denies delegated or out-of-department transfer', async () => {
+    await transfer(
+      await login(delegated.email),
+      delegatedMeeting,
+      deptAdmin.id,
+      'delegated',
+    ).expect(404);
+    await transfer(
+      await login(outsider.email),
+      assignable,
+      deptAdmin.id,
+      'outsider',
+    ).expect(404);
+    await transfer(
+      await login(deptAdmin.email),
+      assignable,
+      owner.id,
+      'same-target',
+    ).expect(422);
+    await transfer(
+      await login(deptAdmin.email),
+      delegatedMeeting,
+      deptAdmin.id,
+      'department',
+    ).expect(200);
+  });
+
+  it('rejects ineligible target and existing approval role without changing it', async () => {
+    const cookies = await login(owner.email);
+    await transfer(cookies, assignable, outsider.id, 'ineligible').expect(422);
+    await assign(cookies, assignable, 'reviewer', {
+      userId: deptAdmin.id,
+    }).expect(201);
+    await transfer(cookies, assignable, deptAdmin.id, 'role-conflict').expect(
+      409,
+    );
+    expect(await accessRows(assignable, deptAdmin.id)).toEqual([
+      { role: 'REVIEWER', canRead: false },
+    ]);
+  });
+
+  it('allows only one concurrent version-consuming transfer', async () => {
+    const cookies = await login(owner.email);
+    const responses = await Promise.all([
+      transfer(cookies, assignable, deptAdmin.id, 'race-a'),
+      transfer(cookies, assignable, deptAdmin.id, 'race-b'),
+    ]);
+    expect(responses.map((row) => row.status).sort()).toEqual([200, 412]);
+    expect(
+      await db.notification.count({ where: { resourceId: assignable } }),
+    ).toBe(2);
+  });
+
+  it('requires global management for GENERAL and rejects terminal transfers', async () => {
+    await transfer(
+      await login(deptAdmin.email),
+      general,
+      deptAdmin.id,
+      'general-deny',
+    ).expect(404);
+    await db.$executeRaw`UPDATE meetings SET lifecycle='ENDED' WHERE id=${assignable}::uuid`;
+    await transfer(
+      await login(owner.email),
+      assignable,
+      deptAdmin.id,
+      'ended',
+    ).expect(409);
   });
 
   it('rejects malformed requests', async () => {

@@ -91,6 +91,11 @@ model License {
 }
 
 model User {
+ assignmentRevocationsActed MeetingAssignmentRevocation[] @relation("RevocationActor")
+ assignmentRevocationsTargeted MeetingAssignmentRevocation[] @relation("RevocationTarget")
+ transfersActed MeetingManagementTransfer[] @relation("TransferActor")
+ transfersFrom MeetingManagementTransfer[] @relation("TransferOldAdmin")
+ transfersTo MeetingManagementTransfer[] @relation("TransferNewAdmin")
  bulkApprovals BulkApprovalReceipt[]
  reviewRejections ReviewRejection[]
  reviewRevisions ReviewRevision[]
@@ -406,6 +411,8 @@ model SetupOutbox {
 }
 
 model Meeting {
+ assignmentRevocations MeetingAssignmentRevocation[]
+ managementTransfers MeetingManagementTransfer[]
  bulkApprovals BulkApprovalReceipt[]
  exports ExportRequest[]
  analysisRuns AnalysisRun[]
@@ -452,6 +459,44 @@ model MeetingAccess {
   assignedMeetings Meeting[] @relation("AssignedManagerAccess")
   @@id([meetingId,userId])
   @@map("meeting_access")
+}
+
+model MeetingAssignmentRevocation {
+  actorId String @map("actor_id") @db.Uuid
+  keyHash String @map("key_hash") @db.VarChar(64)
+  payloadHash String @map("payload_hash") @db.VarChar(64)
+  meetingId String @map("meeting_id") @db.Uuid
+  targetUserId String @map("target_user_id") @db.Uuid
+  role String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  actor User @relation("RevocationActor",fields:[actorId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  target User @relation("RevocationTarget",fields:[targetUserId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  meeting Meeting @relation(fields:[meetingId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  @@id([actorId,keyHash])
+  @@index([meetingId],map:"meeting_assignment_revocations_meeting_idx")
+  @@map("meeting_assignment_revocations")
+}
+
+model MeetingManagementTransfer {
+  id String @id @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  oldAdminId String @map("old_admin_id") @db.Uuid
+  newAdminId String @map("new_admin_id") @db.Uuid
+  reason String @db.VarChar(1000)
+  consumedVersion Int @map("consumed_version")
+  keyHash String @map("key_hash") @db.VarChar(64)
+  payloadHash String @map("payload_hash") @db.VarChar(64)
+  response Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  meeting Meeting @relation(fields:[meetingId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  actor User @relation("TransferActor",fields:[actorId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  oldAdmin User @relation("TransferOldAdmin",fields:[oldAdminId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  newAdmin User @relation("TransferNewAdmin",fields:[newAdminId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  @@unique([actorId,keyHash])
+  @@unique([meetingId,consumedVersion])
+  @@index([meetingId],map:"meeting_management_transfers_meeting_idx")
+  @@map("meeting_management_transfers")
 }
 
 model MeetingCreateRequest {
