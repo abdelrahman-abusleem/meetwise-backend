@@ -5,6 +5,7 @@
     "incremental": false
   },
   "include": [
+    "../apps/api/test/production-analysis-runtime.e2e-spec.ts",
     "../libs/meetings/src/**/*.ts",
     "../apps/api/test/meeting-create.e2e-spec.ts",
     "../apps/api/test/meeting-assignments.e2e-spec.ts",

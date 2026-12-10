@@ -21,7 +21,8 @@ export const ANALYSIS_EXECUTION_JOB = 'analyze.v1';
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const validId = (value: unknown): value is string =>
   typeof value === 'string' && UUID.test(value);
-const jobId = (runId: string) => 'analysis-run-' + runId;
+const jobId = (runId: string, version?: number) =>
+  'analysis-run-' + runId + (version === undefined ? '' : '-v' + version);
 
 export type AnalysisRedriveResult = 'OFFERED' | 'NOT_ELIGIBLE';
 
@@ -88,6 +89,7 @@ export class AnalysisExecutionRedrive {
 }
 
 interface AnalysisDispatchConfig {
+  readonly versioned?: boolean;
   readonly pageSize: number;
   readonly intervalMs: number;
 }
@@ -140,7 +142,16 @@ export class AnalysisExecutionDispatcher {
   }
 
   private async dispatch(): Promise<number> {
-    const rows = await this.read.$queryRaw`
+    const rows = this.config.versioned
+      ? await this.read.$queryRaw`
+      SELECT r.id,r.version FROM analysis_runs r
+      WHERE ((r.state='QUEUED' AND r.attempt_id IS NULL) OR
+        (r.state='RUNNING' AND r.leased_until<=clock_timestamp() AND EXISTS(SELECT 1 FROM analysis_chunk_plans p WHERE p.run_id=r.id)))
+        AND (${this.cursor}::uuid IS NULL OR r.id>${this.cursor}::uuid)
+        AND EXISTS(SELECT 1 FROM outbox_events e WHERE e.aggregate_id=r.id AND e.aggregate_type='AnalysisRun' AND e.type='analysis.requested.v1' AND e.event_version=1)
+      ORDER BY r.id LIMIT ${this.config.pageSize}::integer
+    `
+      : await this.read.$queryRaw`
       SELECT r.id FROM analysis_runs r
       WHERE r.state='QUEUED' AND r.attempt_id IS NULL
         AND (${this.cursor}::uuid IS NULL OR r.id>${this.cursor}::uuid)
@@ -160,17 +171,46 @@ export class AnalysisExecutionDispatcher {
       if (!validId(id)) throw new Error('analysis-dispatch-row-invalid');
       return id;
     });
-    for (const id of ids)
-      await this.queue.add(
+    for (const [index, id] of ids.entries()) {
+      const version = this.config.versioned
+        ? (Reflect.get(rows[index] as object, 'version') as unknown)
+        : undefined;
+      if (
+        this.config.versioned &&
+        (typeof version !== 'number' ||
+          !Number.isSafeInteger(version) ||
+          version < 0)
+      )
+        throw new Error('analysis-dispatch-row-invalid');
+      const queued = await this.queue.add(
         ANALYSIS_EXECUTION_JOB,
         { runId: id },
         {
-          jobId: jobId(id),
+          jobId: jobId(id, version as number | undefined),
           attempts: 1,
           removeOnComplete: false,
           removeOnFail: false,
         },
       );
+      // A worker can fail before SQL claim. Re-offer only the exact failed
+      // versioned wakeup; SQL still fences every provider reservation.
+      if (
+        this.config.versioned &&
+        queued &&
+        (await queued.getState()) === 'failed'
+      ) {
+        if (
+          queued.name !== ANALYSIS_EXECUTION_JOB ||
+          !queued.data ||
+          typeof queued.data !== 'object' ||
+          Array.isArray(queued.data) ||
+          Object.keys(queued.data).length !== 1 ||
+          Reflect.get(queued.data, 'runId') !== id
+        )
+          throw new Error('analysis-dispatch-row-invalid');
+        await queued.retry('failed');
+      }
+    }
     this.cursor =
       ids.length === this.config.pageSize ? (ids.at(-1) ?? null) : null;
     return ids.length;
@@ -218,7 +258,13 @@ export class AnalysisExecutionProcessor extends WorkerHost {
     )
       throw new UnrecoverableError('analysis-job-refused');
     const id: unknown = Object.getOwnPropertyDescriptor(data, 'runId')?.value;
-    if (!validId(id) || job.id !== jobId(id))
+    if (
+      !validId(id) ||
+      (job.id !== jobId(id) &&
+        !new RegExp('^' + jobId(id) + '-v(0|[1-9][0-9]{0,9})$').test(
+          job.id ?? '',
+        ))
+    )
       throw new UnrecoverableError('analysis-job-refused');
     let verdict: AnalysisTurnVerdict;
     try {
@@ -283,7 +329,7 @@ export class AnalysisExecutionModule {
             return new AnalysisExecutionDispatcher(
               config.runner,
               queue,
-              config.dispatch,
+              { ...config.dispatch, versioned: config.chunked !== undefined },
               () => logger.error('Analysis dispatch unavailable'),
             );
           },

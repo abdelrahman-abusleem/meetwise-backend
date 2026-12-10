@@ -94,6 +94,8 @@ export class NotificationDeliveryQueueModule {
     return {
       module: NotificationDeliveryQueueModule,
       imports: [
+        queueModule,
+        ...(options.imports ?? []),
         NotificationDeliveryModule.registerPostgresAsync({
           imports: [...(options.imports ?? []), queueModule],
           inject: [

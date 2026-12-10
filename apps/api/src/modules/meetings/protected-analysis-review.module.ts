@@ -46,6 +46,8 @@ import type { AuthenticatedUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AccessTokenGuard } from '../auth/guards/access-token.guard';
 import { AuthOriginGuard } from '../auth/guards/auth-origin.guard';
+import { ProtectedAnalysisInventory } from '../../../../../libs/meetings/src/infrastructure/analysis/protected-analysis-inventory';
+import { ProtectedAnalysisInventoryController } from './protected-analysis-inventory.controller';
 
 export interface ProtectedAnalysisReviewConfig {
   readonly runner: AnalysisRunSqlRunner;
@@ -441,6 +443,7 @@ export class ProtectedAnalysisReviewModule {
       module: ProtectedAnalysisReviewModule,
       imports: [AuthModule, ...(options.imports ?? [])],
       controllers: [
+        ProtectedAnalysisInventoryController,
         ProtectedAnalysisReviewController,
         ProtectedBulkApprovalController,
       ],
@@ -451,6 +454,14 @@ export class ProtectedAnalysisReviewModule {
           inject: options.inject ?? [],
         },
         { provide: TOKEN, inject: [configToken], useFactory: bind },
+        {
+          provide: ProtectedAnalysisInventory,
+          inject: [configToken, TOKEN],
+          useFactory: (
+            config: ProtectedAnalysisReviewConfig,
+            binding: Binding,
+          ) => new ProtectedAnalysisInventory(config.runner, binding.review),
+        },
       ],
     };
   }

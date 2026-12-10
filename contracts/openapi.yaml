@@ -2099,68 +2099,68 @@ paths:
         - Analysis
       summary: Read analysis run state
       operationId: get_analysis_runs_runId
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_LOCAL
       responses:
         '200':
           description: Success
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AnalysisRunRecord'
+                $ref: '#/components/schemas/RuntimeAnalysisRunRecord'
         '400':
           description: Bad request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version mismatch
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
       parameters:
@@ -2170,74 +2170,77 @@ paths:
           schema:
             type: string
             format: uuid
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
   /meetings/{meetingId}/analysis-items:
     get:
       tags:
         - Analysis
       summary: Read analysis items
       operationId: get_meetings_meetingId_analysis_items
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_LOCAL
       responses:
         '200':
           description: Success
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AnalysisItemPage'
+                $ref: '#/components/schemas/RuntimeAnalysisItemPage'
         '400':
           description: Bad request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version mismatch
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
       parameters:
@@ -2247,6 +2250,31 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            maxLength: 256
+        - name: runId
+          in: query
+          schema:
+            type: string
+            format: uuid
+          description: Includes this run and its linked review batches.
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      description: >-
+        Metadata inventory for current assigned reviewers/approvers with explicit transcript access.
+        Includes overflow review batches. Plaintext content is read through the protected item detail
+        route. Scope is checked before filters and pagination.
   /analysis-items/{itemId}:
     patch:
       tags:
@@ -2337,6 +2365,85 @@ paths:
           schema:
             type: string
           description: Quoted current resource version
+    get:
+      tags:
+        - Analysis
+      summary: Read protected analysis item content
+      operationId: get_analysis_items_itemId
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProtectedAnalysisItemView'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '412':
+          description: Version mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '422':
+          description: Invalid domain request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '429':
+          description: Rate limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+      security:
+        - cookieAccess: []
+      parameters:
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
   /analysis-items/{itemId}/duplicates:
     get:
       tags:
@@ -7820,6 +7927,180 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TranscriptSegment'
+        nextCursor:
+          type:
+            - string
+            - 'null'
+    RuntimeAnalysisRunRecord:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        meetingId:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum:
+            - QUEUED
+            - RUNNING
+            - VALIDATED
+            - NEEDS_REVIEW
+            - FAILED
+        modelVersion:
+          type: string
+        promptVersion:
+          type: string
+        analysisOutputLanguage:
+          type: string
+        costEstimate:
+          type: 'null'
+        version:
+          type: integer
+          minimum: 0
+        transcriptRevision:
+          type: integer
+          minimum: 0
+        repairCount:
+          type: integer
+          minimum: 0
+        inputTokens:
+          type: integer
+          minimum: 0
+        outputTokens:
+          type: integer
+          minimum: 0
+        reviewBatchCount:
+          type: integer
+          minimum: 0
+        completeChunks:
+          type: integer
+          minimum: 0
+        partialChunks:
+          type: integer
+          minimum: 0
+        pendingChunks:
+          type: integer
+          minimum: 0
+        reservedInputTokens:
+          type: integer
+          minimum: 0
+        reservedOutputTokens:
+          type: integer
+          minimum: 0
+      required:
+        - id
+        - meetingId
+        - state
+        - modelVersion
+        - promptVersion
+        - analysisOutputLanguage
+        - costEstimate
+        - version
+        - transcriptRevision
+        - repairCount
+        - inputTokens
+        - outputTokens
+        - reviewBatchCount
+        - completeChunks
+        - partialChunks
+        - pendingChunks
+        - reservedInputTokens
+        - reservedOutputTokens
+    ProtectedAnalysisItemView:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - version
+        - kind
+        - status
+        - title
+        - body
+        - evidence
+      properties:
+        id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 0
+        kind:
+          type: string
+        status:
+          type: string
+          enum:
+            - PENDING
+            - NEEDS_EDITS
+            - APPROVED
+            - REJECTED
+        title:
+          type: string
+        body:
+          type: string
+        evidence:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - segmentId
+              - quote
+            properties:
+              segmentId:
+                type: string
+                format: uuid
+              quote:
+                type: string
+    RuntimeAnalysisItemPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - id
+              - runId
+              - parentRunId
+              - version
+              - kind
+              - status
+              - createdAt
+            properties:
+              id:
+                type: string
+                format: uuid
+              runId:
+                type: string
+                format: uuid
+              parentRunId:
+                type:
+                  - string
+                  - 'null'
+                format: uuid
+              version:
+                type: integer
+                minimum: 0
+              kind:
+                type: string
+              status:
+                type: string
+                enum:
+                  - PENDING
+                  - NEEDS_EDITS
+                  - APPROVED
+                  - REJECTED
+              createdAt:
+                type: string
+                format: date-time
         nextCursor:
           type:
             - string

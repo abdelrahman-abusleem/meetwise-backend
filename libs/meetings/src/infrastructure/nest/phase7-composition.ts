@@ -67,7 +67,23 @@ export function composePhase7Analysis(
       maxTranscriptBytes: config.maxTranscriptBytes,
       contentEnvelope: new AnalysisContentEnvelope(
         new Phase7StaticKeyRing(config.secrets.analysisOutput),
-        Math.min(2_147_483_647, config.maxReviewTextBytes * 4 + 8192),
+        Math.max(
+          1_048_576,
+          Math.min(2_147_483_647, config.maxReviewTextBytes * 4 + 8192),
+        ),
+      ),
+      chunking: model.chunking ?? {
+        maxChunkBytes: Math.min(32768, Math.floor(model.maxRequestBytes / 2)),
+        overlapBytes: 0,
+        maxInputTokens: 16384,
+        maxChunks: 128,
+        maxCountRequests: 512,
+        maxRunInputTokens: 4_000_000,
+        maxRunOutputTokens: model.maxOutputTokens * 128,
+      },
+      chunkEnvelope: new AnalysisContentEnvelope(
+        new Phase7StaticKeyRing(config.secrets.analysisOutput),
+        Math.min(2_147_483_647, model.maxResponseBytes * 4 + 16384),
       ),
       failureEnvelope: new AnalysisFailureEnvelope(
         new Phase7StaticKeyRing(config.secrets.analysisFailure),

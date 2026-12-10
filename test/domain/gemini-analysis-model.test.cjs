@@ -41,6 +41,42 @@ const response = (text, finishReason = 'STOP') =>
     candidates: [{ finishReason, content: { parts: [{ text }] } }],
   }));
 
+test('token admission counts the identical full generation request with no tools',async()=>{
+  let counted, generated;
+  const model=new GeminiAnalysisModel(config,async(url,request)=>{
+    assert.equal(request.redirect,'error');
+    if(url.endsWith(':countTokens')){
+      counted=JSON.parse(request.body).generateContentRequest;
+      assert.equal(counted.model,'models/'+config.modelId);
+      return new Response(JSON.stringify({totalTokens:215}));
+    }
+    generated=JSON.parse(request.body);
+    return response(JSON.stringify(output));
+  });
+  assert.equal(await model.countTokens(identity,input),215);
+  await model.invoke(identity,input);
+  const {model:_,...request}=counted;
+  assert.deepEqual(request,generated);
+  assert.equal(counted.tools,undefined);
+});
+
+test('invalid tokenizer replies and redirects fail closed with sanitized errors',async()=>{
+  for(const reply of [new Response('{}'),new Response('{"totalTokens":-1}'),new Response('private provider text',{status:503})]){
+    const model=new GeminiAnalysisModel(config,async()=>reply);
+    await assert.rejects(model.countTokens(identity,input),{message:'gemini-analysis-unavailable'});
+  }
+});
+
+test('invalid and truncated extraction still reports confirmed provider usage including thinking tokens',async()=>{
+  for(const finishReason of ['STOP','MAX_TOKENS','SAFETY']){
+    const model=new GeminiAnalysisModel(config,async()=>new Response(JSON.stringify({
+      usageMetadata:{promptTokenCount:90,candidatesTokenCount:12,thoughtsTokenCount:5},
+      candidates:[{finishReason,content:{parts:[{text:'invalid JSON'}]}}],
+    })));
+    assert.deepEqual(await model.invokeWithUsage(identity,input),{response:null,usage:{inputTokens:90,outputTokens:17}});
+  }
+});
+
 test('fixed Gemini endpoint receives only authorized evidence, strict schema, and no tools', async () => {
   let calls = 0;
   const model = new GeminiAnalysisModel(config, async (url, request) => {

@@ -31,7 +31,7 @@ export interface AnalysisOutputSchema {
     identity: ProtectedSettlementIdentity,
   ): Promise<readonly SourceSegment[] | null>;
 }
-interface Candidate {
+export interface AnalysisCandidate {
   readonly kind: string;
   readonly title: string;
   readonly body: string;
@@ -122,7 +122,7 @@ export class PostgresAnalysisOutputAdmission implements AnalysisOutputAdmission 
   private candidate(
     value: unknown,
     source: ReadonlyMap<string, string>,
-  ): Candidate | null {
+  ): AnalysisCandidate | null {
     const row = record(value);
     if (
       !row ||
@@ -160,6 +160,7 @@ export class PostgresAnalysisOutputAdmission implements AnalysisOutputAdmission 
   async stage(
     identity: AnalysisExecutionIdentity,
     response: unknown,
+    incompleteCoverage = false,
   ): Promise<Verdict> {
     if (identity.schemaVersion !== this.schema.schemaVersion)
       throw new Error(INVALID);
@@ -181,7 +182,7 @@ export class PostgresAnalysisOutputAdmission implements AnalysisOutputAdmission 
         state.verdict = identity.repairCount < 3 ? 'REPAIR' : 'FAILED';
         return null;
       }
-      const valid: Candidate[] = [];
+      const valid: AnalysisCandidate[] = [];
       for (const raw of root.items as unknown[]) {
         const item = this.candidate(raw, source);
         if (item) valid.push(item);
@@ -194,7 +195,9 @@ export class PostgresAnalysisOutputAdmission implements AnalysisOutputAdmission 
         if (!valid.length) return null;
       }
       const outcome =
-        valid.length === root.items.length ? 'VALIDATED' : 'NEEDS_REVIEW';
+        valid.length === root.items.length && !incompleteCoverage
+          ? 'VALIDATED'
+          : 'NEEDS_REVIEW';
       const parts: AnalysisContentPart[] = [];
       for (const item of valid) {
         parts.push(
@@ -241,6 +244,39 @@ export class PostgresAnalysisOutputAdmission implements AnalysisOutputAdmission 
     )
       throw new Error('analysis-output-lease-lost');
     return state.verdict;
+  }
+
+  validateChunk(
+    response: unknown,
+    segments: readonly SourceSegment[],
+    retained = false,
+  ): Readonly<{
+    items: readonly AnalysisCandidate[];
+    complete: boolean;
+  }> {
+    const root = record(response);
+    if (
+      !root ||
+      !exact(root, ['items']) ||
+      !Array.isArray(root.items) ||
+      root.items.length > this.schema.maxItems * (retained ? 4 : 1)
+    )
+      return { items: [], complete: false };
+    const source = new Map(
+      segments.map((segment) => [segment.segmentId, segment.text]),
+    );
+    const items: AnalysisCandidate[] = [];
+    for (const raw of root.items as unknown[]) {
+      const item = this.candidate(raw, source);
+      if (item) items.push(item);
+    }
+    return { items, complete: items.length === root.items.length };
+  }
+
+  withStore(
+    store: PostgresAnalysisOutputContentStore,
+  ): PostgresAnalysisOutputAdmission {
+    return new PostgresAnalysisOutputAdmission(store, this.schema);
   }
 
   async resolve(
