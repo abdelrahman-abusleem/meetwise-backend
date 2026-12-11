@@ -153,7 +153,7 @@ export function composeGeminiAnalysisRuntime(
         if (
           identity.modelId !== settings.modelId ||
           identity.templateVersion !== settings.templateVersion ||
-          identity.promptVersion !== settings.promptVersion ||
+          !model.supportsPromptVersion(identity.promptVersion) ||
           identity.schemaVersion !== settings.schemaVersion ||
           identity.analysisLanguage !== settings.analysisLanguage
         )

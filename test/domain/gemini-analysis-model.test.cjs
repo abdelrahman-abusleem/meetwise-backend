@@ -201,6 +201,26 @@ test('existing and non-opt-in prompt versions retain their exact original instru
   }
 });
 
+test('mixed prompt rollout serves only the active and immediately preceding prompt', async () => {
+  let calls = 0;
+  const model = new GeminiAnalysisModel(mixedConfig, async (_url, request) => {
+    calls++;
+    const body = JSON.parse(request.body);
+    assert.equal(
+      body.systemInstruction.parts[0].text.includes('Egyptian Arabic'),
+      calls === 2,
+    );
+    return response(JSON.stringify(output));
+  });
+  await assert.rejects(
+    model.invoke({ ...identity, promptVersion: 'unrelated-prompt' }, input),
+  );
+  assert.equal(calls, 0);
+  assert.deepEqual(await model.invoke(identity, input), output);
+  assert.deepEqual(await model.invoke(mixedIdentity, input), output);
+  assert.equal(calls, 2);
+});
+
 test('transport errors are sanitized, not retried; invalid model JSON is repairable', async () => {
   let calls = 0;
   const model = new GeminiAnalysisModel(config, async () => {
