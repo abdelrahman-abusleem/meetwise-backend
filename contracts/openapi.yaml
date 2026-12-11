@@ -1820,7 +1820,7 @@ paths:
       summary: Decide cancellation by authorized Admin
       operationId: post_cancellation_requests_requestId_decide
       x-meetwise-status: IMPLEMENTED_LOCAL
-      description: Current scoped administrator decisions only. APPROVE cancels DRAFT or SCHEDULED atomically and invalidates the schedule generation. REJECT leaves the meeting unchanged. IN_PROGRESS approval returns409 until capture-stop coordination is implemented. REASSIGN returns422. Exact authorized idempotent replays return the original response. No provider stop or notification delivery is claimed.
+      description: Current scoped administrator decisions only. APPROVE cancels DRAFT or SCHEDULED atomically and invalidates the schedule generation when no capture dispatch exists. REJECT leaves the meeting unchanged. Approval returns409 if a capture dispatch exists or the meeting is IN_PROGRESS and requires capture-stop coordination. REASSIGN returns422. Exact authorized idempotent replays return the original response. No provider stop or notification delivery is claimed.
       responses:
         '200':
           description: Success
