@@ -8,6 +8,10 @@ import {
   statSync,
 } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
+import {
+  executionAttemptLimit,
+  EXTERNAL_EXECUTION_MAX_ATTEMPTS_ENV,
+} from '../../../../external-actions/src/infrastructure/external-execution.constants';
 import type { ChunkedAnalysisConfig } from '../analysis/chunked-analysis-runtime';
 
 export type Phase7RuntimeRole = 'api' | 'worker';
@@ -571,10 +575,9 @@ export function loadPhase7RuntimeConfig(
         env.PHASE7_EXECUTION_LEASE_SECONDS === undefined
           ? 120
           : positive(Number(env.PHASE7_EXECUTION_LEASE_SECONDS), 2_147_483_647),
-      maxAttempts:
-        env.PHASE7_EXECUTION_MAX_ATTEMPTS === undefined
-          ? 3
-          : positive(Number(env.PHASE7_EXECUTION_MAX_ATTEMPTS), 100),
+      maxAttempts: executionAttemptLimit(
+        env[EXTERNAL_EXECUTION_MAX_ATTEMPTS_ENV],
+      ),
       reconcileUnknown:
         env.PHASE7_EXECUTION_RECONCILE_UNKNOWN === undefined
           ? true

@@ -232,9 +232,6 @@ export class PostgresExternalExecutionStore {
     if (!id(context?.executionId)) throw new Error(INVALID);
     const executionId = context.executionId;
     return this.runner.$transaction(async (tx) => {
-      const current = one(
-        await tx.$queryRaw`SELECT id,status,attempt_count AS "attemptCount",version FROM executions WHERE id=${executionId}::uuid FOR UPDATE`,
-      );
       const refused = (
         refusal:
           | 'CLAIM_RACE_LOST'
@@ -247,6 +244,28 @@ export class PostgresExternalExecutionStore {
         run: null,
         dispatchPayload: null,
       });
+      let retryActor: string | undefined;
+      if (expected?.status === 'RETRYABLE_FAILED') {
+        // Operator mutations lock the actor before the execution. Preserve
+        // that order and re-read eligibility once the actor lock is held.
+        const sponsor = one(
+          await tx.$queryRaw`
+            SELECT u.id FROM users u
+            WHERE EXISTS (
+              SELECT 1 FROM dispatchable_execution_retries r
+              WHERE r.execution_id=${executionId}::uuid AND r.actor_id=u.id
+                AND r.attempt_number=${expected.attemptCount}
+            )
+            ORDER BY u.id LIMIT 1 FOR SHARE OF u
+          `,
+        );
+        if (!sponsor) return refused('CLAIM_RACE_LOST');
+        if (!id(sponsor.id)) throw new Error(CORRUPT);
+        retryActor = sponsor.id;
+      }
+      const current = one(
+        await tx.$queryRaw`SELECT id,status,attempt_count AS "attemptCount",version FROM executions WHERE id=${executionId}::uuid FOR UPDATE`,
+      );
       if (
         !current ||
         (current.status !== 'PENDING' && current.status !== 'RETRYABLE_FAILED')
@@ -264,6 +283,18 @@ export class PostgresExternalExecutionStore {
         return refused('CLAIM_RACE_LOST');
       const identity = await this.lockIdentity(tx, executionId);
       if (typeof identity === 'string') return refused(identity);
+      if (
+        current.status === 'RETRYABLE_FAILED' &&
+        (!retryActor ||
+          !one(
+            await tx.$queryRaw`
+              SELECT actor_id AS id FROM dispatchable_execution_retries
+              WHERE execution_id=${executionId}::uuid AND actor_id=${retryActor}::uuid
+                AND attempt_number=${current.attemptCount} LIMIT 1
+            `,
+          ))
+      )
+        return refused('CLAIM_RACE_LOST');
       const approved = await this.admission.load(
         { $queryRaw: (query, ...values) => tx.$queryRaw(query, ...values) },
         identity,

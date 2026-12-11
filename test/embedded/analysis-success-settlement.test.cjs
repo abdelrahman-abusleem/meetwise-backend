@@ -3528,7 +3528,9 @@ test('analysis output admission rejects fabricated evidence and preserves only v
 test('external CREATE approval atomically commits a scoped immutable execution and ID-only outbox event', async () => {
   const db = new PGlite();
   try {
-    for (const name of versions) await db.exec(sql(name));
+    const operatorCommandsMigration = '20261211020000_execution_operator_commands';
+    for (const name of versions.filter((version) => version !== operatorCommandsMigration))
+      await db.exec(sql(name));
     const f = await seed(db);
     assert.equal((await settlement(db,f).store.settleRun(await claim(db,f))).settled,true);
     const [{id:itemId}] = await rows(db,'SELECT id FROM analysis_items WHERE run_id=$1',[f.runId]);
@@ -3597,6 +3599,18 @@ test('external CREATE approval atomically commits a scoped immutable execution a
     assert.equal((await dispatch.resolveUnknown({...ctx,expectedAttemptCount:0,command:'RESOLVE_UNKNOWN_FOUND',externalRef:'42'}).catch(()=>null)),null);
     assert.equal((await dispatch.resolveUnknown({...ctx,expectedAttemptCount:2,command:'RESOLVE_UNKNOWN_FOUND',externalRef:'42'})).settled,false);
     assert.equal((await dispatch.resolveUnknown({...ctx,expectedAttemptCount:1,command:'RESOLVE_UNKNOWN_NOT_EXECUTED',reason:'fixture-proven-no-effect'})).settled,true);
+    await db.exec(sql(operatorCommandsMigration));
+    assert.deepEqual(await rows(db,'SELECT operator_actor_id,operator_key_hash FROM execution_reconciliations'),[
+      {operator_actor_id:null,operator_key_hash:null},
+    ]);
+    const retryVersion = (await rows(db,'SELECT version FROM executions WHERE id=$1',[created.executionId]))[0].version;
+    const retryRequest = "INSERT INTO execution_retry_requests(execution_id,attempt_number,expected_version,actor_id,request_key_hash) VALUES($1,1,$2,$3,$4)";
+    await assert.rejects(db.query(retryRequest,[created.executionId,retryVersion-1,actorId,'d'.repeat(64)]),/binding invalid/);
+    await db.query(retryRequest,[created.executionId,retryVersion,actorId,'d'.repeat(64)]);
+    await assert.rejects(db.query('DELETE FROM execution_retry_requests WHERE execution_id=$1',[created.executionId]),/immutable/);
+    await db.query('UPDATE users SET is_active=false WHERE id=$1',[actorId]);
+    assert.equal((await dispatch.claimExecution(ctx,{status:'RETRYABLE_FAILED',attemptCount:1})).refusal,'CLAIM_RACE_LOST');
+    await db.query('UPDATE users SET is_active=true WHERE id=$1',[actorId]);
     const {ExternalExecutionRuntime}=require('../../libs/external-actions/src/infrastructure/external-execution-runtime.ts');
     const {BoundIssueProviderRegistry}=require('../../libs/external-actions/src/infrastructure/bound-issue-provider.ts');
     let providerCalls=0,lookupCalls=0,issueBody=null,allowLookup=false,revokeDuringLookup=false;

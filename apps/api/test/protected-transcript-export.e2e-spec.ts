@@ -1,4 +1,4 @@
-import { BullModule, getQueueToken } from '@nestjs/bullmq';
+import { BullModule } from '@nestjs/bullmq';
 import type { INestApplication } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { PrismaService } from '@meetwise/infrastructure/database';
@@ -51,6 +51,7 @@ import { ReviewRejectionEnvelope } from '../../../libs/meetings/src/infrastructu
 import { ReviewRevisionEnvelope } from '../../../libs/meetings/src/infrastructure/analysis/review-revision-envelope';
 import { ProtectedExecutionAdmission } from '../../../libs/external-actions/src/infrastructure/protected-execution-admission';
 import { BoundIssueProviderRegistry } from '../../../libs/external-actions/src/infrastructure/bound-issue-provider';
+import { PostgresExternalExecutionStore } from '../../../libs/external-actions/src/infrastructure/postgres-external-execution.store';
 import {
   EXTERNAL_EXECUTION_JOB,
   EXTERNAL_EXECUTION_QUEUE,
@@ -513,8 +514,6 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         })
           .overrideProvider(PrismaService)
           .useValue(prisma)
-          .overrideProvider(getQueueToken(EXTERNAL_EXECUTION_QUEUE))
-          .useValue(issueQueue)
           .compile();
         app = module.createNestApplication({ rawBody: true });
         app.useLogger(false);
@@ -678,6 +677,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           issueQueue.waitUntilReady(),
           issueEvents.waitUntilReady(),
         ]);
+        const issueDispatch = { pageSize: 20, intervalMs: 60000 };
         let executionAllowed = false;
         let issueCalls = 0;
         const providers = new BoundIssueProviderRegistry(
@@ -897,7 +897,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
                   providers,
                   leaseSeconds: 60,
                   maxAttempts: 3,
-                  dispatch: { pageSize: 20, intervalMs: 60000 },
+                  dispatch: issueDispatch,
                 }),
               },
               protectedExport: {
@@ -1273,13 +1273,27 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           !operatorValues.every((value) => typeof value === 'string')
         )
           throw new Error('Synthetic operator cookies unavailable');
+        const executionDispatcher = worker.get(ExternalExecutionDispatcher);
+        const executionStore = worker.get(PostgresExternalExecutionStore);
         await verifyExecutionHttpRecovery({
           server,
           pool,
           queue: issueQueue,
           events: issueEvents,
           executionId,
+          meetingId,
+          approverId,
+          operatorId,
           origin,
+          dispatch: () => executionDispatcher.runOnce(),
+          restartDispatch: () =>
+            new ExternalExecutionDispatcher(
+              runner,
+              executionStore,
+              issueQueue,
+              issueDispatch,
+              () => undefined,
+            ).runOnce(),
           approverCookies,
           reviewerCookies,
           operatorCookies: operatorValues.map(
