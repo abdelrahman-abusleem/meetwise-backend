@@ -126,6 +126,7 @@ describe('execution status, retry and operator resolution', () => {
       id: EXECUTION_ID,
       destination: 'github',
       status: 'SUCCEEDED',
+      version: 3,
       externalId: '42',
       externalUrl: 'https://github.com/org/repo/issues/42',
       retryAllowed: false,

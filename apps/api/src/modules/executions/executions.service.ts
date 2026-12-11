@@ -43,6 +43,7 @@ export interface ExecutionStatusView {
   readonly id: string;
   readonly destination: 'github' | 'jira';
   readonly status: ExecutionState;
+  readonly version: number;
   readonly externalId: string | null;
   readonly externalUrl: string | null;
   readonly retryAllowed: boolean;
@@ -441,6 +442,8 @@ export class ExecutionsService {
       typeof row.attemptCount !== 'number' ||
       !Number.isSafeInteger(row.attemptCount) ||
       row.attemptCount < 0 ||
+      !Number.isSafeInteger(row.version) ||
+      row.version < 0 ||
       (row.externalId !== null && typeof row.externalId !== 'string') ||
       (row.externalUrl !== null && typeof row.externalUrl !== 'string')
     )
@@ -449,6 +452,7 @@ export class ExecutionsService {
       id: row.id,
       destination: row.destination,
       status: row.status as ExecutionState,
+      version: row.version,
       externalId: row.externalId,
       externalUrl: row.externalUrl,
       retryAllowed: row.status === 'RETRYABLE_FAILED',
