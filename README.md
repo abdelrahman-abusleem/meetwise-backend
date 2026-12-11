@@ -140,6 +140,23 @@ Both are operator commands, not smoke tests. They refuse to run without the buil
 | `WEB_APP_URL` | Trusted origin for cookie-authenticated writes |
 | `SMTP_*` | Outgoing mail for notifications and invitations |
 
+### Enable mixed-language analysis
+
+In the private runtime configuration at `PHASE7_SECRETS_FILE`, append
+`-mixed-v1` to the existing `gemini.promptVersion`. Keep the other Gemini
+settings fixed during this rollout.
+Deploy the new code to every worker first. Stop workers using the old prompt
+configuration before starting workers with the new configuration. The same
+workers admit and process runs. They accept the new prompt and its exact
+predecessor, using the instruction text for each run's pinned version.
+Before rolling workers back to the predecessor-only configuration, stop
+admitting new-version runs and let existing new-version runs finish.
+
+`gemini.analysisLanguage` sets the requested language for extraction titles and
+descriptions. The mixed prompt tells Gemini to consider Arabic, Egyptian Arabic,
+and English together and preserve technical terms. Local validation rejects
+quotes that do not occur verbatim in the pinned source segment.
+
 ## What is verified
 
 [Hosted verification run 47766179660](https://github.com/abdelrahman-abusleem/meetwise-backend/actions/runs/47766179660) passed on implementation commit `9411a56e7478` using disposable fixtures.
