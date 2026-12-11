@@ -773,6 +773,9 @@ model TranscriptProcessingAudit {
 
 
 model AnalysisRun {
+ reviewBatches AnalysisChunkReviewBatch[] @relation("ChunkBatchParent")
+ reviewBatchOrigin AnalysisChunkReviewBatch? @relation("ChunkBatchChild")
+ chunkPlan AnalysisChunkPlan?
  failureContents AnalysisFailureContent[]
  outputContents AnalysisOutputContent[]
  reanalysisSources AnalysisReanalysisRequest[] @relation("ReanalysisSource")
@@ -806,6 +809,48 @@ model AnalysisRun {
  @@index([meetingId,createdAt],map:"analysis_runs_meeting_created_idx")
  @@index([state,leasedUntil],map:"analysis_runs_state_lease_idx")
  @@map("analysis_runs")
+}
+
+model AnalysisChunkPlan {
+  planningFailures Int @default(0) @map("planning_failures")
+  runId String @id @map("run_id") @db.Uuid
+  settingsHash String @map("settings_hash") @db.VarChar(64)
+  plan Json?
+  maxInputTokens BigInt @map("max_input_tokens")
+  maxOutputTokens BigInt @map("max_output_tokens")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  run AnalysisRun @relation(fields:[runId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  chunks AnalysisChunk[]
+  @@map("analysis_chunk_plans")
+}
+
+model AnalysisChunk {
+  countFailures Int @default(0) @map("count_failures")
+  runId String @map("run_id") @db.Uuid
+  ordinal Int
+  state String @default("PENDING")
+  calls Int @default(0)
+  inputReserved BigInt @default(0) @map("input_reserved")
+  outputReserved BigInt @default(0) @map("output_reserved")
+  resultAttemptId String? @map("result_attempt_id") @db.Uuid
+  resultVersion Int? @map("result_version")
+  contentRef String? @map("content_ref") @db.Uuid
+  encryptedResult Json? @map("encrypted_result")
+  plan AnalysisChunkPlan @relation(fields:[runId],references:[runId],onDelete:Restrict,onUpdate:NoAction)
+  @@id([runId,ordinal])
+  @@map("analysis_chunks")
+}
+
+model AnalysisChunkReviewBatch {
+  parentRunId String @map("parent_run_id") @db.Uuid
+  ordinal Int
+  childRunId String @unique @map("child_run_id") @db.Uuid
+  contentHash String @map("content_hash") @db.VarChar(64)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  parent AnalysisRun @relation("ChunkBatchParent",fields:[parentRunId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  child AnalysisRun @relation("ChunkBatchChild",fields:[childRunId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  @@id([parentRunId,ordinal])
+  @@map("analysis_chunk_review_batches")
 }
 model AnalysisReanalysisRequest {
  meetingId String @map("meeting_id") @db.Uuid
@@ -870,6 +915,7 @@ model AnalysisItem {
  evidence ItemEvidence[]
  @@unique([id,meetingId,transcriptId])
  @@index([runId,status],map:"analysis_items_run_status_idx")
+ @@index([meetingId,createdAt,id],map:"analysis_items_meeting_page_idx")
  @@map("analysis_items")
 }
 model BulkApprovalReceipt {

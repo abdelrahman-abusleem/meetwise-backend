@@ -8,6 +8,7 @@ import {
   statSync,
 } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
+import type { ChunkedAnalysisConfig } from '../analysis/chunked-analysis-runtime';
 
 export type Phase7RuntimeRole = 'api' | 'worker';
 
@@ -17,6 +18,7 @@ export interface Phase7KeyRing {
 }
 
 export interface Phase7GeminiSecrets {
+  readonly chunking?: ChunkedAnalysisConfig;
   readonly apiKey: string;
   readonly modelId: string;
   readonly templateVersion: string;
@@ -264,7 +266,41 @@ function gemini(value: unknown, env: Phase7Environment): Phase7GeminiSecrets {
   if (!MODEL.test(modelId)) fail();
   const analysisLanguage = text(config.analysisLanguage, 35);
   if (!LANGUAGE.test(analysisLanguage)) fail();
+  const requestBytes = positive(config.maxRequestBytes, 8 * 1024 * 1024);
+  const outputTokens = positive(config.maxOutputTokens, 65_536);
+  const rawChunks =
+    config.chunking === undefined ? {} : object(config.chunking);
+  const chunkBytes = positive(
+    rawChunks.maxChunkBytes ?? Math.min(32768, Math.floor(requestBytes / 2)),
+    4 * 1024 * 1024,
+  );
+  const overlap =
+    rawChunks.overlapBytes ?? Math.min(2048, Math.floor(chunkBytes / 8));
+  if (
+    !Number.isSafeInteger(overlap) ||
+    (overlap as number) < 0 ||
+    (overlap as number) > chunkBytes / 4 ||
+    chunkBytes < 32
+  )
+    fail();
+  const maxChunks = positive(rawChunks.maxChunks ?? 128, 1000);
+  const chunking: ChunkedAnalysisConfig = Object.freeze({
+    maxChunkBytes: chunkBytes,
+    overlapBytes: overlap as number,
+    maxChunks,
+    maxInputTokens: positive(rawChunks.maxInputTokens ?? 16384, 2_000_000),
+    maxCountRequests: positive(rawChunks.maxCountRequests ?? 512, 4000),
+    maxRunInputTokens: positive(
+      rawChunks.maxRunInputTokens ?? 4_000_000,
+      2147483646,
+    ),
+    maxRunOutputTokens: positive(
+      rawChunks.maxRunOutputTokens ?? outputTokens * maxChunks,
+      2147483646,
+    ),
+  });
   return Object.freeze({
+    chunking,
     apiKey:
       typeof env.PHASE7_GEMINI_API_KEY === 'string' &&
       env.PHASE7_GEMINI_API_KEY.trim()

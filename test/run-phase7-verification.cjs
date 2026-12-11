@@ -51,6 +51,7 @@ function buildPlan(scripts, infrastructureFiles) {
       '--test',
       'test/embedded/analysis-success-settlement.test.cjs',
       'test/embedded/meeting-transfers.test.cjs',
+      'test/embedded/chunked-analysis.test.cjs',
     ], ['prisma-client']),
     npm('security-integration', 'test:integration:security', ['prisma-client'], [], true),
     npm('postgres-redis-e2e', 'test:e2e', ['prisma-client'], [], true),

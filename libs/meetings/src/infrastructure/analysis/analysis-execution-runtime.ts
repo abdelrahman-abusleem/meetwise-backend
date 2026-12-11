@@ -51,6 +51,9 @@ export interface AnalysisOutputAdmission extends ProtectedSettlementResolver {
 }
 
 export interface AnalysisExecutionBindings {
+  readonly chunked?: Readonly<{
+    runTurn(runId: string): Promise<AnalysisTurnVerdict>;
+  }>;
   readonly runner: AnalysisRunSqlRunner;
   readonly leaseSeconds: number;
   readonly admission: AnalysisExecutionAdmission;
@@ -119,6 +122,7 @@ export class AnalysisExecutionRuntime {
   }
 
   async runTurn(runId: string): Promise<AnalysisTurnVerdict> {
+    if (this.bindings.chunked) return this.bindings.chunked.runTurn(runId);
     if (!uuid(runId)) return 'REFUSED';
     const observed = await this.observe(runId);
     if (observed !== 'QUEUED') return observed;

@@ -18,6 +18,10 @@ import type {
   AnalysisRunSqlRunner,
 } from './postgres-analysis-run-lease.store';
 import type { ProtectedSettlementIdentity } from './postgres-analysis-success-settlement.store';
+import {
+  ChunkedAnalysisRuntime,
+  type ChunkedAnalysisConfig,
+} from './chunked-analysis-runtime';
 
 type Read = Pick<AnalysisRunSqlClient, '$queryRaw'>;
 export interface AnalysisSourceAuthority {
@@ -29,6 +33,8 @@ export interface AnalysisSourceAuthority {
 }
 
 export interface GeminiAnalysisRuntimeConfig {
+  readonly chunking?: ChunkedAnalysisConfig;
+  readonly chunkEnvelope?: AnalysisContentEnvelope;
   readonly runner: AnalysisRunSqlRunner;
   readonly authority: AnalysisSourceAuthority;
   readonly transcriptEncryption: Pick<TranscriptEnvelope, 'open'>;
@@ -159,12 +165,30 @@ export function composeGeminiAnalysisRuntime(
     model,
     output,
   };
+  const execution: AnalysisExecutionBindings = config.chunking
+    ? {
+        ...analysisExecution,
+        chunked: new ChunkedAnalysisRuntime(
+          analysisExecution,
+          model,
+          output,
+          config.chunkEnvelope ?? config.contentEnvelope,
+          config.chunking,
+          config.model.maxOutputTokens,
+          config.model.maxItems,
+          (identity) =>
+            config.runner.$transaction((read) =>
+              config.authority.authorize(read, pinFor(identity), 'MODEL'),
+            ),
+        ),
+      }
+    : analysisExecution;
   return Object.freeze({
     initialAnalysis: Object.freeze({
       runner: config.runner,
       admission: initialAdmission,
     }),
-    analysisExecution: Object.freeze(analysisExecution),
+    analysisExecution: Object.freeze(execution),
     output,
     content,
   });
