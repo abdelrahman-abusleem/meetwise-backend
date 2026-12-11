@@ -141,10 +141,13 @@ export class ChunkedAnalysisRuntime {
       if (chunks.length !== plan.length) throw new Error(INVALID);
       const pending = chunks.find((chunk) => chunk.state === 'PENDING');
       if (pending) {
+        const plannedChunk = plan[pending.ordinal];
+        if (!plannedChunk || plannedChunk.ordinal !== pending.ordinal)
+          throw new Error(INVALID);
         const processed = await this.extractChunk(
           identity,
           pending,
-          plan[pending.ordinal],
+          plannedChunk,
           source,
         );
         if (processed === 'YIELDED') return 'ACK';

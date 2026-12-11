@@ -192,8 +192,9 @@ export class TranscriptChunkPlanner {
           const mid = Math.ceil(ranges.length / 2);
           primary.unshift(ranges.slice(0, mid), ranges.slice(mid));
         } else {
-          const range = ranges[0],
-            text = textFor(range),
+          const range = ranges[0];
+          if (!range) throw new Error(INVALID);
+          const text = textFor(range),
             size = Buffer.byteLength(
               text.slice(range.start, range.end),
               'utf8',
