@@ -99,16 +99,38 @@ test('notification and delivery identities preserve deterministic non-UUID keys'
 });
 test('SQL vocabularies exactly match the existing approved policy sets', () => {
   const original = values('notifications_kind_check');
-  assert.deepEqual(original, NOTIFICATION_KINDS.filter(
-    (kind) => kind !== 'cancellation.requested.v1',
-  ));
+  assert.deepEqual(
+    original,
+    NOTIFICATION_KINDS.filter(
+      (kind) =>
+        kind !== 'cancellation.requested.v1' &&
+        kind !== 'calendar.schedule_notice.v1' &&
+        kind !== 'calendar.binding_lost.v1',
+    ),
+  );
   const upgrade = fs.readFileSync(
     path.join(root, 'prisma/migrations',
       '20261203000000_cancellation_request_notifications', 'migration.sql'),
     'utf8',
   );
   assert.match(upgrade, /ALTER TABLE notifications DROP CONSTRAINT notifications_kind_check/);
-  const effective = values('notifications_kind_check', upgrade);
+  const effectiveAfterCancel = values('notifications_kind_check', upgrade);
+  assert.equal(new Set(effectiveAfterCancel).size, effectiveAfterCancel.length);
+  assert.deepEqual(
+    [...effectiveAfterCancel].sort(),
+    NOTIFICATION_KINDS.filter(
+      (kind) =>
+        kind !== 'calendar.schedule_notice.v1' &&
+        kind !== 'calendar.binding_lost.v1',
+    ).sort(),
+  );
+  const calendarUpgrade = fs.readFileSync(
+    path.join(root, 'prisma/migrations',
+      '20261211090000_calendar_sync', 'migration.sql'),
+    'utf8',
+  );
+  assert.match(calendarUpgrade, /ALTER TABLE notifications DROP CONSTRAINT notifications_kind_check/);
+  const effective = values('notifications_kind_check', calendarUpgrade);
   assert.equal(new Set(effective).size, effective.length);
   assert.deepEqual([...effective].sort(), [...NOTIFICATION_KINDS].sort());
   assert.deepEqual(values('notification_deliveries_channel_check'), [

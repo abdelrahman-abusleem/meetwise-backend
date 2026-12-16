@@ -218,6 +218,14 @@ export class MeetingSchedulingService {
           });
           if (!transition.ok || transition.to !== 'SCHEDULED')
             throw new ConflictException('Meeting is not schedulable');
+          const calendarBinding = await tx.$queryRaw<{ meetingId: string }[]>`
+            SELECT meeting_id AS "meetingId" FROM calendar_bindings
+            WHERE meeting_id=${meetingId}::uuid
+          `;
+          if (calendarBinding.length)
+            throw new ConflictException(
+              'Unlink the calendar occurrence to reschedule manually',
+            );
           // A provider request may already have reached the network. A new
           // schedule must not silently abandon an unresolved capture.
           const capture = await tx.$queryRaw<{ id: string }[]>`
@@ -257,7 +265,7 @@ export class MeetingSchedulingService {
             scheduledAt,
           });
         },
-        { timeout: 10000, maxWait: 5000 },
+        { timeout: 10000, maxWait: 5000, isolationLevel: 'ReadCommitted' },
       );
     } catch (error) {
       if (

@@ -8,6 +8,8 @@ export const NOTIFICATION_KINDS: Readonly<string[]> = Object.freeze([
   'analysis.finished.v1',
   'execution.unknown.v1',
   'execution.succeeded.v1',
+  'calendar.schedule_notice.v1',
+  'calendar.binding_lost.v1',
 ]);
 
 export const NOTIFICATION_CHANNELS: Readonly<string[]> = Object.freeze([

@@ -24,6 +24,8 @@ const baselineMigrations = [
 const historicalMigrationDigests: Record<string, string> = {
   '20261210030000_analysis_chunks':
     'e149cfc86215408c43b95b65b7c673ef67250db2e4d589e1c726e84a79d24615',
+  '20261211090000_calendar_sync':
+    'cf55f07364469a264276b45dff4196bde7fdd764e2293eb9b5fc947733dd2886',
   '20261210010000_management_transfers':
     '358ee57e39ba2d038780b34c1e700ca6f51e46ba53878c21204f2b9840dd9b81',
   '20261210020000_assignment_revocations':
@@ -826,3 +828,4 @@ export async function rehearseCancellationUpgrade(
     );
   }
 }
+

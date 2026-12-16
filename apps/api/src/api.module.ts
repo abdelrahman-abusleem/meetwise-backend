@@ -18,6 +18,7 @@ import { RedisModule } from '@meetwise/infrastructure/redis';
 
 import { ApiController } from './api.controller';
 import { ApiService } from './api.service';
+import { CalendarModule } from './modules/calendar/calendar.module';
 import { HttpLoggingMiddleware } from './middleware/http-logging.middleware';
 import { SystemQueueService } from './services/system-queue.service';
 import { SystemSettingsModule } from './modules/system-settings/system-settings.module';
@@ -91,6 +92,9 @@ export class ApiModule implements NestModule {
     return {
       module: ApiModule,
       imports: [
+        ...(config.secrets.googleCalendar
+          ? [CalendarModule.register(config.secrets.googleCalendar)]
+          : []),
         ProtectedTranscriptExportsModule.registerAsync({
           ...database,
           useFactory: (prisma: PrismaService) =>

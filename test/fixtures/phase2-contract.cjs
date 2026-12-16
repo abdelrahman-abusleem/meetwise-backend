@@ -86,7 +86,7 @@ exports.assertImplementedDeclarations = () => {
         },
       ]);
     }
-  assert.equal(count, 43, 'Implemented nonwizard operation inventory changed');
+  assert.equal(count, 50, 'Implemented nonwizard operation inventory changed');
   assert.deepEqual(doc.paths['/setup/complete'].post.security, [
     { setupBootstrap: [] },
   ]);
@@ -254,3 +254,4 @@ function assertR04PublicAuthContract(contract = doc) {
   }
 }
 exports.assertR04PublicAuthContract = assertR04PublicAuthContract;
+

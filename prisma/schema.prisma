@@ -91,6 +91,8 @@ model License {
 }
 
 model User {
+  calendarConnection CalendarConnection?
+  calendarOauthStates CalendarOAuthState[]
  assignmentRevocationsActed MeetingAssignmentRevocation[] @relation("RevocationActor")
  assignmentRevocationsTargeted MeetingAssignmentRevocation[] @relation("RevocationTarget")
  transfersActed MeetingManagementTransfer[] @relation("TransferActor")
@@ -411,6 +413,8 @@ model SetupOutbox {
 }
 
 model Meeting {
+  calendarBinding CalendarBinding?
+  calendarSyncNotices CalendarSyncNotice[]
  assignmentRevocations MeetingAssignmentRevocation[]
  managementTransfers MeetingManagementTransfer[]
  bulkApprovals BulkApprovalReceipt[]
@@ -1226,3 +1230,70 @@ model ExecutionReconciliation {
  @@id([executionId,attemptNumber])
  @@map("execution_reconciliations")
 }
+
+model CalendarConnection {
+  id String @id @db.Uuid
+  ownerId String @unique @map("owner_id") @db.Uuid
+  owner User @relation(fields:[ownerId], references:[id], onDelete:Restrict)
+  version Int @default(0)
+  refreshTokenCiphertext String? @map("refresh_token_ciphertext")
+  syncTokenCiphertext String? @map("sync_token_ciphertext")
+  nextSyncAt DateTime @default(now()) @map("next_sync_at") @db.Timestamptz(3)
+  bindings CalendarBinding[]
+  series CalendarSeries[]
+  notices CalendarSyncNotice[]
+  lastSyncedAt DateTime? @map("last_synced_at") @db.Timestamptz(3)
+  @@map("calendar_connections")
+}
+
+model CalendarOAuthState {
+  stateHash String @id @map("state_hash") @db.Char(64)
+  ownerId String @unique @map("owner_id") @db.Uuid
+  owner User @relation(fields:[ownerId], references:[id], onDelete:Cascade)
+  sessionId String @map("session_id") @db.Uuid
+  pkceCiphertext String @map("pkce_ciphertext")
+  consumedAt DateTime? @map("consumed_at") @db.Timestamptz(3)
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+  @@index([expiresAt], map:"calendar_oauth_states_expiry_idx")
+  @@map("calendar_oauth_states")
+}
+
+model CalendarSeries {
+  connectionId String @map("connection_id") @db.Uuid
+  connection CalendarConnection @relation(fields:[connectionId], references:[id], onDelete:Restrict)
+  providerEventId String @map("provider_event_id") @db.VarChar(1024)
+  recurrence Json
+  timeZone String @map("time_zone") @db.VarChar(80)
+  @@id([connectionId, providerEventId])
+  @@map("calendar_series")
+}
+
+model CalendarBinding {
+  meetingId String @id @map("meeting_id") @db.Uuid
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Cascade)
+  connectionId String @map("connection_id") @db.Uuid
+  connection CalendarConnection @relation(fields:[connectionId], references:[id], onDelete:Restrict)
+  providerEventId String @map("provider_event_id") @db.VarChar(1024)
+  eventId String @map("event_id") @db.VarChar(1024)
+  originalStartAt DateTime? @map("original_start_at") @db.Timestamptz(3)
+  sourceRevision String @map("source_revision") @db.VarChar(1024)
+  boundScheduleVersion Int @map("bound_schedule_version")
+  @@unique([connectionId, providerEventId])
+  @@map("calendar_bindings")
+}
+
+model CalendarSyncNotice {
+  id String @id @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Cascade)
+  connectionId String @map("connection_id") @db.Uuid
+  connection CalendarConnection @relation(fields:[connectionId], references:[id], onDelete:Restrict)
+  sourceRevision String @map("source_revision") @db.VarChar(1024)
+  reason String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  @@index([connectionId, createdAt(sort: Desc), id], map:"calendar_sync_notices_connection_idx")
+  @@map("calendar_sync_notices")
+}
+
+
+
