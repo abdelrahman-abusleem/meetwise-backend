@@ -9,6 +9,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/auth.types';
@@ -27,8 +28,10 @@ export class SpeakerIdentityController {
   listParticipants(
     @CurrentUser() actor: AuthenticatedUser,
     @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
+    @Query('limit') limit?: string,
+    @Query('cursor') cursor?: string,
   ) {
-    return this.speakers.listParticipants(actor, meetingId);
+    return this.speakers.listParticipants(actor, meetingId, limit, cursor);
   }
 
   @Post(':meetingId/participants')
@@ -38,8 +41,9 @@ export class SpeakerIdentityController {
     @CurrentUser() actor: AuthenticatedUser,
     @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
     @Body() body: unknown,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.speakers.addParticipant(actor, meetingId, body);
+    return this.speakers.addParticipant(actor, meetingId, body, idempotencyKey);
   }
 
   @Get(':meetingId/speakers')
@@ -47,8 +51,10 @@ export class SpeakerIdentityController {
   listSpeakers(
     @CurrentUser() actor: AuthenticatedUser,
     @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
+    @Query('limit') limit?: string,
+    @Query('cursor') cursor?: string,
   ) {
-    return this.speakers.listSpeakers(actor, meetingId);
+    return this.speakers.listSpeakers(actor, meetingId, limit, cursor);
   }
 
   @Patch(':meetingId/speakers/:mappingId')

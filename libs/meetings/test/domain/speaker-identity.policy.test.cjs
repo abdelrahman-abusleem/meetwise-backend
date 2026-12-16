@@ -32,32 +32,67 @@ const guestParticipant = {
   speakerTrust: 'EXTERNAL',
 };
 
-test('derives deterministic external key from provider ID or normalized label', () => {
+test('derives deterministic external key with speakerKeyKind and strips NUL/control characters', () => {
   assert.equal(deriveSpeakerExternalKey({}), null);
+  assert.equal(
+    deriveSpeakerExternalKey({
+      speakerExternalId: '\u0000\r\n\t',
+      speakerLabel: '\x1b\u0000',
+    }),
+    null,
+  );
   assert.deepEqual(
     deriveSpeakerExternalKey({
-      speakerExternalId: '  spk-1 ',
-      speakerLabel: 'Alice',
+      speakerExternalId: '  spk-\u00001\n ',
+      speakerLabel: 'Alice\r\n',
     }),
-    { speakerExternalId: 'spk-1', speakerLabel: 'Alice' },
+    {
+      speakerExternalId: 'spk-1',
+      speakerKeyKind: 'PROVIDER',
+      speakerLabel: 'Alice',
+    },
   );
+  const literalLabelPrefix = deriveSpeakerExternalKey({
+    speakerExternalId: 'label:provider-native-id',
+    speakerLabel: 'Speaker',
+  });
+  assert.equal(literalLabelPrefix.speakerKeyKind, 'PROVIDER');
+  assert.equal(
+    literalLabelPrefix.speakerExternalId,
+    'label:provider-native-id',
+  );
+
   const a = deriveSpeakerExternalKey({ speakerLabel: '  Alice   Engineer ' });
   const b = deriveSpeakerExternalKey({ speakerLabel: 'alice engineer' });
+  assert.equal(a.speakerKeyKind, 'LABEL');
   assert.equal(a.speakerExternalId, b.speakerExternalId);
   assert.match(a.speakerExternalId, /^label:[a-f0-9]{32}$/);
   assert.equal(a.speakerLabel, 'Alice   Engineer');
 });
 
-test('auto-verifies ONLY on unique provider ID or verified email; never fabricates userId for external guests', () => {
+test('auto-verifies ONLY on unique provider ID or verified email; handles truncated 256-char provider IDs', () => {
   const byProvider = policy.resolveObserved(
     { speakerExternalId: 'meet-user-101', speakerLabel: 'Unknown Label' },
     [aliceParticipant, guestParticipant],
   );
   assert.equal(byProvider.identityStatus, 'VERIFIED');
   assert.equal(byProvider.resolutionMethod, 'PROVIDER_ID');
+  assert.equal(byProvider.speakerKeyKind, 'PROVIDER');
   assert.equal(byProvider.participantId, aliceParticipant.id);
   assert.equal(byProvider.userId, aliceUserId);
   assert.equal(byProvider.confidence, 1.0);
+
+  const longId = 'p'.repeat(300);
+  const truncatedParticipant = {
+    ...aliceParticipant,
+    providerParticipantId: longId.slice(0, 256),
+  };
+  const longMatch = policy.resolveObserved(
+    { speakerExternalId: longId },
+    [truncatedParticipant],
+  );
+  assert.equal(longMatch.identityStatus, 'VERIFIED');
+  assert.equal(longMatch.resolutionMethod, 'PROVIDER_ID');
 
   const guestMatch = policy.resolveObserved(
     { speakerExternalId: 'meet-guest-202', speakerLabel: 'Omar' },
@@ -116,7 +151,7 @@ test('display name alone produces SUGGESTED without binding userId, and multiple
   assert.equal(unknown.userId, null);
 });
 
-test('human correction verifies same-meeting participant, clears on MARK_UNRESOLVED, and rejects cross-meeting links', () => {
+test('human correction sets humanOverride=true for both VERIFY_PARTICIPANT and MARK_UNRESOLVED', () => {
   const verifiedInternal = policy.evaluateCorrection(
     meetingId,
     { action: 'VERIFY_PARTICIPANT', participantId: aliceParticipant.id },
@@ -126,6 +161,7 @@ test('human correction verifies same-meeting participant, clears on MARK_UNRESOL
     ok: true,
     identityStatus: 'VERIFIED',
     resolutionMethod: 'HUMAN_VERIFIED',
+    humanOverride: true,
     participantId: aliceParticipant.id,
     userId: aliceUserId,
     confidence: 1.0,
@@ -140,6 +176,7 @@ test('human correction verifies same-meeting participant, clears on MARK_UNRESOL
     ok: true,
     identityStatus: 'VERIFIED',
     resolutionMethod: 'HUMAN_VERIFIED',
+    humanOverride: true,
     participantId: guestParticipant.id,
     userId: null,
     confidence: 1.0,
@@ -154,6 +191,7 @@ test('human correction verifies same-meeting participant, clears on MARK_UNRESOL
     ok: true,
     identityStatus: 'UNRESOLVED',
     resolutionMethod: 'NONE',
+    humanOverride: true,
     participantId: null,
     userId: null,
     confidence: 0,

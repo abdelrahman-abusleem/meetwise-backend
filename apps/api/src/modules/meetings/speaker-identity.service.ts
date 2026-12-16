@@ -7,6 +7,7 @@ import {
   PreconditionFailedException,
   ServiceUnavailableException,
   UnauthorizedException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import {
   Prisma,
@@ -14,38 +15,34 @@ import {
   SystemRole,
 } from '@meetwise/infrastructure/database';
 import { createHash, randomUUID } from 'node:crypto';
+import { MeetingVisibilityPolicy } from '../../../../../libs/meetings/src/domain/meeting-visibility.policy';
 import {
   SpeakerIdentityPolicy,
   type MeetingParticipantFacts,
-  type SpeakerCorrectionCommand,
   type SpeakerIdentityStatus,
   type SpeakerResolutionMethod,
   type SpeakerTrust,
 } from '../../../../../libs/meetings/src/domain/speaker-identity.policy';
-import { PostgresSpeakerIdentityRepository } from '../../../../../libs/meetings/src/infrastructure/speaker/postgres-speaker-identity.repository';
+import {
+  PostgresSpeakerIdentityRepository,
+  type MeetingParticipantRecord,
+  type SpeakerMappingRecord,
+} from '../../../../../libs/meetings/src/infrastructure/speaker/postgres-speaker-identity.repository';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { ActorAuthorityService } from '../auth/services/actor-authority.service';
+import {
+  encodeSpeakerCursor,
+  isUniqueViolation,
+  normalizeUuid,
+  parseCorrectionBody,
+  parseIfMatchVersion,
+  parseListQuery,
+  parseOptionalIdempotencyKey,
+  parseParticipantBody,
+  parseRequiredIdempotencyKey,
+} from './speaker-identity.parser';
 
-const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const IDEMPOTENCY_KEY = /^[\x21-\x7e]{1,128}$/;
-const IF_MATCH = /^"(0|[1-9]\d{0,9})"$/;
-const PARTICIPANT_FIELDS = new Set([
-  'internal',
-  'userId',
-  'displayName',
-  'email',
-  'providerParticipantId',
-]);
-const CORRECTION_FIELDS = new Set(['action', 'participantId', 'reason']);
 const ROLES = [SystemRole.OWNER, SystemRole.MANAGER, SystemRole.MEMBER];
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
 
 const digest = (value: unknown): string =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -60,6 +57,11 @@ export interface MeetingParticipantView {
   readonly providerParticipantId: string | null;
   readonly speakerTrust: SpeakerTrust;
   readonly createdAt: string;
+}
+
+export interface MeetingParticipantPage {
+  readonly items: readonly MeetingParticipantView[];
+  readonly nextCursor: string | null;
 }
 
 export interface SpeakerIdentityMappingView {
@@ -80,6 +82,11 @@ export interface SpeakerIdentityMappingView {
   readonly version: number;
 }
 
+export interface SpeakerIdentityMappingPage {
+  readonly items: readonly SpeakerIdentityMappingView[];
+  readonly nextCursor: string | null;
+}
+
 interface MeetingScopeRow {
   id: string;
   kind: string;
@@ -90,27 +97,10 @@ interface MeetingScopeRow {
   departmentActive: boolean;
 }
 
-interface SpeakerMappingRow {
-  id: string;
-  meetingId: string;
-  speakerExternalId: string;
-  speakerLabel: string | null;
-  participantId: string | null;
-  participantDisplayName: string | null;
-  speakerTrust: SpeakerTrust | null;
-  userId: string | null;
-  identityStatus: SpeakerIdentityStatus;
-  resolutionMethod: SpeakerResolutionMethod;
-  confidence: number;
-  evidence: Record<string, unknown> | null;
-  verifiedById: string | null;
-  verifiedAt: Date | null;
-  version: number;
-}
-
 @Injectable()
 export class SpeakerIdentityService {
   private readonly policy = new SpeakerIdentityPolicy();
+  private readonly visibility = new MeetingVisibilityPolicy();
   private readonly repo = new PostgresSpeakerIdentityRepository();
 
   constructor(
@@ -121,45 +111,36 @@ export class SpeakerIdentityService {
   async listParticipants(
     actor: AuthenticatedUser,
     meetingId: string,
-  ): Promise<Readonly<{ items: readonly MeetingParticipantView[] }>> {
-    if (!UUID.test(meetingId)) throw new BadRequestException();
+    limitRaw?: unknown,
+    cursorRaw?: unknown,
+  ): Promise<MeetingParticipantPage> {
+    const normalizedMeetingId = normalizeUuid(meetingId, 'Invalid meetingId');
+    const query = parseListQuery(limitRaw, cursorRaw);
     try {
       return await this.db.$transaction(
         async (tx) => {
-          await this.authorizeScope(tx, actor, meetingId, 'VIEW_METADATA');
-          const rows = await tx.$queryRaw<
-            {
-              id: string;
-              meetingId: string;
-              internal: boolean;
-              userId: string | null;
-              displayName: string;
-              email: string | null;
-              providerParticipantId: string | null;
-              speakerTrust: SpeakerTrust;
-              createdAt: Date;
-            }[]
-          >`
-            SELECT id, meeting_id AS "meetingId", internal, user_id AS "userId",
-              display_name AS "displayName", email, provider_participant_id AS "providerParticipantId",
-              speaker_trust AS "speakerTrust", created_at AS "createdAt"
-            FROM meeting_participants
-            WHERE meeting_id = ${meetingId}::uuid
-            ORDER BY created_at, id
-          `;
+          await this.authorizeScope(
+            tx,
+            actor,
+            normalizedMeetingId,
+            'VIEW_METADATA',
+          );
+          const rows = await this.repo.listParticipantsPage(
+            tx,
+            normalizedMeetingId,
+            query.limit,
+            query.cursor,
+          );
           await this.assertSessionLive(tx, actor);
+          const hasMore = rows.length > query.limit;
+          const pageRows = hasMore ? rows.slice(0, query.limit) : rows;
+          const last = pageRows[pageRows.length - 1];
           return {
-            items: rows.map((row) => ({
-              id: row.id,
-              meetingId: row.meetingId,
-              internal: row.internal,
-              userId: row.userId,
-              displayName: row.displayName,
-              email: row.email,
-              providerParticipantId: row.providerParticipantId,
-              speakerTrust: row.speakerTrust,
-              createdAt: row.createdAt.toISOString(),
-            })),
+            items: pageRows.map((row) => this.participantView(row)),
+            nextCursor:
+              hasMore && last
+                ? encodeSpeakerCursor(last.createdAt, last.id)
+                : null,
           };
         },
         {
@@ -169,7 +150,7 @@ export class SpeakerIdentityService {
         },
       );
     } catch (error) {
-      throw this.mapFailure(error);
+      throw this.mapFailure(error, 'READ');
     }
   }
 
@@ -177,67 +158,168 @@ export class SpeakerIdentityService {
     actor: AuthenticatedUser,
     meetingId: string,
     body: unknown,
+    idempotencyKeyRaw?: unknown,
   ): Promise<MeetingParticipantView> {
-    if (!UUID.test(meetingId)) throw new BadRequestException();
-    const input = this.parseParticipantBody(body);
+    const normalizedMeetingId = normalizeUuid(meetingId, 'Invalid meetingId');
+    const input = parseParticipantBody(body);
+    const idempotencyKey = parseOptionalIdempotencyKey(idempotencyKeyRaw);
+    const keyHash = idempotencyKey ? digest(idempotencyKey) : null;
+    const payloadHash = idempotencyKey
+      ? digest([
+          'meeting-participant-v1',
+          normalizedMeetingId,
+          input.internal,
+          input.userId,
+          input.displayName,
+          input.email,
+          input.providerParticipantId,
+        ])
+      : null;
+
     try {
       return await this.db.$transaction(
         async (tx) => {
+          const preObservedUserIds = await this.repo.findParticipantUserIds(
+            tx,
+            normalizedMeetingId,
+          );
+          const extraUserIds =
+            input.internal && input.userId
+              ? [...preObservedUserIds, input.userId]
+              : preObservedUserIds;
           const scope = await this.authorizeScope(
             tx,
             actor,
-            meetingId,
+            normalizedMeetingId,
             'MANAGE',
-            input.internal && input.userId ? [input.userId] : [],
+            extraUserIds,
           );
           if (!scope.meeting.departmentActive)
             throw new ConflictException('Department is not active');
           if (scope.meeting.lifecycle === 'CANCELLED')
             throw new ConflictException('Meeting is cancelled');
+
+          if (keyHash && payloadHash) {
+            const receipt = await this.repo.findParticipantRequestByActorKey(
+              tx,
+              actor.id,
+              keyHash,
+            );
+            if (receipt) {
+              if (
+                receipt.meetingId !== normalizedMeetingId ||
+                receipt.payloadHash !== payloadHash
+              )
+                throw new ConflictException(
+                  'Idempotency-Key already used for another participant request',
+                );
+              await this.assertSessionLive(tx, actor);
+              return receipt.response as unknown as MeetingParticipantView;
+            }
+          }
+
           let displayName = input.displayName;
           let email = input.email;
           if (input.internal && input.userId) {
-            const [target] = await tx.$queryRaw<
-              { id: string; name: string; email: string; isActive: boolean }[]
-            >`
-              SELECT id, name, email, is_active AS "isActive"
-              FROM users WHERE id = ${input.userId}::uuid
-            `;
-            if (!target || !target.isActive)
-              throw new NotFoundException('Participant user not found');
-            if (!displayName) displayName = target.name.trim();
-            if (!email) email = target.email.trim().toLowerCase();
+            const resolved = await this.resolveEligibleInternalUser(
+              tx,
+              scope,
+              normalizedMeetingId,
+              input.userId,
+              input.email,
+            );
+            if (!displayName) displayName = resolved.name;
+            email = resolved.email;
           }
           if (!displayName)
             throw new BadRequestException('displayName is required');
+
           const id = randomUUID();
           const speakerTrust: SpeakerTrust = input.internal
             ? 'INTERNAL'
             : 'EXTERNAL';
-          const [inserted] = await tx.$queryRaw<{ createdAt: Date }[]>`
-            INSERT INTO meeting_participants(
-              id, meeting_id, user_id, internal, display_name, email,
-              provider_participant_id, speaker_trust, created_by_id
-            )
-            VALUES(
-              ${id}::uuid, ${meetingId}::uuid, ${input.userId}::uuid,
-              ${input.internal}, ${displayName}, ${email},
-              ${input.providerParticipantId}, ${speakerTrust}, ${actor.id}::uuid
-            )
-            RETURNING created_at AS "createdAt"
-          `;
-          await this.repo.refreshAutomaticMappings(tx, meetingId);
-          await this.assertSessionLive(tx, actor);
-          return {
+          const createdAt = await this.repo.insertParticipant(tx, {
             id,
-            meetingId,
+            meetingId: normalizedMeetingId,
+            userId: input.userId,
+            internal: input.internal,
+            displayName,
+            email,
+            providerParticipantId: input.providerParticipantId,
+            speakerTrust,
+            createdById: actor.id,
+          });
+          await this.repo.refreshAutomaticMappings(tx, normalizedMeetingId);
+
+          const response: MeetingParticipantView = {
+            id,
+            meetingId: normalizedMeetingId,
             internal: input.internal,
             userId: input.userId,
             displayName,
             email,
             providerParticipantId: input.providerParticipantId,
             speakerTrust,
-            createdAt: (inserted?.createdAt ?? new Date()).toISOString(),
+            createdAt: createdAt.toISOString(),
+          };
+          if (keyHash && payloadHash) {
+            await this.repo.insertParticipantRequest(tx, {
+              id: randomUUID(),
+              meetingId: normalizedMeetingId,
+              participantId: id,
+              actorId: actor.id,
+              keyHash,
+              payloadHash,
+              response: response as unknown as Record<string, unknown>,
+            });
+          }
+          await this.assertSessionLive(tx, actor);
+          return response;
+        },
+        {
+          timeout: 10000,
+          maxWait: 5000,
+          isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+        },
+      );
+    } catch (error) {
+      throw this.mapFailure(error, 'ADD_PARTICIPANT');
+    }
+  }
+
+  async listSpeakers(
+    actor: AuthenticatedUser,
+    meetingId: string,
+    limitRaw?: unknown,
+    cursorRaw?: unknown,
+  ): Promise<SpeakerIdentityMappingPage> {
+    const normalizedMeetingId = normalizeUuid(meetingId, 'Invalid meetingId');
+    const query = parseListQuery(limitRaw, cursorRaw);
+    try {
+      return await this.db.$transaction(
+        async (tx) => {
+          await this.authorizeScope(
+            tx,
+            actor,
+            normalizedMeetingId,
+            'READ_TRANSCRIPT',
+          );
+          const rows = await this.repo.listSpeakersPage(
+            tx,
+            normalizedMeetingId,
+            query.limit,
+            query.cursor,
+          );
+          await this.assertSessionLive(tx, actor);
+          const hasMore = rows.length > query.limit;
+          const pageRows = hasMore ? rows.slice(0, query.limit) : rows;
+          const last = pageRows[pageRows.length - 1];
+          return {
+            items: pageRows.map((row) => this.mappingView(row)),
+            nextCursor:
+              hasMore && last
+                ? encodeSpeakerCursor(last.createdAt, last.id)
+                : null,
           };
         },
         {
@@ -247,50 +329,7 @@ export class SpeakerIdentityService {
         },
       );
     } catch (error) {
-      throw this.mapFailure(error);
-    }
-  }
-
-  async listSpeakers(
-    actor: AuthenticatedUser,
-    meetingId: string,
-  ): Promise<Readonly<{ items: readonly SpeakerIdentityMappingView[] }>> {
-    if (!UUID.test(meetingId)) throw new BadRequestException();
-    try {
-      return await this.db.$transaction(
-        async (tx) => {
-          await this.authorizeScope(tx, actor, meetingId, 'READ_TRANSCRIPT');
-          const rows = await tx.$queryRaw<SpeakerMappingRow[]>`
-            SELECT m.id, m.meeting_id AS "meetingId",
-              m.speaker_external_id AS "speakerExternalId",
-              m.speaker_label AS "speakerLabel",
-              m.participant_id AS "participantId",
-              p.display_name AS "participantDisplayName",
-              p.speaker_trust AS "speakerTrust",
-              m.user_id AS "userId",
-              m.identity_status AS "identityStatus",
-              m.resolution_method AS "resolutionMethod",
-              m.confidence,
-              m.evidence,
-              m.verified_by_id AS "verifiedById",
-              m.verified_at AS "verifiedAt",
-              m.version
-            FROM speaker_identity_mappings m
-            LEFT JOIN meeting_participants p ON p.id = m.participant_id
-            WHERE m.meeting_id = ${meetingId}::uuid
-            ORDER BY m.created_at, m.id
-          `;
-          await this.assertSessionLive(tx, actor);
-          return { items: rows.map((row) => this.mappingView(row)) };
-        },
-        {
-          timeout: 10000,
-          maxWait: 5000,
-          isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
-        },
-      );
-    } catch (error) {
-      throw this.mapFailure(error);
+      throw this.mapFailure(error, 'READ');
     }
   }
 
@@ -299,29 +338,19 @@ export class SpeakerIdentityService {
     meetingId: string,
     mappingId: string,
     body: unknown,
-    idempotencyKey: unknown,
-    ifMatch: unknown,
+    idempotencyKeyRaw: unknown,
+    ifMatchRaw: unknown,
   ): Promise<SpeakerIdentityMappingView> {
-    if (!UUID.test(meetingId) || !UUID.test(mappingId))
-      throw new BadRequestException();
-    if (
-      typeof idempotencyKey !== 'string' ||
-      !IDEMPOTENCY_KEY.test(idempotencyKey) ||
-      typeof ifMatch !== 'string' ||
-      !IF_MATCH.test(ifMatch)
-    )
-      throw new BadRequestException(
-        'Valid Idempotency-Key and quoted If-Match are required',
-      );
-    const expectedVersion = Number(ifMatch.slice(1, -1));
-    if (!Number.isSafeInteger(expectedVersion) || expectedVersion > 2147483647)
-      throw new BadRequestException('Invalid speaker mapping version');
-    const command = this.parseCorrectionBody(body);
+    const normalizedMeetingId = normalizeUuid(meetingId, 'Invalid meetingId');
+    const normalizedMappingId = normalizeUuid(mappingId, 'Invalid mappingId');
+    const idempotencyKey = parseRequiredIdempotencyKey(idempotencyKeyRaw);
+    const expectedVersion = parseIfMatchVersion(ifMatchRaw);
+    const command = parseCorrectionBody(body);
     const keyHash = digest(idempotencyKey);
     const payloadHash = digest([
       'speaker-correction-v1',
-      meetingId,
-      mappingId,
+      normalizedMeetingId,
+      normalizedMappingId,
       expectedVersion,
       command.action,
       command.action === 'VERIFY_PARTICIPANT' ? command.participantId : null,
@@ -331,52 +360,51 @@ export class SpeakerIdentityService {
     try {
       return await this.db.$transaction(
         async (tx) => {
+          let preObservedUserId: string | null = null;
+          if (command.action === 'VERIFY_PARTICIPANT') {
+            const pre = await this.repo.findParticipantById(
+              tx,
+              normalizedMeetingId,
+              command.participantId,
+              false,
+            );
+            preObservedUserId = pre?.userId ?? null;
+          }
           const scope = await this.authorizeScope(
             tx,
             actor,
-            meetingId,
+            normalizedMeetingId,
             'CORRECT_SPEAKER',
+            preObservedUserId ? [preObservedUserId] : [],
           );
           if (!scope.meeting.departmentActive)
             throw new ConflictException('Department is not active');
-          const [locked] = await tx.$queryRaw<SpeakerMappingRow[]>`
-            SELECT m.id, m.meeting_id AS "meetingId",
-              m.speaker_external_id AS "speakerExternalId",
-              m.speaker_label AS "speakerLabel",
-              m.participant_id AS "participantId",
-              p.display_name AS "participantDisplayName",
-              p.speaker_trust AS "speakerTrust",
-              m.user_id AS "userId",
-              m.identity_status AS "identityStatus",
-              m.resolution_method AS "resolutionMethod",
-              m.confidence,
-              m.evidence,
-              m.verified_by_id AS "verifiedById",
-              m.verified_at AS "verifiedAt",
-              m.version
-            FROM speaker_identity_mappings m
-            LEFT JOIN meeting_participants p ON p.id = m.participant_id
-            WHERE m.id = ${mappingId}::uuid AND m.meeting_id = ${meetingId}::uuid
-            FOR UPDATE OF m
-          `;
+          if (scope.meeting.lifecycle === 'CANCELLED')
+            throw new ConflictException('Meeting is cancelled');
+
+          const locked = await this.repo.findMappingForUpdate(
+            tx,
+            normalizedMeetingId,
+            normalizedMappingId,
+          );
           if (!locked) throw new NotFoundException();
 
-          const [receipt] = await tx.$queryRaw<
-            { payloadHash: string; nextState: Record<string, unknown> }[]
-          >`
-            SELECT payload_hash AS "payloadHash", next_state AS "nextState"
-            FROM speaker_identity_correction_audit
-            WHERE mapping_id = ${mappingId}::uuid
-              AND actor_id = ${actor.id}::uuid
-              AND key_hash = ${keyHash}
-          `;
+          const receipt = await this.repo.findCorrectionReceiptByActorKey(
+            tx,
+            actor.id,
+            keyHash,
+          );
           if (receipt) {
-            if (receipt.payloadHash !== payloadHash)
+            if (
+              receipt.meetingId !== normalizedMeetingId ||
+              receipt.mappingId !== normalizedMappingId ||
+              receipt.payloadHash !== payloadHash
+            )
               throw new ConflictException(
                 'Idempotency-Key already used for another speaker correction',
               );
             await this.assertSessionLive(tx, actor);
-            return this.mappingView(locked);
+            return receipt.response as unknown as SpeakerIdentityMappingView;
           }
 
           if (locked.version !== expectedVersion)
@@ -386,21 +414,20 @@ export class SpeakerIdentityService {
 
           let participant: MeetingParticipantFacts | null = null;
           if (command.action === 'VERIFY_PARTICIPANT') {
-            const [row] = await tx.$queryRaw<MeetingParticipantFacts[]>`
-              SELECT id, meeting_id AS "meetingId", internal, user_id AS "userId",
-                display_name AS "displayName", email,
-                provider_participant_id AS "providerParticipantId",
-                speaker_trust AS "speakerTrust"
-              FROM meeting_participants
-              WHERE id = ${command.participantId}::uuid
-                AND meeting_id = ${meetingId}::uuid
-              FOR SHARE
-            `;
-            participant = row ?? null;
+            participant = await this.repo.findParticipantById(
+              tx,
+              normalizedMeetingId,
+              command.participantId,
+              true,
+            );
+            if (participant && participant.userId !== preObservedUserId)
+              throw new ConflictException(
+                'Participant state changed concurrently; retry request',
+              );
           }
 
           const decision = this.policy.evaluateCorrection(
-            meetingId,
+            normalizedMeetingId,
             command,
             participant,
           );
@@ -427,24 +454,40 @@ export class SpeakerIdentityService {
                 : 'NONE',
           };
 
-          const updated = await tx.$executeRaw`
-            UPDATE speaker_identity_mappings
-            SET participant_id = ${decision.participantId}::uuid,
-              user_id = ${decision.userId}::uuid,
-              identity_status = ${decision.identityStatus},
-              resolution_method = ${decision.resolutionMethod},
-              confidence = ${decision.confidence},
-              evidence = ${JSON.stringify(nextEvidence)}::jsonb,
-              verified_by_id = ${verifiedById}::uuid,
-              verified_at = ${verifiedAt},
-              version = ${nextVersion},
-              updated_at = CURRENT_TIMESTAMP
-            WHERE id = ${mappingId}::uuid
-              AND meeting_id = ${meetingId}::uuid
-              AND version = ${expectedVersion}
-          `;
+          const updated = await this.repo.applyCorrection(tx, {
+            mappingId: normalizedMappingId,
+            meetingId: normalizedMeetingId,
+            expectedVersion,
+            nextVersion,
+            participantId: decision.participantId,
+            userId: decision.userId,
+            identityStatus: decision.identityStatus,
+            resolutionMethod: decision.resolutionMethod,
+            confidence: decision.confidence,
+            evidence: nextEvidence,
+            verifiedById,
+            verifiedAt,
+          });
           if (updated !== 1)
             throw new ConflictException('Speaker mapping version changed');
+
+          const responseView = this.mappingView({
+            ...locked,
+            participantId: decision.participantId,
+            participantDisplayName: participant?.displayName ?? null,
+            speakerTrust:
+              decision.identityStatus === 'VERIFIED'
+                ? (participant?.speakerTrust ?? null)
+                : null,
+            userId: decision.userId,
+            identityStatus: decision.identityStatus,
+            resolutionMethod: decision.resolutionMethod,
+            confidence: decision.confidence,
+            evidence: nextEvidence,
+            verifiedById,
+            verifiedAt,
+            version: nextVersion,
+          });
 
           const previousState = {
             participantId: locked.participantId,
@@ -462,36 +505,23 @@ export class SpeakerIdentityService {
             confidence: decision.confidence,
             version: nextVersion,
           };
-          await tx.$executeRaw`
-            INSERT INTO speaker_identity_correction_audit(
-              id, mapping_id, meeting_id, actor_id, key_hash, payload_hash,
-              version_before, version_after, previous_state, next_state, reason
-            )
-            VALUES(
-              ${randomUUID()}::uuid, ${mappingId}::uuid, ${meetingId}::uuid,
-              ${actor.id}::uuid, ${keyHash}, ${payloadHash},
-              ${locked.version}, ${nextVersion},
-              ${JSON.stringify(previousState)}::jsonb,
-              ${JSON.stringify(nextState)}::jsonb,
-              ${command.reason ?? null}
-            )
-          `;
+          await this.repo.insertCorrectionAudit(tx, {
+            id: randomUUID(),
+            mappingId: normalizedMappingId,
+            meetingId: normalizedMeetingId,
+            actorId: actor.id,
+            keyHash,
+            payloadHash,
+            versionBefore: locked.version,
+            versionAfter: nextVersion,
+            previousState,
+            nextState,
+            response: responseView as unknown as Record<string, unknown>,
+            reason: command.reason ?? null,
+          });
           await this.assertSessionLive(tx, actor);
 
-          return this.mappingView({
-            ...locked,
-            participantId: decision.participantId,
-            participantDisplayName: participant?.displayName ?? null,
-            speakerTrust: participant?.speakerTrust ?? null,
-            userId: decision.userId,
-            identityStatus: decision.identityStatus,
-            resolutionMethod: decision.resolutionMethod,
-            confidence: decision.confidence,
-            evidence: nextEvidence,
-            verifiedById,
-            verifiedAt,
-            version: nextVersion,
-          });
+          return responseView;
         },
         {
           timeout: 10000,
@@ -500,8 +530,74 @@ export class SpeakerIdentityService {
         },
       );
     } catch (error) {
-      throw this.mapFailure(error);
+      throw this.mapFailure(error, 'CORRECT_SPEAKER');
     }
+  }
+
+  private async resolveEligibleInternalUser(
+    tx: Prisma.TransactionClient,
+    scope: Readonly<{ meeting: MeetingScopeRow; role: SystemRole }>,
+    meetingId: string,
+    targetUserId: string,
+    suppliedEmail: string | null,
+  ): Promise<Readonly<{ name: string; email: string }>> {
+    const [target] = await tx.$queryRaw<
+      {
+        id: string;
+        name: string;
+        email: string;
+        role: SystemRole;
+        isActive: boolean;
+        mustChangePassword: boolean;
+      }[]
+    >`
+      SELECT id, name, email, role, is_active AS "isActive",
+        must_change_password AS "mustChangePassword"
+      FROM users
+      WHERE id = ${targetUserId}::uuid
+    `;
+    if (!target || !target.isActive || target.mustChangePassword)
+      throw new UnprocessableEntityException(
+        'Target participant is not eligible',
+      );
+
+    if (scope.meeting.departmentId !== null) {
+      const targetMemberships = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM department_memberships
+        WHERE department_id = ${scope.meeting.departmentId}::uuid
+          AND user_id = ${targetUserId}::uuid
+          AND revoked_at IS NULL
+        FOR SHARE
+      `;
+      const targetAccess = await tx.$queryRaw<{ meetingId: string }[]>`
+        SELECT meeting_id AS "meetingId" FROM meeting_access
+        WHERE meeting_id = ${meetingId}::uuid AND user_id = ${targetUserId}::uuid
+        FOR SHARE
+      `;
+      const actorIsGlobal =
+        scope.role === SystemRole.OWNER || scope.role === SystemRole.MANAGER;
+      const targetIsGlobal =
+        target.role === SystemRole.OWNER || target.role === SystemRole.MANAGER;
+      const eligible =
+        targetMemberships.length > 0 ||
+        targetAccess.length > 0 ||
+        (actorIsGlobal && targetIsGlobal);
+      if (!eligible)
+        throw new UnprocessableEntityException(
+          'Target participant is not eligible',
+        );
+    }
+
+    const canonicalEmail = target.email.trim().toLowerCase();
+    if (suppliedEmail !== null && suppliedEmail !== canonicalEmail)
+      throw new UnprocessableEntityException(
+        'Internal participant email must match user account email',
+      );
+
+    return Object.freeze({
+      name: target.name.trim(),
+      email: canonicalEmail,
+    });
   }
 
   private async authorizeScope(
@@ -519,18 +615,42 @@ export class SpeakerIdentityService {
     );
     const user = await tx.user.findUniqueOrThrow({
       where: { id: actor.id },
-      select: { role: true },
+      select: { role: true, isActive: true },
     });
-    const [meeting] = await tx.$queryRaw<MeetingScopeRow[]>`
-      SELECT m.id, m.kind, m.department_id AS "departmentId", m.visibility,
-        m.meeting_admin_id AS "meetingAdminId", m.lifecycle,
-        COALESCE(d.status = 'ACTIVE', true) AS "departmentActive"
-      FROM meetings m
-      LEFT JOIN departments d ON d.id = m.department_id
-      WHERE m.id = ${meetingId}::uuid
-      FOR UPDATE OF m
-    `;
-    if (!meeting) throw new NotFoundException();
+
+    const isWrite = purpose === 'MANAGE' || purpose === 'CORRECT_SPEAKER';
+    const [meetingRow] = isWrite
+      ? await tx.$queryRaw<Omit<MeetingScopeRow, 'departmentActive'>[]>`
+          SELECT id, kind, department_id AS "departmentId", visibility,
+            meeting_admin_id AS "meetingAdminId", lifecycle
+          FROM meetings
+          WHERE id = ${meetingId}::uuid
+          FOR UPDATE
+        `
+      : await tx.$queryRaw<Omit<MeetingScopeRow, 'departmentActive'>[]>`
+          SELECT id, kind, department_id AS "departmentId", visibility,
+            meeting_admin_id AS "meetingAdminId", lifecycle
+          FROM meetings
+          WHERE id = ${meetingId}::uuid
+          FOR SHARE
+        `;
+    if (!meetingRow) throw new NotFoundException();
+
+    let departmentActive = true;
+    if (meetingRow.departmentId !== null) {
+      const [dept] = isWrite
+        ? await tx.$queryRaw<{ status: string }[]>`
+            SELECT status FROM departments
+            WHERE id = ${meetingRow.departmentId}::uuid
+            FOR SHARE
+          `
+        : await tx.$queryRaw<{ status: string }[]>`
+            SELECT status FROM departments
+            WHERE id = ${meetingRow.departmentId}::uuid
+          `;
+      departmentActive = dept?.status === 'ACTIVE';
+    }
+    const meeting: MeetingScopeRow = { ...meetingRow, departmentActive };
 
     const memberships =
       meeting.departmentId === null
@@ -550,19 +670,44 @@ export class SpeakerIdentityService {
       WHERE meeting_id = ${meetingId}::uuid AND user_id = ${actor.id}::uuid
       FOR SHARE
     `;
+
+    const visibilityDecision = this.visibility.evaluate(
+      {
+        systemRole: user.role,
+        isActive: user.isActive,
+        departmentMemberships:
+          meeting.departmentId === null
+            ? []
+            : memberships.map((m) => ({
+                departmentId: meeting.departmentId as string,
+                role: m.role,
+                status: 'ACTIVE',
+              })),
+        meetingAccess: access
+          ? [
+              {
+                meetingId,
+                role: access.role,
+                canReadTranscript: access.canReadTranscript,
+              },
+            ]
+          : [],
+      },
+      {
+        id: meeting.id,
+        kind: meeting.kind,
+        departmentId: meeting.departmentId,
+        visibility: meeting.visibility,
+      },
+      'VIEW_METADATA',
+    );
+    if (!visibilityDecision.allowed) throw new NotFoundException();
+
     const isGlobal =
       user.role === SystemRole.OWNER || user.role === SystemRole.MANAGER;
     const isDeptAdmin = memberships.some((m) => m.role === 'ADMIN');
     const isActiveMember =
       meeting.departmentId === null || memberships.length > 0;
-    const visible =
-      isGlobal ||
-      meeting.visibility === 'COMPANY' ||
-      (isActiveMember &&
-        (meeting.visibility === 'DEPARTMENT' ||
-          Boolean(access) ||
-          isDeptAdmin));
-    if (!visible) throw new NotFoundException();
 
     if (purpose === 'VIEW_METADATA') {
       return { meeting, role: user.role };
@@ -583,11 +728,11 @@ export class SpeakerIdentityService {
     }
 
     // MW-025: Reading or correcting transcript speaker mappings requires explicit
-    // current can_read_transcript=true plus active department membership (when scoped).
-    // Administrative status alone NEVER grants private transcript/speaker access.
+    // current can_read_transcript=true plus active department membership or global
+    // system role when assigned. Administrative status alone NEVER grants access.
     const hasTranscriptGrant =
       Boolean(access?.canReadTranscript) &&
-      (meeting.departmentId === null || isActiveMember);
+      (meeting.departmentId === null || isActiveMember || isGlobal);
     if (!hasTranscriptGrant) throw new NotFoundException();
 
     if (purpose === 'CORRECT_SPEAKER') {
@@ -622,119 +767,23 @@ export class SpeakerIdentityService {
     if (live.length !== 1) throw new UnauthorizedException();
   }
 
-  private parseParticipantBody(body: unknown): {
-    internal: boolean;
-    userId: string | null;
-    displayName: string;
-    email: string | null;
-    providerParticipantId: string | null;
-  } {
-    if (!body || typeof body !== 'object' || Array.isArray(body))
-      throw new BadRequestException('Invalid participant payload');
-    const record = body as Record<string, unknown>;
-    if (Object.keys(record).some((k) => !PARTICIPANT_FIELDS.has(k)))
-      throw new BadRequestException('Unexpected participant field');
-    if (typeof record.internal !== 'boolean')
-      throw new BadRequestException('internal boolean is required');
-    const internal = record.internal;
-    let userId: string | null = null;
-    if (internal) {
-      if (typeof record.userId !== 'string' || !UUID.test(record.userId))
-        throw new BadRequestException(
-          'Internal participant requires a valid userId',
-        );
-      userId = record.userId;
-    } else if (record.userId !== undefined && record.userId !== null) {
-      throw new BadRequestException(
-        'External participant must not specify userId',
-      );
-    }
-    let displayName = '';
-    if (record.displayName !== undefined) {
-      if (
-        typeof record.displayName !== 'string' ||
-        record.displayName.trim() === '' ||
-        record.displayName.trim().length > 200 ||
-        hasControlChar(record.displayName)
-      )
-        throw new BadRequestException('Invalid displayName');
-      displayName = record.displayName.trim();
-    } else if (!internal) {
-      throw new BadRequestException(
-        'External participant requires displayName',
-      );
-    }
-    let email: string | null = null;
-    if (record.email !== undefined && record.email !== null) {
-      if (
-        typeof record.email !== 'string' ||
-        record.email.trim() === '' ||
-        record.email.trim().length > 320 ||
-        hasControlChar(record.email) ||
-        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(record.email.trim())
-      )
-        throw new BadRequestException('Invalid participant email');
-      email = record.email.trim().toLowerCase();
-    }
-    let providerParticipantId: string | null = null;
-    if (
-      record.providerParticipantId !== undefined &&
-      record.providerParticipantId !== null
-    ) {
-      if (
-        typeof record.providerParticipantId !== 'string' ||
-        record.providerParticipantId.trim() === '' ||
-        record.providerParticipantId.trim().length > 256 ||
-        hasControlChar(record.providerParticipantId)
-      )
-        throw new BadRequestException('Invalid providerParticipantId');
-      providerParticipantId = record.providerParticipantId.trim();
-    }
-    return { internal, userId, displayName, email, providerParticipantId };
+  private participantView(
+    row: MeetingParticipantRecord,
+  ): MeetingParticipantView {
+    return {
+      id: row.id,
+      meetingId: row.meetingId,
+      internal: row.internal,
+      userId: row.userId,
+      displayName: row.displayName,
+      email: row.email,
+      providerParticipantId: row.providerParticipantId,
+      speakerTrust: row.speakerTrust,
+      createdAt: row.createdAt.toISOString(),
+    };
   }
 
-  private parseCorrectionBody(body: unknown): SpeakerCorrectionCommand {
-    if (!body || typeof body !== 'object' || Array.isArray(body))
-      throw new BadRequestException('Invalid speaker correction payload');
-    const record = body as Record<string, unknown>;
-    if (Object.keys(record).some((k) => !CORRECTION_FIELDS.has(k)))
-      throw new BadRequestException('Unexpected speaker correction field');
-    let reason: string | null = null;
-    if (record.reason !== undefined && record.reason !== null) {
-      if (
-        typeof record.reason !== 'string' ||
-        record.reason.trim() === '' ||
-        record.reason.trim().length > 256 ||
-        hasControlChar(record.reason)
-      )
-        throw new BadRequestException('Invalid correction reason');
-      reason = record.reason.trim();
-    }
-    if (record.action === 'MARK_UNRESOLVED') {
-      if (record.participantId !== undefined && record.participantId !== null)
-        throw new BadRequestException(
-          'MARK_UNRESOLVED must not supply participantId',
-        );
-      return { action: 'MARK_UNRESOLVED', reason };
-    }
-    if (record.action === 'VERIFY_PARTICIPANT') {
-      if (
-        typeof record.participantId !== 'string' ||
-        !UUID.test(record.participantId)
-      )
-        throw new BadRequestException(
-          'VERIFY_PARTICIPANT requires a valid participantId',
-        );
-      return {
-        action: 'VERIFY_PARTICIPANT',
-        participantId: record.participantId,
-        reason,
-      };
-    }
-    throw new BadRequestException('Unsupported speaker correction action');
-  }
-
-  private mappingView(row: SpeakerMappingRow): SpeakerIdentityMappingView {
+  private mappingView(row: SpeakerMappingRecord): SpeakerIdentityMappingView {
     return {
       id: row.id,
       meetingId: row.meetingId,
@@ -742,7 +791,7 @@ export class SpeakerIdentityService {
       speakerLabel: row.speakerLabel,
       participantId: row.participantId,
       participantDisplayName: row.participantDisplayName,
-      speakerTrust: row.speakerTrust,
+      speakerTrust: row.identityStatus === 'VERIFIED' ? row.speakerTrust : null,
       userId: row.userId,
       identityStatus: row.identityStatus,
       resolutionMethod: row.resolutionMethod,
@@ -755,22 +804,29 @@ export class SpeakerIdentityService {
     };
   }
 
-  private mapFailure(error: unknown): unknown {
+  private mapFailure(
+    error: unknown,
+    operation: 'READ' | 'ADD_PARTICIPANT' | 'CORRECT_SPEAKER',
+  ): unknown {
     if (
       error instanceof NotFoundException ||
       error instanceof ForbiddenException ||
       error instanceof ConflictException ||
       error instanceof BadRequestException ||
       error instanceof PreconditionFailedException ||
-      error instanceof UnauthorizedException
+      error instanceof UnauthorizedException ||
+      error instanceof UnprocessableEntityException
     )
       return error;
-    if (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      error.code === 'P2010' &&
-      error.meta?.code === '23505'
-    )
-      return new ConflictException('Participant identity already registered');
+    if (isUniqueViolation(error)) {
+      if (operation === 'CORRECT_SPEAKER')
+        return new ConflictException(
+          'Idempotency-Key already used for another speaker correction',
+        );
+      return new ConflictException(
+        'Participant identity or idempotency key already exists',
+      );
+    }
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
       ['P1001', 'P1002', 'P1008', 'P1017', 'P2024', 'P2028', 'P2034'].includes(

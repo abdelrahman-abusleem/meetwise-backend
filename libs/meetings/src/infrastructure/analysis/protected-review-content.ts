@@ -333,12 +333,14 @@ export class ProtectedReviewService {
         quote,
         speaker: speakerMap.get(segmentId) ?? null,
       }));
-      const mappedSpeakers = evidence
-        .map((entry) => entry.speaker)
-        .filter((s) => s !== null);
       const externalSpeakerOnly =
-        mappedSpeakers.length > 0 &&
-        mappedSpeakers.every((s) => s.speakerTrust === 'EXTERNAL');
+        evidence.length > 0 &&
+        evidence.every(
+          (entry) =>
+            entry.speaker !== null &&
+            entry.speaker.identityStatus === 'VERIFIED' &&
+            entry.speaker.speakerTrust === 'EXTERNAL',
+        );
       return {
         id: item.itemId,
         version: item.version,

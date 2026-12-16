@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 
 export type SpeakerTrust = 'INTERNAL' | 'EXTERNAL';
 
+export type SpeakerKeyKind = 'PROVIDER' | 'LABEL';
+
 export type SpeakerIdentityStatus =
   'UNRESOLVED' | 'SUGGESTED' | 'AMBIGUOUS' | 'VERIFIED';
 
@@ -29,8 +31,15 @@ export interface ObservedSpeakerInput {
   readonly verifiedEmail?: string | null;
 }
 
+export interface DerivedSpeakerKey {
+  readonly speakerExternalId: string;
+  readonly speakerKeyKind: SpeakerKeyKind;
+  readonly speakerLabel: string | null;
+}
+
 export interface SpeakerResolutionDecision {
   readonly speakerExternalId: string;
+  readonly speakerKeyKind: SpeakerKeyKind;
   readonly speakerLabel: string | null;
   readonly participantId: string | null;
   readonly userId: string | null;
@@ -58,6 +67,7 @@ export type SpeakerCorrectionOutcome =
       ok: true;
       identityStatus: 'VERIFIED' | 'UNRESOLVED';
       resolutionMethod: 'HUMAN_VERIFIED' | 'NONE';
+      humanOverride: true;
       participantId: string | null;
       userId: string | null;
       confidence: number;
@@ -71,24 +81,37 @@ export type SpeakerCorrectionOutcome =
         | 'INTERNAL_PARTICIPANT_USER_MISSING';
     }>;
 
+function stripControlChars(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) continue;
+    out += value[i];
+  }
+  return out;
+}
+
 function normalizeText(value: string): string {
-  return value.trim().replace(/\s+/g, ' ').toLowerCase();
+  return stripControlChars(value).trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 export function deriveSpeakerExternalKey(
   input: ObservedSpeakerInput,
-): Readonly<{ speakerExternalId: string; speakerLabel: string | null }> | null {
+): DerivedSpeakerKey | null {
   const rawExternalId =
     typeof input.speakerExternalId === 'string'
-      ? input.speakerExternalId.trim()
+      ? stripControlChars(input.speakerExternalId).trim()
       : '';
   const rawLabel =
-    typeof input.speakerLabel === 'string' ? input.speakerLabel.trim() : '';
+    typeof input.speakerLabel === 'string'
+      ? stripControlChars(input.speakerLabel).trim()
+      : '';
   if (!rawExternalId && !rawLabel) return null;
   const speakerLabel = rawLabel ? rawLabel.slice(0, 256) : null;
   if (rawExternalId) {
     return Object.freeze({
       speakerExternalId: rawExternalId.slice(0, 256),
+      speakerKeyKind: 'PROVIDER' as const,
       speakerLabel,
     });
   }
@@ -98,6 +121,7 @@ export function deriveSpeakerExternalKey(
     .slice(0, 32);
   return Object.freeze({
     speakerExternalId: `label:${digest}`,
+    speakerKeyKind: 'LABEL' as const,
     speakerLabel,
   });
 }
@@ -121,15 +145,11 @@ export class SpeakerIdentityPolicy {
     const derived = deriveSpeakerExternalKey(observed);
     if (!derived) return null;
 
-    const rawExternalId =
-      typeof observed.speakerExternalId === 'string'
-        ? observed.speakerExternalId.trim()
-        : '';
-    if (rawExternalId) {
+    if (derived.speakerKeyKind === 'PROVIDER') {
       const byProvider = participants.filter(
         (p) =>
           p.providerParticipantId !== null &&
-          p.providerParticipantId === rawExternalId,
+          p.providerParticipantId === derived.speakerExternalId,
       );
       const [match] = byProvider;
       if (byProvider.length === 1 && match) {
@@ -160,7 +180,7 @@ export class SpeakerIdentityPolicy {
 
     const verifiedEmail =
       typeof observed.verifiedEmail === 'string'
-        ? observed.verifiedEmail.trim().toLowerCase()
+        ? stripControlChars(observed.verifiedEmail).trim().toLowerCase()
         : '';
     if (verifiedEmail) {
       const byEmail = participants.filter(
@@ -251,6 +271,7 @@ export class SpeakerIdentityPolicy {
         ok: true,
         identityStatus: 'UNRESOLVED',
         resolutionMethod: 'NONE',
+        humanOverride: true,
         participantId: null,
         userId: null,
         confidence: 0,
@@ -278,6 +299,7 @@ export class SpeakerIdentityPolicy {
       ok: true,
       identityStatus: 'VERIFIED',
       resolutionMethod: 'HUMAN_VERIFIED',
+      humanOverride: true,
       participantId: participant.id,
       userId: participant.internal ? participant.userId : null,
       confidence: 1.0,

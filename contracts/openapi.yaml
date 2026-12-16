@@ -1832,6 +1832,18 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            maxLength: 256
       responses:
         '200':
           description: Success
@@ -1857,6 +1869,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
     post:
       tags:
         - Meetings
@@ -1875,6 +1893,13 @@ paths:
           schema:
             type: string
           description: Must exactly match the configured trusted WEB_APP_URL origin.
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
         - name: meetingId
           in: path
           required: true
@@ -1924,6 +1949,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RuntimeHttpError'
+        '422':
+          description: Ineligible target participant or mismatched internal email
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
   /meetings/{meetingId}/speakers:
     get:
       tags:
@@ -1943,6 +1980,18 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            maxLength: 256
       responses:
         '200':
           description: Success
@@ -1964,6 +2013,12 @@ paths:
                 $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
           content:
             application/json:
               schema:
@@ -2056,6 +2111,12 @@ paths:
                 $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Precondition failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
           content:
             application/json:
               schema:
@@ -8230,6 +8291,8 @@ components:
             - HUMAN_VERIFIED
         confidence:
           type: number
+          minimum: 0
+          maximum: 1
         speakerTrust:
           type:
             - string
@@ -8329,11 +8392,16 @@ components:
       additionalProperties: false
       required:
         - items
+        - nextCursor
       properties:
         items:
           type: array
           items:
             $ref: '#/components/schemas/MeetingParticipantView'
+        nextCursor:
+          type:
+            - string
+            - 'null'
     SpeakerCorrectionRequest:
       type: object
       additionalProperties: false
@@ -8426,8 +8494,11 @@ components:
             - HUMAN_VERIFIED
         confidence:
           type: number
+          minimum: 0
+          maximum: 1
         evidence:
           type: object
+          additionalProperties: true
         verifiedById:
           type:
             - string
@@ -8446,11 +8517,16 @@ components:
       additionalProperties: false
       required:
         - items
+        - nextCursor
       properties:
         items:
           type: array
           items:
             $ref: '#/components/schemas/SpeakerIdentityMappingView'
+        nextCursor:
+          type:
+            - string
+            - 'null'
     RuntimeAnalysisItemPage:
       type: object
       additionalProperties: false

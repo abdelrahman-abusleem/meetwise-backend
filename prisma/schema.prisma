@@ -154,6 +154,7 @@ model User {
   speakerMappings SpeakerIdentityMapping[] @relation("SpeakerMappingUser")
   verifiedSpeakerMappings SpeakerIdentityMapping[] @relation("SpeakerMappingVerifier")
   speakerCorrectionAudits SpeakerIdentityCorrectionAudit[]
+  participantRequests MeetingParticipantRequest[]
   cancellationRequests CancellationRequest[]
   cancellationSubmissions CancellationSubmission[]
   cancellationRequestAudit CancellationRequestAudit[]
@@ -458,6 +459,7 @@ model Meeting {
   transcripts Transcript[]
   transcriptSegments TranscriptSegment[]
   participants MeetingParticipant[]
+  participantRequests MeetingParticipantRequest[]
   speakerIdentityMappings SpeakerIdentityMapping[]
   segmentSpeakerLinks TranscriptSegmentSpeaker[]
   speakerCorrectionAudits SpeakerIdentityCorrectionAudit[]
@@ -751,6 +753,7 @@ model TranscriptSegment {
  event TranscriptInbox @relation(fields:[eventId,meetingId,botSessionId],references:[id,meetingId,botSessionId],onDelete:Restrict,onUpdate:NoAction)
  memberships TranscriptRevisionSegment[]
  segmentSpeakerLink TranscriptSegmentSpeaker?
+ @@unique([id,meetingId])
  @@unique([meetingId,ordinal])
  @@unique([botSessionId,dedupeHash])
  @@unique([id,meetingId,ordinal])
@@ -1358,23 +1361,44 @@ model MeetingParticipant {
   speakerTrust String @map("speaker_trust") @db.VarChar(16)
   createdById String @map("created_by_id") @db.Uuid
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Cascade)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
   user User? @relation("ParticipantUser", fields:[userId], references:[id], onDelete:Restrict)
   creator User @relation("ParticipantCreator", fields:[createdById], references:[id], onDelete:Restrict)
   speakerMappings SpeakerIdentityMapping[]
+  participantRequests MeetingParticipantRequest[]
+  @@unique([id, meetingId])
   @@index([meetingId, createdAt, id], map:"meeting_participants_meeting_idx")
   @@map("meeting_participants")
+}
+
+model MeetingParticipantRequest {
+  id String @id @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  participantId String @map("participant_id") @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  keyHash String @map("key_hash") @db.Char(64)
+  payloadHash String @map("payload_hash") @db.Char(64)
+  response Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
+  participant MeetingParticipant @relation(fields:[participantId, meetingId], references:[id, meetingId], onDelete:Restrict, map:"meeting_participant_requests_participant_meeting_fkey")
+  actor User @relation(fields:[actorId], references:[id], onDelete:Restrict)
+  @@unique([actorId, keyHash], map:"meeting_participant_requests_actor_key_ux")
+  @@index([meetingId, createdAt(sort: Desc), id], map:"meeting_participant_requests_meeting_idx")
+  @@map("meeting_participant_requests")
 }
 
 model SpeakerIdentityMapping {
   id String @id @db.Uuid
   meetingId String @map("meeting_id") @db.Uuid
   speakerExternalId String @map("speaker_external_id") @db.VarChar(256)
+  speakerKeyKind String @default("PROVIDER") @map("speaker_key_kind") @db.VarChar(16)
   speakerLabel String? @map("speaker_label") @db.VarChar(256)
   participantId String? @map("participant_id") @db.Uuid
   userId String? @map("user_id") @db.Uuid
   identityStatus String @map("identity_status") @db.VarChar(24)
   resolutionMethod String @map("resolution_method") @db.VarChar(32)
+  humanOverride Boolean @default(false) @map("human_override")
   confidence Float @default(0)
   evidence Json @default("{}")
   verifiedById String? @map("verified_by_id") @db.Uuid
@@ -1382,12 +1406,13 @@ model SpeakerIdentityMapping {
   version Int @default(0)
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
-  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Cascade)
-  participant MeetingParticipant? @relation(fields:[participantId], references:[id], onDelete:SetNull)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
+  participant MeetingParticipant? @relation(fields:[participantId, meetingId], references:[id, meetingId], onDelete:Restrict, map:"speaker_identity_mappings_participant_meeting_fkey")
   user User? @relation("SpeakerMappingUser", fields:[userId], references:[id], onDelete:Restrict)
   verifiedBy User? @relation("SpeakerMappingVerifier", fields:[verifiedById], references:[id], onDelete:Restrict)
   segmentLinks TranscriptSegmentSpeaker[]
   corrections SpeakerIdentityCorrectionAudit[]
+  @@unique([id, meetingId])
   @@unique([meetingId, speakerExternalId])
   @@index([meetingId, createdAt, id], map:"speaker_identity_mappings_meeting_idx")
   @@map("speaker_identity_mappings")
@@ -1398,9 +1423,10 @@ model TranscriptSegmentSpeaker {
   meetingId String @map("meeting_id") @db.Uuid
   mappingId String @map("mapping_id") @db.Uuid
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  segment TranscriptSegment @relation(fields:[segmentId], references:[id], onDelete:Restrict)
+  segment TranscriptSegment @relation(fields:[segmentId, meetingId], references:[id, meetingId], onDelete:Restrict, map:"transcript_segment_speakers_segment_meeting_fkey")
   meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
-  mapping SpeakerIdentityMapping @relation(fields:[mappingId], references:[id], onDelete:Restrict)
+  mapping SpeakerIdentityMapping @relation(fields:[mappingId, meetingId], references:[id, meetingId], onDelete:Restrict, map:"transcript_segment_speakers_mapping_meeting_fkey")
+  @@unique([segmentId, meetingId], map:"transcript_segment_speakers_segment_meeting_key")
   @@index([meetingId, mappingId], map:"transcript_segment_speakers_meeting_idx")
   @@map("transcript_segment_speakers")
 }
@@ -1416,12 +1442,13 @@ model SpeakerIdentityCorrectionAudit {
   versionAfter Int @map("version_after")
   previousState Json @map("previous_state")
   nextState Json @map("next_state")
+  response Json @default("{}")
   reason String? @db.VarChar(256)
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  mapping SpeakerIdentityMapping @relation(fields:[mappingId], references:[id], onDelete:Restrict)
+  mapping SpeakerIdentityMapping @relation(fields:[mappingId, meetingId], references:[id, meetingId], onDelete:Restrict, map:"speaker_identity_correction_audit_mapping_meeting_fkey")
   meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
   actor User @relation(fields:[actorId], references:[id], onDelete:Restrict)
-  @@unique([mappingId, actorId, keyHash])
+  @@unique([actorId, keyHash], map:"speaker_identity_correction_audit_actor_key_ux")
   @@index([meetingId, createdAt(sort: Desc), id], map:"speaker_identity_correction_audit_meeting_idx")
   @@map("speaker_identity_correction_audit")
 }

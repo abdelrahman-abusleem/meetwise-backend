@@ -49,7 +49,7 @@ export class PostgresReviewAuthorityStore {
     if (!session) return null;
     if (session.id !== familyId) throw new Error('review-authority-corrupt');
     const user = row(
-      await read.$queryRaw`SELECT id,role::text AS role,is_active AS "active",must_change_password AS "mustChange",token_version AS "version" FROM users WHERE id=${actorId}::uuid FOR UPDATE`,
+      await read.$queryRaw`SELECT id,role::text AS role,is_active AS "active",must_change_password AS "mustChange",token_version AS "version" FROM users WHERE id=${actorId}::uuid FOR NO KEY UPDATE`,
     );
     if (!user) return null;
     if (
