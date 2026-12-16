@@ -49,6 +49,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AccessTokenGuard } from '../auth/guards/access-token.guard';
 import { AuthOriginGuard } from '../auth/guards/auth-origin.guard';
 import { ProtectedAnalysisInventory } from '../../../../../libs/meetings/src/infrastructure/analysis/protected-analysis-inventory';
+import { parseLinkExistingApprovalBody } from './duplicate-review.parser';
 import { ProtectedAnalysisInventoryController } from './protected-analysis-inventory.controller';
 
 export interface ProtectedAnalysisReviewConfig {
@@ -194,45 +195,12 @@ export class ProtectedAnalysisReviewController {
     const choice = input.choice;
     const routeId = input.routeId;
     if (choice === 'LINK_EXISTING') {
-      const allowedKeys = new Set([
-        'choice',
-        'expectedVersion',
-        'candidateRef',
-        'source',
-        'externalUrl',
-        'reason',
-      ]);
-      if (
-        Object.keys(input).some((k) => !allowedKeys.has(k)) ||
-        typeof input.candidateRef !== 'string' ||
-        !input.candidateRef.trim()
-      )
-        throw new BadRequestException();
+      const parsed = parseLinkExistingApprovalBody(
+        input,
+        input.expectedVersion,
+      );
       const duplicates = this.binding.duplicates;
       if (!duplicates) throw new ServiceUnavailableException();
-      const source =
-        input.source === 'EXTERNAL_JIRA' ||
-        input.source === 'EXTERNAL_GITHUB' ||
-        input.source === 'INTERNAL'
-          ? input.source
-          : input.source === undefined
-            ? ('INTERNAL' as const)
-            : null;
-      if (!source) throw new BadRequestException();
-      const externalUrl =
-        input.externalUrl === undefined || input.externalUrl === null
-          ? null
-          : typeof input.externalUrl === 'string'
-            ? input.externalUrl
-            : undefined;
-      if (externalUrl === undefined) throw new BadRequestException();
-      const reason =
-        input.reason === undefined || input.reason === null
-          ? null
-          : typeof input.reason === 'string'
-            ? input.reason
-            : undefined;
-      if (reason === undefined) throw new BadRequestException();
       const actorContext = {
         actorId: actor.id,
         familyId: actor.familyId,
@@ -244,12 +212,12 @@ export class ProtectedAnalysisReviewController {
           'meetwise-approval-http-v1',
           meetingId,
           itemId,
-          input.expectedVersion,
+          parsed.expectedVersion,
           choice,
-          source,
-          input.candidateRef,
-          externalUrl,
-          reason,
+          parsed.source,
+          parsed.candidateRef,
+          parsed.externalUrl,
+          parsed.reason,
         ]),
       );
       return this.safe(() =>
@@ -257,14 +225,14 @@ export class ProtectedAnalysisReviewController {
           actorContext,
           meetingId,
           itemId,
-          input.expectedVersion as number,
+          parsed.expectedVersion,
           requestHash,
           requestDigest,
           {
-            candidateRef: input.candidateRef as string,
-            source,
-            externalUrl,
-            reason,
+            candidateRef: parsed.candidateRef,
+            source: parsed.source,
+            externalUrl: parsed.externalUrl,
+            reason: parsed.reason,
           },
         ),
       );

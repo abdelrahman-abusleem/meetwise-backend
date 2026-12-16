@@ -261,7 +261,11 @@ export function parseListQuery(
       if (typeof obj.createdAt !== 'string' || typeof obj.id !== 'string')
         throw new Error('bad-cursor');
       const createdAt = new Date(obj.createdAt);
-      if (Number.isNaN(createdAt.getTime())) throw new Error('bad-cursor');
+      if (
+        Number.isNaN(createdAt.getTime()) ||
+        createdAt.toISOString() !== obj.createdAt
+      )
+        throw new Error('bad-cursor');
       const id = normalizeUuid(obj.id, 'Invalid pagination cursor');
       cursor = Object.freeze({ createdAt, id });
     } catch {

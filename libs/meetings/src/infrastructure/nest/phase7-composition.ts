@@ -107,6 +107,7 @@ export function composePhase7Analysis(
       analysisLanguage: model.analysisLanguage,
       maxTextBytes: model.maxTextBytes,
       leaseSeconds: config.analysisExecution.leaseSeconds,
+      commitmentKey: config.secrets.commitmentKey,
     },
     transport,
   );

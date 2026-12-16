@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -28,10 +29,16 @@ export class SpeakerIdentityController {
   listParticipants(
     @CurrentUser() actor: AuthenticatedUser,
     @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
-    @Query('limit') limit?: string,
-    @Query('cursor') cursor?: string,
+    @Query() query: Record<string, unknown>,
   ) {
-    return this.speakers.listParticipants(actor, meetingId, limit, cursor);
+    if (Object.keys(query).some((k) => k !== 'limit' && k !== 'cursor'))
+      throw new BadRequestException('Unexpected query parameter');
+    return this.speakers.listParticipants(
+      actor,
+      meetingId,
+      query.limit,
+      query.cursor,
+    );
   }
 
   @Post(':meetingId/participants')
@@ -51,10 +58,16 @@ export class SpeakerIdentityController {
   listSpeakers(
     @CurrentUser() actor: AuthenticatedUser,
     @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
-    @Query('limit') limit?: string,
-    @Query('cursor') cursor?: string,
+    @Query() query: Record<string, unknown>,
   ) {
-    return this.speakers.listSpeakers(actor, meetingId, limit, cursor);
+    if (Object.keys(query).some((k) => k !== 'limit' && k !== 'cursor'))
+      throw new BadRequestException('Unexpected query parameter');
+    return this.speakers.listSpeakers(
+      actor,
+      meetingId,
+      query.limit,
+      query.cursor,
+    );
   }
 
   @Patch(':meetingId/speakers/:mappingId')

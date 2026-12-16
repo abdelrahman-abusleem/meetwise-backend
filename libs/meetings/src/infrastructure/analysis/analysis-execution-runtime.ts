@@ -10,6 +10,7 @@ import {
   PostgresAnalysisSuccessSettlementStore,
   type ProtectedSettlementIdentity,
   type ProtectedSettlementResolver,
+  type SettledItemHook,
 } from './postgres-analysis-success-settlement.store';
 import { PostgresProtectedFailureCompletion } from './postgres-protected-failure-completion';
 
@@ -60,6 +61,7 @@ export interface AnalysisExecutionBindings {
   readonly model: AnalysisModelPort;
   readonly output: AnalysisOutputAdmission;
   readonly failureEnvelope: AnalysisFailureEnvelope;
+  readonly onItemSettled?: SettledItemHook;
 }
 
 export type AnalysisTurnVerdict =
@@ -114,6 +116,7 @@ export class AnalysisExecutionRuntime {
     this.success = new PostgresAnalysisSuccessSettlementStore(
       bindings.runner,
       bindings.output,
+      bindings.onItemSettled,
     );
     this.failure = new PostgresProtectedFailureCompletion(
       bindings.runner,

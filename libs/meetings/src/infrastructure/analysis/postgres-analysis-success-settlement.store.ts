@@ -162,11 +162,26 @@ const refused = (): RunSettleResult => ({
   run: null,
 });
 
+export type SettledItemHook = (
+  tx: AnalysisRunSqlClient,
+  settled: Readonly<{
+    itemId: string;
+    runId: string;
+    attemptId: string;
+    expectedVersion: number;
+    meetingId: string;
+    kind: string;
+    titleRef: string;
+    itemVersion: number;
+  }>,
+) => Promise<void>;
+
 // This is a bounded success-settlement adapter, not an AnalysisRunRepository.
 export class PostgresAnalysisSuccessSettlementStore {
   constructor(
     private readonly runner: AnalysisRunSqlRunner,
     private readonly resolver: ProtectedSettlementResolver,
+    private readonly onItemSettled?: SettledItemHook,
   ) {
     if (
       !runner ||
@@ -296,6 +311,18 @@ export class PostgresAnalysisSuccessSettlementStore {
         VALUES (${randomUUID()}::uuid, ${id}::uuid, ${meetingId}::uuid, ${transcriptId}::uuid, ${entry.segmentId}::uuid, ${entry.quoteRef}, ${entry.verified ? 'VERIFIED' : 'UNVERIFIED'})
       `,
       );
+    }
+    if (this.onItemSettled) {
+      await this.onItemSettled(client, {
+        itemId: id,
+        runId,
+        attemptId: identity.attemptId,
+        expectedVersion: identity.expectedVersion,
+        meetingId,
+        kind: item.kind,
+        titleRef: item.titleRef,
+        itemVersion: 0,
+      });
     }
   }
 

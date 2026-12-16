@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { isIP } from 'node:net';
 
 export type DuplicateSource = 'INTERNAL' | 'EXTERNAL_JIRA' | 'EXTERNAL_GITHUB';
 export type DuplicateMatchKind = 'EXACT' | 'NORMALIZED' | 'EXTERNAL_EXACT';
@@ -28,6 +29,8 @@ export type DuplicateDecisionValidation =
     }>
   | Readonly<{ ok: false; reason: string }>;
 
+const JIRA_HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.atlassian\.net$/;
+
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
@@ -36,12 +39,6 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
-/**
- * Normalizes a title for exact/normalized duplicate detection (MW-021 approved
- * start policy; no unverified arbitrary fuzzy threshold). Preserves Arabic and
- * Latin letters and digits while collapsing case, punctuation, Arabic tatweel/
- * diacritics, and whitespace.
- */
 function stripArabicDiacritics(value: string): string {
   let out = '';
   for (let i = 0; i < value.length; i++) {
@@ -58,6 +55,33 @@ function stripArabicDiacritics(value: string): string {
   return out;
 }
 
+function isAllowedExternalHost(
+  hostname: string,
+  source: DuplicateSource,
+): boolean {
+  const host = hostname.toLowerCase();
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    isIP(host) !== 0 ||
+    isIP(host.replace(/^\[|\]$/g, '')) !== 0
+  ) {
+    return false;
+  }
+  if (source === 'EXTERNAL_GITHUB') return host === 'github.com';
+  if (source === 'EXTERNAL_JIRA') return JIRA_HOST.test(host);
+  return false;
+}
+
+/**
+ * Normalizes a title for exact/normalized duplicate detection (MW-021 approved
+ * start policy; no unverified arbitrary fuzzy threshold). Preserves Arabic and
+ * Latin letters and digits while collapsing case, punctuation, Arabic tatweel/
+ * diacritics, and whitespace.
+ */
 export function normalizeDuplicateTitle(title: string): string {
   return stripArabicDiacritics(title.normalize('NFKC'))
     .toLowerCase()
@@ -68,17 +92,21 @@ export function normalizeDuplicateTitle(title: string): string {
 
 export function computeTitleFingerprints(
   title: string,
-  commitmentKey: Buffer,
+  commitmentKey: Uint8Array,
 ): TitleFingerprints {
-  if (!Buffer.isBuffer(commitmentKey) || commitmentKey.length !== 32) {
+  if (
+    !(commitmentKey instanceof Uint8Array) ||
+    commitmentKey.byteLength !== 32
+  ) {
     throw new Error('duplicate-detection-key-invalid');
   }
+  const key = Buffer.from(commitmentKey);
   const trimmed = title.trim();
   const normalized = normalizeDuplicateTitle(trimmed) || trimmed.toLowerCase();
-  const exactFingerprint = createHmac('sha256', commitmentKey)
+  const exactFingerprint = createHmac('sha256', key)
     .update('meetwise-dup-exact-v1:' + trimmed)
     .digest('hex');
-  const normalizedFingerprint = createHmac('sha256', commitmentKey)
+  const normalizedFingerprint = createHmac('sha256', key)
     .update('meetwise-dup-norm-v1:' + normalized)
     .digest('hex');
   return Object.freeze({ exactFingerprint, normalizedFingerprint });
@@ -152,8 +180,10 @@ export function validateDuplicateDecisionInput(
         parsed.protocol !== 'https:' ||
         parsed.username !== '' ||
         parsed.password !== '' ||
+        parsed.port !== '' ||
         parsed.search !== '' ||
-        parsed.hash !== ''
+        parsed.hash !== '' ||
+        !isAllowedExternalHost(parsed.hostname, source)
       ) {
         return Object.freeze({ ok: false, reason: 'INVALID_EXTERNAL_URL' });
       }
@@ -169,8 +199,16 @@ export function validateDuplicateDecisionInput(
     if (source === 'INTERNAL' && externalUrl !== null) {
       return Object.freeze({ ok: false, reason: 'EXTERNAL_URL_UNEXPECTED' });
     }
-  } else if (externalUrl !== null) {
-    return Object.freeze({ ok: false, reason: 'EXTERNAL_URL_UNEXPECTED' });
+  } else {
+    if (candidateRef !== null) {
+      return Object.freeze({ ok: false, reason: 'CANDIDATE_REF_UNEXPECTED' });
+    }
+    if (externalUrl !== null) {
+      return Object.freeze({ ok: false, reason: 'EXTERNAL_URL_UNEXPECTED' });
+    }
+    if (source !== 'INTERNAL') {
+      return Object.freeze({ ok: false, reason: 'SOURCE_UNEXPECTED' });
+    }
   }
   return Object.freeze({
     ok: true,

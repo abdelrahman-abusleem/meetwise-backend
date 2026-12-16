@@ -104,6 +104,65 @@ test('validates duplicate decision inputs strictly (WARN & CONFIRM / LINK_EXISTI
   assert.equal(
     validateDuplicateDecisionInput({
       choice: 'CREATE_NEW',
+      candidateRef: 'PROJ-42',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateDuplicateDecisionInput({
+      choice: 'KEEP_INTERNAL',
+      source: 'EXTERNAL_JIRA',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateDuplicateDecisionInput({
+      choice: 'LINK_EXISTING',
+      candidateRef: 'PROJ-42',
+      source: 'EXTERNAL_JIRA',
+      externalUrl: 'https://127.0.0.1/browse/PROJ-42',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateDuplicateDecisionInput({
+      choice: 'LINK_EXISTING',
+      candidateRef: 'PROJ-42',
+      source: 'EXTERNAL_JIRA',
+      externalUrl: 'https://localhost/browse/PROJ-42',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateDuplicateDecisionInput({
+      choice: 'LINK_EXISTING',
+      candidateRef: 'PROJ-42',
+      source: 'EXTERNAL_JIRA',
+      externalUrl: 'https://evil.example/browse/PROJ-42',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateDuplicateDecisionInput({
+      choice: 'LINK_EXISTING',
+      candidateRef: 'org/repo#42',
+      source: 'EXTERNAL_GITHUB',
+      externalUrl: 'https://github.com/org/repo/issues/42',
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validateDuplicateDecisionInput({
+      choice: 'LINK_EXISTING',
+      candidateRef: 'org/repo#42',
+      source: 'EXTERNAL_GITHUB',
+      externalUrl: 'https://company.atlassian.net/browse/PROJ-42',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateDuplicateDecisionInput({
+      choice: 'CREATE_NEW',
       reason: 'bad\u0000reason',
     }).ok,
     false,

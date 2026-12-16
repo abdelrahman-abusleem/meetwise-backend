@@ -404,6 +404,14 @@ export class SpeakerIdentityService {
                 'Idempotency-Key already used for another speaker correction',
               );
             await this.assertSessionLive(tx, actor);
+            if (
+              !receipt.response ||
+              typeof receipt.response.id !== 'string' ||
+              !receipt.response.id.trim()
+            )
+              throw new ConflictException(
+                'Legacy correction receipt cannot be replayed',
+              );
             return receipt.response as unknown as SpeakerIdentityMappingView;
           }
 
@@ -580,8 +588,7 @@ export class SpeakerIdentityService {
         target.role === SystemRole.OWNER || target.role === SystemRole.MANAGER;
       const eligible =
         targetMemberships.length > 0 ||
-        targetAccess.length > 0 ||
-        (actorIsGlobal && targetIsGlobal);
+        (targetIsGlobal && (actorIsGlobal || targetAccess.length > 0));
       if (!eligible)
         throw new UnprocessableEntityException(
           'Target participant is not eligible',
@@ -671,6 +678,17 @@ export class SpeakerIdentityService {
       FOR SHARE
     `;
 
+    const isGlobal =
+      user.role === SystemRole.OWNER || user.role === SystemRole.MANAGER;
+    const isDeptAdmin = memberships.some((m) => m.role === 'ADMIN');
+    const isActiveMember =
+      meeting.departmentId === null || memberships.length > 0;
+    // Ignore stale meeting_access rows for revoked non-global department members.
+    const effectiveAccess =
+      meeting.departmentId === null || isGlobal || memberships.length > 0
+        ? access
+        : undefined;
+
     const visibilityDecision = this.visibility.evaluate(
       {
         systemRole: user.role,
@@ -683,12 +701,12 @@ export class SpeakerIdentityService {
                 role: m.role,
                 status: 'ACTIVE',
               })),
-        meetingAccess: access
+        meetingAccess: effectiveAccess
           ? [
               {
                 meetingId,
-                role: access.role,
-                canReadTranscript: access.canReadTranscript,
+                role: effectiveAccess.role,
+                canReadTranscript: effectiveAccess.canReadTranscript,
               },
             ]
           : [],
@@ -703,12 +721,6 @@ export class SpeakerIdentityService {
     );
     if (!visibilityDecision.allowed) throw new NotFoundException();
 
-    const isGlobal =
-      user.role === SystemRole.OWNER || user.role === SystemRole.MANAGER;
-    const isDeptAdmin = memberships.some((m) => m.role === 'ADMIN');
-    const isActiveMember =
-      meeting.departmentId === null || memberships.length > 0;
-
     if (purpose === 'VIEW_METADATA') {
       return { meeting, role: user.role };
     }
@@ -719,7 +731,7 @@ export class SpeakerIdentityService {
           (isDeptAdmin ||
             (isActiveMember &&
               (meeting.meetingAdminId === actor.id ||
-                access?.role === 'MEETING_ADMIN'))));
+                effectiveAccess?.role === 'MEETING_ADMIN'))));
       if (!canManage)
         throw new ForbiddenException(
           'Managing meeting participants requires meeting management authority',
@@ -731,15 +743,15 @@ export class SpeakerIdentityService {
     // current can_read_transcript=true plus active department membership or global
     // system role when assigned. Administrative status alone NEVER grants access.
     const hasTranscriptGrant =
-      Boolean(access?.canReadTranscript) &&
+      Boolean(effectiveAccess?.canReadTranscript) &&
       (meeting.departmentId === null || isActiveMember || isGlobal);
     if (!hasTranscriptGrant) throw new NotFoundException();
 
     if (purpose === 'CORRECT_SPEAKER') {
       const canCorrect =
-        access?.role === 'REVIEWER' ||
-        access?.role === 'APPROVER' ||
-        access?.role === 'MEETING_ADMIN' ||
+        effectiveAccess?.role === 'REVIEWER' ||
+        effectiveAccess?.role === 'APPROVER' ||
+        effectiveAccess?.role === 'MEETING_ADMIN' ||
         meeting.meetingAdminId === actor.id ||
         isGlobal ||
         (meeting.kind !== 'GENERAL' && isDeptAdmin);

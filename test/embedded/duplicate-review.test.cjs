@@ -7,8 +7,14 @@ const { PGlite } = require('@electric-sql/pglite');
 const { Prisma } = require('@meetwise/infrastructure/database');
 const {
   PostgresDuplicateReviewStore,
-  hasUnresolvedDuplicateCandidates,
+  isDuplicateGateSatisfied,
 } = require('../../libs/meetings/src/infrastructure/analysis/postgres-duplicate-review.store.ts');
+const {
+  PostgresAnalysisSuccessSettlementStore,
+} = require('../../libs/meetings/src/infrastructure/analysis/postgres-analysis-success-settlement.store.ts');
+const {
+  ProtectedReviewEdit,
+} = require('../../libs/meetings/src/infrastructure/analysis/protected-review-edit.ts');
 const {
   PostgresReviewContentPolicy,
   PostgresBulkReviewScope,
@@ -242,13 +248,13 @@ test('MW-021 duplicate review: TM-22 visibility isolation, approval gating, acto
     );
     assert.equal(secretCheck.candidateCount, 0);
     assert.equal(secretCheck.candidates.length, 0);
-    const unresolvedForHidden = await hasUnresolvedDuplicateCandidates(
+    const gateForHidden = await isDuplicateGateSatisfied(
       prisma,
       itemMatchingPrivateOnly.itemId,
       0,
-      { actorId: approver.actorId },
+      { actorId: approver.actorId, requestedApprovalChoice: 'CREATE_NEW' },
     );
-    assert.equal(unresolvedForHidden, false);
+    assert.equal(gateForHidden, true);
 
     // TM-22: Attempting to probe/link the hidden PRIVATE item UUID directly MUST fail!
     await assert.rejects(
@@ -348,6 +354,7 @@ test('MW-021 duplicate review: TM-22 visibility isolation, approval gating, acto
         actorId: approver.actorId,
         itemId: itemA.itemId,
         expectedVersion: 0,
+        choice: 'CREATE_NEW',
       }),
       false,
     );
@@ -401,6 +408,7 @@ test('MW-021 duplicate review: TM-22 visibility isolation, approval gating, acto
         actorId: approver.actorId,
         itemId: itemA.itemId,
         expectedVersion: 0,
+        choice: 'CREATE_NEW',
       }),
       true,
     );
@@ -415,6 +423,135 @@ test('MW-021 duplicate review: TM-22 visibility isolation, approval gating, acto
       }),
       true,
     );
+
+    // Stale expectedVersion MUST throw duplicate-review-stale-version (412)!
+    await assert.rejects(
+      store.decideDuplicate(
+        approver,
+        itemB.itemId,
+        1,
+        { choice: 'KEEP_INTERNAL', reason: 'Wrong version' },
+        digest('stale-version-key'),
+      ),
+      /duplicate-review-stale-version/,
+    );
+
+    // Decision-choice vs approval-choice enforcement:
+    // Recording KEEP_INTERNAL allows KEEP_INTERNAL & bulk, but BLOCKS CREATE_NEW!
+    const itemKeepOnly = await seedMeetingWithItem({
+      visibility: 'PRIVATE',
+      adminId: approver.actorId,
+      accessList: [
+        { userId: approver.actorId, role: 'APPROVER', canReadTranscript: true },
+      ],
+      title: 'تحديث خدمة auth api ربع رابع',
+    });
+    await store.decideDuplicate(
+      approver,
+      itemKeepOnly.itemId,
+      0,
+      { choice: 'KEEP_INTERNAL', reason: 'Keep internal only' },
+      digest('keep-only-key'),
+    );
+    assert.equal(
+      await reviewPolicy.duplicateComplete(prisma, {
+        actorId: approver.actorId,
+        itemId: itemKeepOnly.itemId,
+        expectedVersion: 0,
+        choice: 'KEEP_INTERNAL',
+      }),
+      true,
+    );
+    assert.equal(
+      await reviewPolicy.duplicateComplete(prisma, {
+        actorId: approver.actorId,
+        itemId: itemKeepOnly.itemId,
+        expectedVersion: 0,
+        choice: 'CREATE_NEW',
+      }),
+      false,
+    );
+
+    // Recording LINK_EXISTING duplicate decision BLOCKS both KEEP_INTERNAL & CREATE_NEW & bulk!
+    const itemLinkDecided = await seedMeetingWithItem({
+      visibility: 'DEPARTMENT',
+      adminId: approver.actorId,
+      accessList: [
+        { userId: approver.actorId, role: 'APPROVER', canReadTranscript: true },
+        { userId: reviewer.actorId, role: 'REVIEWER', canReadTranscript: true },
+      ],
+      title: 'تحديث خدمة auth api ربع رابع',
+    });
+    // Cursor pagination check: itemLinkDecided matches deptVisible, itemA, itemB, itemKeepOnly (visible to approver)
+    const page1 = await store.listScopedCandidates(
+      approver,
+      itemLinkDecided.itemId,
+      { limit: '1' },
+    );
+    assert.equal(page1.candidates.length, 1);
+    assert.ok(page1.nextCursor);
+    const page2 = await store.listScopedCandidates(
+      approver,
+      itemLinkDecided.itemId,
+      { limit: '1', cursor: page1.nextCursor },
+    );
+    assert.equal(page2.candidates.length, 1);
+    assert.notEqual(page2.candidates[0].id, page1.candidates[0].id);
+
+    // Link itemLinkDecided to approver's PRIVATE itemKeepOnly (reviewer CANNOT see itemKeepOnly!)
+    await store.decideDuplicate(
+      approver,
+      itemLinkDecided.itemId,
+      0,
+      {
+        choice: 'LINK_EXISTING',
+        source: 'INTERNAL',
+        candidateRef: itemKeepOnly.itemId,
+        reason: 'Links to private item',
+      },
+      digest('link-private-decision'),
+    );
+    assert.equal(
+      await reviewPolicy.duplicateComplete(prisma, {
+        actorId: approver.actorId,
+        itemId: itemLinkDecided.itemId,
+        expectedVersion: 0,
+        choice: 'CREATE_NEW',
+      }),
+      false,
+    );
+    assert.equal(
+      await reviewPolicy.duplicateComplete(prisma, {
+        actorId: approver.actorId,
+        itemId: itemLinkDecided.itemId,
+        expectedVersion: 0,
+        choice: 'KEEP_INTERNAL',
+      }),
+      false,
+    );
+    assert.equal(
+      await bulkScope.duplicateReady(prisma, {
+        actorId: approver.actorId,
+        familyId: approver.familyId,
+        tokenVersion: approver.tokenVersion,
+        meetingId: itemLinkDecided.meetingId,
+        itemId: itemLinkDecided.itemId,
+        expectedVersion: 0,
+      }),
+      false,
+    );
+    // TM-22: Reviewer who cannot see private itemKeepOnly gets candidateRef redacted to null!
+    const reviewerRedacted = await store.listScopedCandidates(
+      reviewer,
+      itemLinkDecided.itemId,
+    );
+    assert.equal(reviewerRedacted.decision.choice, 'LINK_EXISTING');
+    assert.equal(reviewerRedacted.decision.candidateRef, null);
+    const approverUnredacted = await store.listScopedCandidates(
+      approver,
+      itemLinkDecided.itemId,
+    );
+    assert.equal(approverUnredacted.decision.candidateRef, itemKeepOnly.itemId);
 
     // LINK_EXISTING approval on itemB creates approval + snapshot + duplicate_decision + external_reference
     // and ZERO rows in executions!
@@ -493,6 +630,369 @@ test('MW-021 duplicate review: TM-22 visibility isolation, approval gating, acto
     await assert.rejects(
       db.query('DELETE FROM external_references'),
       /immutable/,
+    );
+
+    // Real settlement-time automatic indexing (NO manual indexAndScanItem!):
+    const settledMeetingId = randomUUID();
+    const settledBotSessionId = randomUUID();
+    const settledEventId = randomUUID();
+    const settledSegId = randomUUID();
+    const settledTranscriptId = randomUUID();
+    const settledRunId = randomUUID();
+    const settledAttemptId = randomUUID();
+    const settledTitleRef = randomUUID();
+    const settledBodyRef = randomUUID();
+    const settledQuoteRef = randomUUID();
+    const settledSnapHash = digest('settled-snap');
+    const settledInFp = digest('settled-input');
+    await db.transaction(async (tx) => {
+      await tx.exec('SET CONSTRAINTS ALL DEFERRED');
+      await tx.query(
+        "INSERT INTO meetings(id,kind,department_id,visibility,title,created_by_id,meeting_admin_id,lifecycle,schedule_version) VALUES($1,'TECH',$2,'DEPARTMENT','Auto-Indexed Meeting',$3,$3,'ENDED',1)",
+        [settledMeetingId, techDeptId, approver.actorId],
+      );
+      await tx.query(
+        "INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES($1,$2,'APPROVER',true),($1,$3,'REVIEWER',true)",
+        [settledMeetingId, approver.actorId, reviewer.actorId],
+      );
+      await tx.query(
+        'INSERT INTO bot_sessions(id,meeting_id,schedule_version) VALUES($1,$2,1)',
+        [settledBotSessionId, settledMeetingId],
+      );
+      await tx.query(
+        "INSERT INTO transcript_inbox(id,meeting_id,bot_session_id,provider,provider_event_id,verified_at,verifier_version,encrypted_event) VALUES($1,$2,$3,'vexa',$4,now(),'v1','{}'::jsonb)",
+        [settledEventId, settledMeetingId, settledBotSessionId, settledEventId],
+      );
+      await tx.query(
+        "INSERT INTO transcripts(id,meeting_id,bot_session_id,revision,state,is_partial,snapshot_hash) VALUES($1,$2,$3,1,'COMPLETE',false,$4)",
+        [settledTranscriptId, settledMeetingId, settledBotSessionId, settledSnapHash],
+      );
+      await tx.query(
+        'INSERT INTO transcript_segments(id,meeting_id,bot_session_id,event_id,ordinal,start_ms,end_ms,content_hash,dedupe_hash) VALUES($1,$2,$3,$4,0,0,1000,$5,$6)',
+        [
+          settledSegId,
+          settledMeetingId,
+          settledBotSessionId,
+          settledEventId,
+          digest('sc-' + settledSegId),
+          digest('sd-' + settledSegId),
+        ],
+      );
+      await tx.query(
+        'INSERT INTO transcript_revision_segments(transcript_id,meeting_id,segment_id,ordinal) VALUES($1,$2,$3,0)',
+        [settledTranscriptId, settledMeetingId, settledSegId],
+      );
+      await tx.query(
+        "INSERT INTO analysis_runs(id,meeting_id,transcript_id,transcript_revision,transcript_snapshot_hash,model_id,template_version,prompt_version,schema_version,analysis_language,input_fingerprint,state,version,attempt_id,leased_until) VALUES($1,$2,$3,1,$4,'gemini-2.5-pro','v1','v1','v1','en',$5,'RUNNING',1,$6,now()+interval '5 minutes')",
+        [
+          settledRunId,
+          settledMeetingId,
+          settledTranscriptId,
+          settledSnapHash,
+          settledInFp,
+          settledAttemptId,
+        ],
+      );
+    });
+    const settlementStore = new PostgresAnalysisSuccessSettlementStore(
+      prisma,
+      {
+        resolve: async (_tx, id) => ({
+          ...id,
+          outcome: 'VALIDATED',
+          schemaValidated: true,
+          repairPhaseConcluded: true,
+          items: [
+            {
+              kind: 'ACTION_ITEM',
+              titleRef: settledTitleRef,
+              bodyRef: settledBodyRef,
+              schemaValidated: true,
+              evidence: [
+                { segmentId: settledSegId, quoteRef: settledQuoteRef, verified: true },
+              ],
+            },
+          ],
+        }),
+      },
+      async (tx, settled) => {
+        await store.indexAndScanItem(tx, {
+          itemId: settled.itemId,
+          meetingId: settled.meetingId,
+          departmentId: techDeptId,
+          kind: settled.kind,
+          itemVersion: settled.itemVersion,
+          title: 'تَحديث خدمة Auth API — ربع رابع!',
+        });
+      },
+    );
+    const settledRes = await settlementStore.settleRun({
+      runId: settledRunId,
+      attemptId: settledAttemptId,
+      expectedVersion: 1,
+      outcome: 'VALIDATED',
+    });
+    assert.equal(settledRes.settled, true);
+    const settledItemId = (
+      await db.query('SELECT id FROM analysis_items WHERE run_id = $1', [
+        settledRunId,
+      ])
+    ).rows[0].id;
+    const autoListed = await store.listScopedCandidates(
+      approver,
+      settledItemId,
+    );
+    assert.ok(
+      autoListed.candidates.some((c) => c.candidateRef === deptVisible.itemId),
+      'Settlement hook must automatically index fingerprints and duplicate candidates',
+    );
+
+    // ProtectedReviewEdit re-indexes at item_version = 1 and invalidates stale v0 decisions!
+    const reviewEdit = new ProtectedReviewEdit(
+      prisma,
+      {
+        load: async (_read, meetingId, itemId) => ({
+          itemId,
+          runId: settledRunId,
+          version: 0,
+          kind: 'ACTION_ITEM',
+          status: 'PENDING',
+          titleRef: settledTitleRef,
+          bodyRef: settledBodyRef,
+          originalTitleRef: settledTitleRef,
+          originalBodyRef: settledBodyRef,
+          title: 'Old Title',
+          body: 'Old Body',
+          evidence: [{ segmentId: settledSegId, quote: 'quote' }],
+          fingerprint: digest('fp-edit-' + itemId),
+        }),
+      },
+      {
+        seal: (snapshot) => ({ sealed: snapshot }),
+        open: (ct) => ct.sealed,
+      },
+      reviewPolicy,
+      { validate: async () => true },
+      30000,
+      async (tx, revised) => {
+        await store.indexAndScanItem(tx, {
+          ...revised,
+          departmentId: techDeptId,
+        });
+      },
+    );
+    await reviewEdit.edit({
+      actorId: reviewer.actorId,
+      familyId: reviewer.familyId,
+      tokenVersion: reviewer.tokenVersion,
+      meetingId: settledMeetingId,
+      itemId: settledItemId,
+      expectedVersion: 0,
+      title: 'تحديث خدمة auth api ربع رابع',
+      body: 'Revised action item body',
+    });
+    const afterEditV1 = await store.listScopedCandidates(
+      approver,
+      settledItemId,
+    );
+    assert.equal(afterEditV1.itemVersion, 1);
+    assert.ok(
+      afterEditV1.candidates.some((c) => c.candidateRef === deptVisible.itemId),
+      'ProtectedReviewEdit hook must automatically re-index fingerprints and candidates at item_version = 1',
+    );
+
+    // Rejecting deptVisible (with paired review_rejections row) immediately excludes it!
+    await db.transaction(async (tx) => {
+      await tx.query(
+        "UPDATE analysis_items SET status = 'REJECTED' WHERE id = $1",
+        [deptVisible.itemId],
+      );
+      await tx.query(
+        'INSERT INTO review_rejections(id,item_id,item_version,actor_id,reason_ref) VALUES($1,$2,0,$3,$4)',
+        [randomUUID(), deptVisible.itemId, secretOwner.actorId, randomUUID()],
+      );
+    });
+    const afterReject = await store.listScopedCandidates(
+      approver,
+      settledItemId,
+    );
+    assert.equal(
+      afterReject.candidates.some((c) => c.candidateRef === deptVisible.itemId),
+      false,
+      'REJECTED candidate items must be excluded from candidate listing',
+    );
+
+    // GENERAL meeting blocks EXTERNAL_JIRA / EXTERNAL_GITHUB sources!
+    const generalMeetingId = randomUUID();
+    const generalBotId = randomUUID();
+    const generalEvId = randomUUID();
+    const generalSegId = randomUUID();
+    const generalTrId = randomUUID();
+    const generalRunId = randomUUID();
+    const generalItemId = randomUUID();
+    const generalSnap = digest('gen-snap');
+    await db.transaction(async (tx) => {
+      await tx.exec('SET CONSTRAINTS ALL DEFERRED');
+      await tx.query(
+        "INSERT INTO meetings(id,kind,department_id,visibility,title,created_by_id,meeting_admin_id,lifecycle,schedule_version) VALUES($1,'GENERAL',NULL,'PRIVATE','General meeting',$2,$2,'ENDED',1)",
+        [generalMeetingId, approver.actorId],
+      );
+      await tx.query(
+        "INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES($1,$2,'APPROVER',true)",
+        [generalMeetingId, approver.actorId],
+      );
+      await tx.query(
+        'INSERT INTO bot_sessions(id,meeting_id,schedule_version) VALUES($1,$2,1)',
+        [generalBotId, generalMeetingId],
+      );
+      await tx.query(
+        "INSERT INTO transcript_inbox(id,meeting_id,bot_session_id,provider,provider_event_id,verified_at,verifier_version,encrypted_event) VALUES($1,$2,$3,'vexa',$4,now(),'v1','{}'::jsonb)",
+        [generalEvId, generalMeetingId, generalBotId, generalEvId],
+      );
+      await tx.query(
+        "INSERT INTO transcripts(id,meeting_id,bot_session_id,revision,state,is_partial,snapshot_hash) VALUES($1,$2,$3,1,'COMPLETE',false,$4)",
+        [generalTrId, generalMeetingId, generalBotId, generalSnap],
+      );
+      await tx.query(
+        'INSERT INTO transcript_segments(id,meeting_id,bot_session_id,event_id,ordinal,start_ms,end_ms,content_hash,dedupe_hash) VALUES($1,$2,$3,$4,0,0,1000,$5,$6)',
+        [
+          generalSegId,
+          generalMeetingId,
+          generalBotId,
+          generalEvId,
+          digest('gc-' + generalSegId),
+          digest('gd-' + generalSegId),
+        ],
+      );
+      await tx.query(
+        'INSERT INTO transcript_revision_segments(transcript_id,meeting_id,segment_id,ordinal) VALUES($1,$2,$3,0)',
+        [generalTrId, generalMeetingId, generalSegId],
+      );
+      await tx.query(
+        "INSERT INTO analysis_runs(id,meeting_id,transcript_id,transcript_revision,transcript_snapshot_hash,model_id,template_version,prompt_version,schema_version,analysis_language,input_fingerprint,state) VALUES($1,$2,$3,1,$4,'gemini-2.5-pro','v1','v1','v1','en',$5,'VALIDATED')",
+        [generalRunId, generalMeetingId, generalTrId, generalSnap, digest('gen-in')],
+      );
+      await tx.query(
+        "INSERT INTO analysis_items(id,run_id,meeting_id,transcript_id,kind,title_encrypted_ref,body_encrypted_ref,item_version,schema_fields_validated,status) VALUES($1,$2,$3,$4,'ACTION_ITEM',$5,$6,0,true,'PENDING')",
+        [generalItemId, generalRunId, generalMeetingId, generalTrId, randomUUID(), randomUUID()],
+      );
+    });
+    await assert.rejects(
+      store.decideDuplicate(
+        approver,
+        generalItemId,
+        0,
+        {
+          choice: 'LINK_EXISTING',
+          source: 'EXTERNAL_JIRA',
+          candidateRef: 'PROJ-77',
+          externalUrl: 'https://company.atlassian.net/browse/PROJ-77',
+        },
+        digest('general-ext-key'),
+      ),
+      /duplicate-review-invalid/,
+    );
+
+    // Revoking can_approve_meetings DENIES writes; revoking department membership DENIES reads!
+    await db.query(
+      'UPDATE department_memberships SET can_approve_meetings = false WHERE department_id = $1 AND user_id = $2',
+      [techDeptId, approver.actorId],
+    );
+    await assert.rejects(
+      store.decideDuplicate(
+        approver,
+        settledItemId,
+        1,
+        { choice: 'CREATE_NEW', reason: 'Eligibility revoked' },
+        digest('no-elig-key'),
+      ),
+      /duplicate-review-not-authorized/,
+    );
+    await db.query(
+      'UPDATE department_memberships SET revoked_at = now() WHERE department_id = $1 AND user_id = $2',
+      [techDeptId, approver.actorId],
+    );
+    assert.equal(
+      await store.listScopedCandidates(approver, settledItemId),
+      null,
+      'Revoked department member must not list duplicate candidates',
+    );
+    // Restore approver membership to test CANCELLED / DISABLED 409 conflict checks.
+    await db.query(
+      'UPDATE department_memberships SET revoked_at = NULL, can_approve_meetings = true WHERE department_id = $1 AND user_id = $2',
+      [techDeptId, approver.actorId],
+    );
+    await db.query("UPDATE meetings SET lifecycle = 'CANCELLED' WHERE id = $1", [
+      settledMeetingId,
+    ]);
+    await assert.rejects(
+      store.decideDuplicate(
+        approver,
+        settledItemId,
+        1,
+        { choice: 'CREATE_NEW', reason: 'Cancelled meeting' },
+        digest('cancelled-key'),
+      ),
+      /duplicate-review-conflict/,
+    );
+    await db.query("UPDATE meetings SET lifecycle = 'ENDED' WHERE id = $1", [
+      settledMeetingId,
+    ]);
+    await db.query("UPDATE departments SET status = 'DISABLED' WHERE id = $1", [
+      techDeptId,
+    ]);
+    await assert.rejects(
+      store.decideDuplicate(
+        approver,
+        settledItemId,
+        1,
+        { choice: 'CREATE_NEW', reason: 'Disabled department' },
+        digest('disabled-dept-key'),
+      ),
+      /duplicate-review-conflict/,
+    );
+    await db.query("UPDATE departments SET status = 'ACTIVE' WHERE id = $1", [
+      techDeptId,
+    ]);
+
+    // DB deferred constraint trigger rejects bare LINK_EXISTING approval_decisions without external_references!
+    const revisedRefs = (
+      await db.query(
+        'SELECT body_encrypted_ref AS "b" FROM analysis_items WHERE id = $1',
+        [settledItemId],
+      )
+    ).rows[0];
+    await assert.rejects(
+      db.transaction(async (tx) => {
+        const fakeApprovalId = randomUUID();
+        const fakeSnapId = randomUUID();
+        await tx.query(
+          "INSERT INTO approval_decisions(id,item_id,approved_item_version,reviewer_id,approver_id,decision,duplicate_decision,request_hash,request_digest) VALUES($1,$2,1,$3,$4,'APPROVED','LINK_EXISTING',$5,$6)",
+          [
+            fakeApprovalId,
+            settledItemId,
+            reviewer.actorId,
+            approver.actorId,
+            digest('bare-idem'),
+            digest('bare-req'),
+          ],
+        );
+        await tx.query(
+          'INSERT INTO approved_payload_snapshots(id,approval_decision_id,item_id,approved_revision,body_encrypted_ref,fingerprint) VALUES($1,$2,$3,1,$4,$5)',
+          [
+            fakeSnapId,
+            fakeApprovalId,
+            settledItemId,
+            revisedRefs.b,
+            digest('bare-snap'),
+          ],
+        );
+        await tx.query(
+          "UPDATE analysis_items SET status = 'APPROVED' WHERE id = $1",
+          [settledItemId],
+        );
+      }),
+      /LINK_EXISTING/,
     );
   } finally {
     await db.close();

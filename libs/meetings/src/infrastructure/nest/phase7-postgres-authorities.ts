@@ -4,7 +4,7 @@ import {
   PostgresReviewAuthorityStore,
   type ReviewAuthorityContext,
 } from '../analysis/postgres-review-authority.store';
-import { hasUnresolvedDuplicateCandidates } from '../analysis/postgres-duplicate-review.store';
+import { isDuplicateGateSatisfied } from '../analysis/postgres-duplicate-index.store';
 import type {
   ProtectedReviewItem,
   ReviewContentPolicy,
@@ -218,20 +218,23 @@ export class PostgresReviewContentPolicy implements ReviewContentPolicy {
     const itemId = record.itemId;
     const expectedVersion = record.expectedVersion;
     const actorId = record.actorId;
+    const choice = record.choice;
     if (
       typeof itemId !== 'string' ||
       typeof actorId !== 'string' ||
       typeof expectedVersion !== 'number' ||
       !Number.isSafeInteger(expectedVersion) ||
-      expectedVersion < 0
+      expectedVersion < 0 ||
+      (choice !== 'KEEP_INTERNAL' && choice !== 'CREATE_NEW')
     )
       return false;
-    return !(await hasUnresolvedDuplicateCandidates(
+    return isDuplicateGateSatisfied(
       read,
       itemId,
       expectedVersion,
       { actorId },
-    ));
+      choice,
+    );
   }
 }
 
@@ -308,12 +311,13 @@ export class PostgresBulkReviewScope implements BulkReviewScope {
       readonly expectedVersion: number;
     },
   ): Promise<boolean> {
-    return !(await hasUnresolvedDuplicateCandidates(
+    return isDuplicateGateSatisfied(
       read,
       item.itemId,
       item.expectedVersion,
       { actorId: item.actorId },
-    ));
+      'KEEP_INTERNAL',
+    );
   }
 }
 

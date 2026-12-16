@@ -98,6 +98,7 @@ export class ChunkedAnalysisRuntime {
     this.success = new PostgresAnalysisSuccessSettlementStore(
       bindings.runner,
       output,
+      bindings.onItemSettled,
     );
     this.failure = new PostgresProtectedFailureCompletion(
       bindings.runner,
@@ -324,6 +325,7 @@ export class ChunkedAnalysisRuntime {
         const settled = await new PostgresAnalysisSuccessSettlementStore(
           scoped,
           output,
+          this.bindings.onItemSettled,
         ).settleRun({ ...child, outcome });
         if (!settled.settled) throw new Error(INVALID);
         await tx.$executeRaw`INSERT INTO analysis_chunk_review_batches(parent_run_id,ordinal,child_run_id,content_hash)

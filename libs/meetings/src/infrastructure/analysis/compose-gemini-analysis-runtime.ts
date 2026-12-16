@@ -22,6 +22,7 @@ import {
   ChunkedAnalysisRuntime,
   type ChunkedAnalysisConfig,
 } from './chunked-analysis-runtime';
+import { PostgresDuplicateIndexStore } from './postgres-duplicate-index.store';
 
 type Read = Pick<AnalysisRunSqlClient, '$queryRaw'>;
 export interface AnalysisSourceAuthority {
@@ -45,6 +46,7 @@ export interface GeminiAnalysisRuntimeConfig {
   readonly analysisLanguage: string;
   readonly maxTextBytes: number;
   readonly leaseSeconds: number;
+  readonly commitmentKey?: Uint8Array;
 }
 
 const INVALID = 'gemini-analysis-runtime-config-invalid';
@@ -144,10 +146,40 @@ export function composeGeminiAnalysisRuntime(
     readSource: (read, identity) =>
       readSource(read, pinFor(identity), 'SETTLE'),
   });
+  const duplicateIndex = config.commitmentKey
+    ? new PostgresDuplicateIndexStore(config.commitmentKey)
+    : null;
   const analysisExecution: AnalysisExecutionBindings = {
     runner: config.runner,
     leaseSeconds: config.leaseSeconds,
     failureEnvelope: config.failureEnvelope,
+    ...(duplicateIndex
+      ? {
+          onItemSettled: async (tx, settled) => {
+            const title = await content.open(tx, {
+              runId: settled.runId,
+              attemptId: settled.attemptId,
+              expectedVersion: settled.expectedVersion,
+              contentRef: settled.titleRef,
+              purpose: 'TITLE',
+            });
+            if (!title) return;
+            const rows = (await tx.$queryRaw`
+              SELECT department_id AS "departmentId"
+              FROM meetings WHERE id = ${settled.meetingId}::uuid
+            `) as { departmentId: string | null }[];
+            const departmentId = rows[0]?.departmentId ?? null;
+            await duplicateIndex.indexAndScanItem(tx, {
+              itemId: settled.itemId,
+              meetingId: settled.meetingId,
+              departmentId,
+              kind: settled.kind,
+              itemVersion: settled.itemVersion,
+              title,
+            });
+          },
+        }
+      : {}),
     admission: {
       async prepare(read, identity) {
         if (

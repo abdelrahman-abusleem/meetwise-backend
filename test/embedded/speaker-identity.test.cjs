@@ -404,10 +404,40 @@ test('MW-017 speaker identity: ingestion, trust gating, security matrix, human o
     await assert.rejects(service.listSpeakers(techOutsider, meetingId), {
       status: 404,
     });
-    // Revoked department member with stale meeting_access row gets 404.
+    // Revoked department member with stale meeting_access row gets 404 on ALL endpoints
+    // and 422 if targeted for internal participant registration!
+    await assert.rejects(service.listParticipants(revokedMember, meetingId), {
+      status: 404,
+    });
+    await assert.rejects(
+      service.addParticipant(revokedMember, meetingId, {
+        internal: false,
+        displayName: 'Revoked Attempt',
+      }),
+      { status: 404 },
+    );
     await assert.rejects(service.listSpeakers(revokedMember, meetingId), {
       status: 404,
     });
+    await assert.rejects(
+      service.addParticipant(manager, meetingId, {
+        internal: true,
+        userId: revokedMember.id,
+      }),
+      { status: 422 },
+    );
+    // Cursor pagination on listSpeakers.
+    const spPage1 = await service.listSpeakers(reviewer, meetingId, '2');
+    assert.equal(spPage1.items.length, 2);
+    assert.ok(spPage1.nextCursor);
+    const spPage2 = await service.listSpeakers(
+      reviewer,
+      meetingId,
+      '2',
+      spPage1.nextCursor,
+    );
+    assert.equal(spPage2.items.length, 2);
+    assert.notEqual(spPage1.items[0].id, spPage2.items[0].id);
     // P1-5: Explicitly assigned global OWNER with can_read_transcript=true SUCCEEDS!
     const ownerSpeakers = await service.listSpeakers(assignedOwner, meetingId);
     assert.equal(ownerSpeakers.items.length, 5);
