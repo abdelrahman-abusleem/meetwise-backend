@@ -177,7 +177,11 @@ export class CancellationDecisionService {
           await this.assertSessionLive(tx, actor);
           return result;
         },
-        { timeout: 10000, maxWait: 5000 },
+        {
+          timeout: 10000,
+          maxWait: 5000,
+          isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+        },
       );
     } catch (error) {
       if (

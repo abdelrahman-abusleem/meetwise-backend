@@ -1,3 +1,4 @@
+import { assertNoVexaDispatch } from './vexa-dispatch-guard';
 import { ConflictException, Injectable } from '@nestjs/common';
 import { Prisma } from '@meetwise/infrastructure/database';
 import { randomUUID } from 'node:crypto';
@@ -56,6 +57,7 @@ export class CancellationDecisionStore {
     meeting: { version: number; scheduleVersion: number; lifecycle: string },
   ) {
     if (status === 'APPROVED') {
+      await assertNoVexaDispatch(tx, request.meetingId);
       const updated = await tx.$executeRaw`
         UPDATE meetings SET lifecycle='CANCELLED',version=version+1,schedule_version=schedule_version+1
         WHERE id=${request.meetingId}::uuid AND version=${meeting.version} AND schedule_version=${meeting.scheduleVersion} AND lifecycle=${meeting.lifecycle}`;

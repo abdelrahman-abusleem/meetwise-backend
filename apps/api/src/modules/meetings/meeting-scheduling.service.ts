@@ -1,3 +1,4 @@
+import { assertNoVexaDispatch } from './vexa-dispatch-guard';
 import {
   BadRequestException,
   ConflictException,
@@ -218,14 +219,7 @@ export class MeetingSchedulingService {
           });
           if (!transition.ok || transition.to !== 'SCHEDULED')
             throw new ConflictException('Meeting is not schedulable');
-          // A provider request may already have reached the network. A new
-          // schedule must not silently abandon an unresolved capture.
-          const capture = await tx.$queryRaw<{ id: string }[]>`
-            SELECT bot_session_id AS id FROM vexa_capture_dispatches
-            WHERE meeting_id=${meetingId}::uuid LIMIT 1 FOR SHARE
-          `;
-          if (capture.length)
-            throw new ConflictException('Capture coordination required');
+          await assertNoVexaDispatch(tx, meetingId);
           const nextVersion = meeting.version + 1;
           const nextScheduleVersion = meeting.scheduleVersion + 1;
           const changed = await tx.$executeRaw`
@@ -257,7 +251,11 @@ export class MeetingSchedulingService {
             scheduledAt,
           });
         },
-        { timeout: 10000, maxWait: 5000 },
+        {
+          timeout: 10000,
+          maxWait: 5000,
+          isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+        },
       );
     } catch (error) {
       if (
