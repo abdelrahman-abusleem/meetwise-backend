@@ -317,4 +317,14 @@ export class PostgresVexaCaptureRuntime {
   readCompletedCandidate(session: VexaBoundSession) {
     return this.gateway.readCompletedCandidate(session);
   }
+
+  stop(target: Readonly<{ nativeMeetingId: string }>) {
+    return this.gateway.stop(target);
+  }
+
+  reconcileUnknown(
+    target: Readonly<{ nativeMeetingId: string; claimedAt: Date }>,
+  ) {
+    return this.gateway.reconcileUnknown(target);
+  }
 }

@@ -293,9 +293,10 @@ describe('Vexa capture admission with owned PostgreSQL', () => {
           ),
         ).rejects.toThrow('Capture coordination required');
         releaseFetch();
-        await expect(inflightStart).resolves.toEqual({
+        await expect(inflightStart).resolves.toMatchObject({
           kind: 'ACCEPTED',
-          providerMeetingId: expect.any(Number) as number,
+          session: { providerMeetingId: expect.any(Number) as number },
+          observation: 'ADMITTED',
         });
         // BOUND also fences both mutations.
         await expect(

@@ -30,6 +30,11 @@ import {
   NotificationDeliveryQueueModule,
   type NotificationDeliveryQueueConfig,
 } from '../../../../libs/meetings/src/infrastructure/nest/notification-delivery-queue.module';
+import { PostgresVexaCapturePolicy } from '../../../../libs/meetings/src/infrastructure/capture/postgres-vexa-capture-policy';
+import { PostgresVexaCaptureRuntime } from '../../../../libs/meetings/src/infrastructure/capture/postgres-vexa-capture-runtime';
+import { VexaCompletedCaptureImporter } from '../../../../libs/meetings/src/infrastructure/capture/vexa-completed-capture-importer';
+import type { VexaCompletedCaptureBindings } from '../../../../libs/meetings/src/infrastructure/nest/vexa-completed-capture.module';
+import type { VexaCaptureWorkerBindings } from '../../../../libs/meetings/src/infrastructure/nest/vexa-capture-worker.module';
 
 type NotificationQueueOptions = Parameters<
   typeof NotificationDeliveryQueueModule.registerAsync
@@ -151,9 +156,92 @@ function transcriptEncryption(config: Phase7RuntimeConfig): TranscriptEnvelope {
   return new TranscriptEnvelope(keys);
 }
 
-// Outbox publication is intentionally not bound here: publishing into a
-// queue without a consumer would mark events dispatched and silently drop
-// them. Live capture composition is blocked on the owner decision MW-032.
+export interface WorkerVexaFactories {
+  readonly captureLifecycle: WorkerBindingFactory<VexaCaptureWorkerBindings>;
+  readonly completedImport: WorkerBindingFactory<VexaCompletedCaptureBindings>;
+}
+
+export function buildWorkerVexaFactories(
+  config: Phase7RuntimeConfig,
+  transport: typeof fetch = fetch,
+): WorkerVexaFactories | null {
+  const vexa = config.secrets.vexa;
+  if (!vexa) return null;
+  const database = {
+    imports: [DatabaseModule],
+    inject: [PrismaService],
+  };
+  const policy = new PostgresVexaCapturePolicy();
+  const buildRuntimes = (prisma: PrismaService) => {
+    const runner = createPrismaSqlRunner(prisma);
+    return {
+      runner,
+      entries: vexa.connections.map((conn) => ({
+        conn,
+        runtime: new PostgresVexaCaptureRuntime(
+          runner,
+          conn.connectionId,
+          {
+            baseUrl: conn.baseUrl,
+            botToken: conn.botToken,
+            transcriptToken: conn.transcriptToken,
+            botName: conn.botName,
+            timeoutMs: conn.timeoutMs,
+            maxResponseBytes: conn.maxResponseBytes,
+            maxSegments: conn.maxSegments,
+            maxTranscriptTextBytes: conn.maxTranscriptTextBytes,
+          },
+          policy,
+          transport,
+        ),
+      })),
+    };
+  };
+
+  return Object.freeze({
+    captureLifecycle: {
+      ...database,
+      useFactory: (prisma: PrismaService): VexaCaptureWorkerBindings => {
+        const { runner, entries } = buildRuntimes(prisma);
+        return {
+          runner,
+          defaultConnectionId: vexa.defaultConnectionId,
+          connections: entries.map(({ conn, runtime }) => ({
+            connectionId: conn.connectionId,
+            runtime,
+          })),
+          pageSize: config.vexaDispatch.pageSize,
+          intervalMs: config.vexaDispatch.intervalMs,
+        };
+      },
+    },
+    completedImport: {
+      ...database,
+      useFactory: (prisma: PrismaService): VexaCompletedCaptureBindings => {
+        const { runner, entries } = buildRuntimes(prisma);
+        const encryption = transcriptEncryption(config);
+        return {
+          runner,
+          connections: entries.map(({ conn, runtime }) => ({
+            connectionId: conn.connectionId,
+            importer: new VexaCompletedCaptureImporter(
+              prisma,
+              runtime,
+              encryption,
+              conn.connectionId,
+              policy,
+              config.secrets.commitmentKey,
+              conn.maxSegments,
+              conn.maxTranscriptTextBytes,
+            ),
+          })),
+          pageSize: config.vexaDispatch.pageSize,
+          intervalMs: config.vexaDispatch.intervalMs,
+        };
+      },
+    },
+  });
+}
 export function buildWorkerPhase7Factories(
   config: Phase7RuntimeConfig,
   transport: typeof fetch = fetch,

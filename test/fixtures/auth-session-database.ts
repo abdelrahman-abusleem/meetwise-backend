@@ -22,6 +22,8 @@ const baselineMigrations = [
 ];
 
 const historicalMigrationDigests: Record<string, string> = {
+  '20261212040000_vexa_capture_lifecycle':
+    'd380b7b81685fa6705a8e6e4c2da58c97c691c23fb028c91551eb6b9ca9cb7b9',
   '20261212030000_duplicate_review':
     'f8deef84bb699ce0dc74d2c0285befdf6f535abf85dab0a81e17ae5767d271d5',
   '20261212025000_speaker_identity_hardening':

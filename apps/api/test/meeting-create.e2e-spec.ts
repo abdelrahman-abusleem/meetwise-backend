@@ -363,7 +363,7 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
       'APPROVE',
     ).expect(404);
   });
-  it('cancellation decision fails closed for active capture and unsupported reassignment', async () => {
+  it('cancellation decision validates REASSIGN requirements and applies MW-043 stop semantics for IN_PROGRESS meetings', async () => {
     const cookies = await login(owner.email);
     const meeting = bodyOf(
       await create(cookies, {
@@ -374,14 +374,14 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
     const submitted = await cancelRequest(cookies, meeting.id).expect(201),
       id = (submitted.body as { id: string }).id;
     await db.$executeRaw`UPDATE meetings SET lifecycle='IN_PROGRESS' WHERE id=${meeting.id}::uuid`;
-    await decideCancellation(cookies, id, 'APPROVE').expect(409);
     await decideCancellation(cookies, id, 'REASSIGN').expect(422);
+    await decideCancellation(cookies, id, 'APPROVE').expect(200);
     expect(
       await db.$queryRaw`SELECT status,version FROM cancellation_requests WHERE id=${id}::uuid`,
-    ).toEqual([{ status: 'REQUESTED', version: 0 }]);
+    ).toEqual([{ status: 'APPROVED', version: 1 }]);
     expect(
       await db.$queryRaw`SELECT lifecycle,version FROM meetings WHERE id=${meeting.id}::uuid`,
-    ).toEqual([{ lifecycle: 'IN_PROGRESS', version: 0 }]);
+    ).toEqual([{ lifecycle: 'CANCELLED', version: 1 }]);
   });
   it('cancellation decision validates authentication, Origin, UUID, If-Match and body', async () => {
     await request(server)

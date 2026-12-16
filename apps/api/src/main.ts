@@ -17,6 +17,7 @@ async function bootstrap() {
       : null;
   const app = await NestFactory.create(
     phase7 ? ApiModule.registerProduction(phase7) : ApiModule,
+    { rawBody: true },
   );
   app.enableShutdownHooks();
 

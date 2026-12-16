@@ -58,6 +58,28 @@ export type Phase7ProviderRoute = Readonly<{
   issueTypeId?: string;
 }>;
 
+export interface Phase7VexaConnection {
+  readonly connectionId: string;
+  readonly baseUrl: string;
+  readonly botToken: string;
+  readonly transcriptToken: string;
+  readonly botName: string;
+  readonly webhookSecret: Buffer;
+  readonly providerUserId: number;
+  readonly transcriptionProvider: 'vexa' | 'customer';
+  readonly webhookReplayWindowSeconds: number;
+  readonly webhookMaxBodyBytes: number;
+  readonly timeoutMs: number;
+  readonly maxResponseBytes: number;
+  readonly maxSegments: number;
+  readonly maxTranscriptTextBytes: number;
+}
+
+export interface Phase7VexaSecrets {
+  readonly defaultConnectionId: string;
+  readonly connections: readonly Phase7VexaConnection[];
+}
+
 export interface Phase7Secrets {
   readonly analysisOutput: Phase7KeyRing;
   readonly analysisFailure: Phase7KeyRing;
@@ -69,6 +91,7 @@ export interface Phase7Secrets {
   readonly gemini: Phase7GeminiSecrets;
   readonly providerRoutes: readonly Phase7ProviderRoute[];
   readonly googleCalendar?: GoogleCalendarConfig;
+  readonly vexa?: Phase7VexaSecrets;
 }
 
 export interface Phase7DispatchCadence {
@@ -112,6 +135,7 @@ export interface Phase7RuntimeConfig {
     reconcileUnknown: boolean;
   };
   readonly notificationDispatch: Phase7DispatchCadence | null;
+  readonly vexaDispatch: Phase7DispatchCadence;
 }
 
 export type Phase7Environment = Readonly<Record<string, string | undefined>>;
@@ -435,6 +459,115 @@ function googleCalendar(value: unknown): GoogleCalendarConfig | undefined {
   });
 }
 
+function vexa(value: unknown): Phase7VexaSecrets | undefined {
+  if (value === undefined) return undefined;
+  const input = object(value);
+  const rawConnections = input.connections;
+  if (
+    !Array.isArray(rawConnections) ||
+    rawConnections.length < 1 ||
+    rawConnections.length > 100
+  )
+    fail();
+  const seen = new Set<string>();
+  const connections: Phase7VexaConnection[] = rawConnections.map((entry) => {
+    const conn = object(entry);
+    const connectionId = conn.connectionId;
+    if (
+      typeof connectionId !== 'string' ||
+      !UUID.test(connectionId) ||
+      seen.has(connectionId)
+    )
+      fail();
+    seen.add(connectionId);
+    const baseUrl = text(conn.baseUrl, 2048);
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(baseUrl);
+    } catch {
+      fail();
+    }
+    if (
+      (parsedUrl.protocol !== 'https:' &&
+        !(
+          parsedUrl.protocol === 'http:' &&
+          ['localhost', '127.0.0.1', '[::1]'].includes(parsedUrl.hostname)
+        )) ||
+      parsedUrl.username ||
+      parsedUrl.password ||
+      parsedUrl.search ||
+      parsedUrl.hash ||
+      parsedUrl.pathname !== '/'
+    )
+      fail();
+    const botToken = text(conn.botToken, 8192);
+    const transcriptToken = text(conn.transcriptToken, 8192);
+    if (/\s/.test(botToken) || /\s/.test(transcriptToken)) fail();
+    const botName = text(conn.botName, 80);
+    if (
+      typeof conn.webhookSecret !== 'string' ||
+      conn.webhookSecret.length > 2048
+    )
+      fail();
+    const webhookSecret = Buffer.from(conn.webhookSecret, 'base64');
+    if (
+      webhookSecret.length < 32 ||
+      webhookSecret.length > 1024 ||
+      webhookSecret.toString('base64') !== conn.webhookSecret
+    )
+      fail();
+    const providerUserId = positive(
+      conn.providerUserId,
+      Number.MAX_SAFE_INTEGER,
+    );
+    if (
+      conn.transcriptionProvider !== 'vexa' &&
+      conn.transcriptionProvider !== 'customer'
+    )
+      fail();
+    const maxResponseBytes = positive(
+      conn.maxResponseBytes ?? 4 * 1024 * 1024,
+      16 * 1024 * 1024,
+    );
+    return Object.freeze({
+      connectionId,
+      baseUrl: parsedUrl.origin,
+      botToken,
+      transcriptToken,
+      botName,
+      webhookSecret,
+      providerUserId,
+      transcriptionProvider: conn.transcriptionProvider,
+      webhookReplayWindowSeconds: positive(
+        conn.webhookReplayWindowSeconds ?? 300,
+        900,
+      ),
+      webhookMaxBodyBytes: positive(
+        conn.webhookMaxBodyBytes ?? 262_144,
+        2 * 1024 * 1024,
+      ),
+      timeoutMs: positive(conn.timeoutMs ?? 15_000, 120_000),
+      maxResponseBytes,
+      maxSegments: positive(conn.maxSegments ?? 1000, 1000),
+      maxTranscriptTextBytes: positive(
+        conn.maxTranscriptTextBytes ??
+          Math.min(maxResponseBytes, 4 * 1024 * 1024),
+        Math.min(maxResponseBytes, 4 * 1024 * 1024),
+      ),
+    });
+  });
+  const defaultConnectionId =
+    input.defaultConnectionId === undefined
+      ? connections[0].connectionId
+      : input.defaultConnectionId;
+  if (typeof defaultConnectionId !== 'string' || !seen.has(defaultConnectionId))
+    fail();
+  return Object.freeze({
+    defaultConnectionId,
+    connections: Object.freeze(connections),
+  });
+}
+
 function secrets(value: Record<string, unknown>, env: Phase7Environment) {
   return Object.freeze({
     analysisOutput: keyRing(value.analysisOutput),
@@ -447,6 +580,7 @@ function secrets(value: Record<string, unknown>, env: Phase7Environment) {
     gemini: gemini(value.gemini, env),
     providerRoutes: providerRoutes(value.providerRoutes),
     googleCalendar: googleCalendar(value.googleCalendar),
+    vexa: vexa(value.vexa),
   }) satisfies Phase7Secrets;
 }
 
@@ -617,5 +751,9 @@ export function loadPhase7RuntimeConfig(
           : booleanString(env.PHASE7_EXECUTION_RECONCILE_UNKNOWN),
     }),
     notificationDispatch,
+    vexaDispatch: cadence(env, 'PHASE7_VEXA', {
+      pageSize: 25,
+      intervalMs: 5000,
+    }),
   });
 }

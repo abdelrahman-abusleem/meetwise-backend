@@ -55,6 +55,7 @@ function buildPlan(scripts, infrastructureFiles) {
       'test/embedded/calendar-sync.test.cjs',
       'test/embedded/speaker-identity.test.cjs',
       'test/embedded/duplicate-review.test.cjs',
+      'test/embedded/vexa-capture-lifecycle.test.cjs',
       'libs/meetings/test/domain/duplicate-detection.policy.test.cjs',
       'libs/meetings/test/application/calendar/calendar-occurrence-sync.test.cjs',
     ], ['prisma-client']),

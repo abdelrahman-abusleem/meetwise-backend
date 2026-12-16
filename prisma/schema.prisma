@@ -157,6 +157,11 @@ model User {
   participantRequests MeetingParticipantRequest[]
   duplicateDecisions DuplicateDecision[]
   externalReferences ExternalReference[]
+  captureConsentsAttested MeetingCaptureConsent[] @relation("CaptureConsentAttester")
+  captureConsentsRevoked MeetingCaptureConsent[] @relation("CaptureConsentRevoker")
+  captureConsentEvents MeetingCaptureConsentEvent[]
+  captureStopCommandsRequested VexaCaptureStopCommand[]
+  captureReconciliations VexaCaptureReconciliation[]
   cancellationRequests CancellationRequest[]
   cancellationSubmissions CancellationSubmission[]
   cancellationRequestAudit CancellationRequestAudit[]
@@ -468,6 +473,8 @@ model Meeting {
   speakerCorrectionAudits SpeakerIdentityCorrectionAudit[]
   itemTitleFingerprints AnalysisItemTitleFingerprint[]
   duplicateCandidatesAsSource DuplicateCandidate[] @relation("DuplicateCandidateMeeting")
+  captureConsents MeetingCaptureConsent[]
+  captureConsentEvents MeetingCaptureConsentEvent[]
   @@index([departmentId,createdAt,id])
   @@index([meetingAdminId,lifecycle])
   @@map("meetings")
@@ -1210,6 +1217,8 @@ model VexaCaptureDispatch {
  @@unique([connectionId,nativeMeetingId],map:"vexa_capture_native_claim_key")
  @@unique([connectionId,providerMeetingId],map:"vexa_capture_provider_record_key")
  completion VexaCompletionAttestation?
+ stopCommand VexaCaptureStopCommand?
+ reconciliation VexaCaptureReconciliation?
  @@map("vexa_capture_dispatches")
 }
 
@@ -1539,4 +1548,90 @@ model ExternalReference {
   @@unique([analysisItemId, approvedRevision, source, externalRef])
   @@index([analysisItemId, approvedRevision], map:"external_references_item_idx")
   @@map("external_references")
+}
+
+model MeetingCaptureConsent {
+  id String @id @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  scheduleVersion Int @map("schedule_version")
+  policyVersion String @map("policy_version") @db.VarChar(64)
+  jurisdiction String @db.VarChar(64)
+  disclosureMode String @map("disclosure_mode") @db.VarChar(48)
+  status String @db.VarChar(16)
+  version Int @default(0)
+  attestedById String @map("attested_by_id") @db.Uuid
+  attestedAt DateTime @default(now()) @map("attested_at") @db.Timestamptz(3)
+  revokedById String? @map("revoked_by_id") @db.Uuid
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
+  attestedBy User @relation("CaptureConsentAttester", fields:[attestedById], references:[id], onDelete:Restrict)
+  revokedBy User? @relation("CaptureConsentRevoker", fields:[revokedById], references:[id], onDelete:Restrict)
+  events MeetingCaptureConsentEvent[]
+  @@unique([meetingId, scheduleVersion])
+  @@index([meetingId, scheduleVersion(sort: Desc)], map:"meeting_capture_consents_meeting_idx")
+  @@map("meeting_capture_consents")
+}
+
+model MeetingCaptureConsentEvent {
+  id String @id @db.Uuid
+  consentId String @map("consent_id") @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  scheduleVersion Int @map("schedule_version")
+  action String @db.VarChar(16)
+  actorId String @map("actor_id") @db.Uuid
+  keyHash String @map("key_hash") @db.Char(64)
+  payloadHash String @map("payload_hash") @db.Char(64)
+  policyVersion String @map("policy_version") @db.VarChar(64)
+  jurisdiction String @db.VarChar(64)
+  disclosureMode String @map("disclosure_mode") @db.VarChar(48)
+  reason String? @db.VarChar(500)
+  response Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  consent MeetingCaptureConsent @relation(fields:[consentId], references:[id], onDelete:Restrict)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
+  actor User @relation(fields:[actorId], references:[id], onDelete:Restrict)
+  @@unique([actorId, keyHash], map:"meeting_capture_consent_events_actor_key_ux")
+  @@index([meetingId, createdAt(sort: Desc), id], map:"meeting_capture_consent_events_meeting_idx")
+  @@map("meeting_capture_consent_events")
+}
+
+model VexaCaptureStopCommand {
+  id String @id @db.Uuid
+  botSessionId String @unique @map("bot_session_id") @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  connectionId String @map("connection_id") @db.Uuid
+  nativeMeetingId String @map("native_meeting_id")
+  providerMeetingId BigInt? @map("provider_meeting_id")
+  requestedById String @map("requested_by_id") @db.Uuid
+  reason String @db.VarChar(1000)
+  state String @default("REQUESTED") @db.VarChar(16)
+  attemptCount Int @default(0) @map("attempt_count")
+  lastErrorCode String? @map("last_error_code") @db.VarChar(128)
+  requestedAt DateTime @default(now()) @map("requested_at") @db.Timestamptz(3)
+  settledAt DateTime? @map("settled_at") @db.Timestamptz(3)
+  dispatch VexaCaptureDispatch @relation(fields:[botSessionId, meetingId], references:[botSessionId, meetingId], onDelete:Restrict, onUpdate:NoAction, map:"vexa_capture_stop_dispatch_fkey")
+  requestedBy User @relation(fields:[requestedById], references:[id], onDelete:Restrict)
+  @@unique([botSessionId, meetingId])
+  @@index([state, requestedAt, id], map:"vexa_capture_stop_commands_state_idx")
+  @@map("vexa_capture_stop_commands")
+}
+
+model VexaCaptureReconciliation {
+  id String @id @db.Uuid
+  botSessionId String @unique @map("bot_session_id") @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  connectionId String @map("connection_id") @db.Uuid
+  nativeMeetingId String @map("native_meeting_id")
+  outcome String @db.VarChar(24)
+  providerMeetingId BigInt? @map("provider_meeting_id")
+  reconciledBy String @map("reconciled_by") @db.VarChar(16)
+  actorId String? @map("actor_id") @db.Uuid
+  note String? @db.VarChar(500)
+  reconciledAt DateTime @default(now()) @map("reconciled_at") @db.Timestamptz(3)
+  dispatch VexaCaptureDispatch @relation(fields:[botSessionId, meetingId], references:[botSessionId, meetingId], onDelete:Restrict, onUpdate:NoAction, map:"vexa_capture_reconciliations_dispatch_fkey")
+  actor User? @relation(fields:[actorId], references:[id], onDelete:Restrict)
+  @@unique([botSessionId, meetingId])
+  @@index([meetingId, reconciledAt(sort: Desc)], map:"vexa_capture_reconciliations_meeting_idx")
+  @@map("vexa_capture_reconciliations")
 }

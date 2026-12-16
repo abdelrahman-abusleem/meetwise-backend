@@ -107,6 +107,22 @@ export class ApiModule implements NestModule {
             buildApiPhase7Bindings(config, createPrismaSqlRunner(prisma))
               .review,
         }),
+        ...(config.secrets.vexa
+          ? [
+              VexaCompletionWebhooksModule.registerAsync({
+                ...database,
+                useFactory: (prisma: PrismaService) => {
+                  const bindings = buildApiPhase7Bindings(
+                    config,
+                    createPrismaSqlRunner(prisma),
+                  ).vexa;
+                  if (!bindings)
+                    throw new Error('phase7-vexa-webhook-bindings-missing');
+                  return bindings;
+                },
+              }),
+            ]
+          : []),
       ],
     };
   }

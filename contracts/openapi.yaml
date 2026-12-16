@@ -2121,6 +2121,216 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RuntimeHttpError'
+  /meetings/{meetingId}/capture:
+    get:
+      tags:
+        - Capture
+      summary: Read operational capture consent, dispatch, stop, and reconciliation status
+      operationId: get_meetings_meetingId_capture
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      security:
+        - cookieAccess: []
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      parameters:
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaptureStatusView'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+  /meetings/{meetingId}/capture-consent:
+    post:
+      tags:
+        - Capture
+      summary: Grant or revoke durable meeting capture consent attestation for the current schedule generation
+      operationId: post_meetings_meetingId_capture_consent
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      security:
+        - cookieAccess: []
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaptureConsentRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaptureConsentView'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+  /meetings/{meetingId}/capture/stop:
+    post:
+      tags:
+        - Capture
+      summary: Request durable stop of active Vexa capture and preserve partial transcript
+      operationId: post_meetings_meetingId_capture_stop
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      security:
+        - cookieAccess: []
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaptureStopRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaptureStopResultView'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
   /cancellation-requests/{requestId}/decide:
     post:
       tags:
@@ -2128,7 +2338,7 @@ paths:
       summary: Decide cancellation by authorized Admin
       operationId: post_cancellation_requests_requestId_decide
       x-meetwise-status: IMPLEMENTED_LOCAL
-      description: Current scoped administrator decisions only. APPROVE cancels DRAFT or SCHEDULED atomically and invalidates the schedule generation when no capture dispatch exists. REJECT leaves the meeting unchanged. Approval returns 409 if a capture dispatch exists or the meeting is IN_PROGRESS and requires capture-stop coordination. REASSIGN returns 422. Exact authorized idempotent replays return the original response. No provider stop or notification delivery is claimed.
+      description: Current scoped administrator decisions only. APPROVE cancels DRAFT or SCHEDULED atomically (failing closed with 409 if an active pre-start capture dispatch exists) and applies MW-043 stop semantics for IN_PROGRESS meetings (cancelling the meeting, preserving partial transcripts, and enqueuing a durable provider stop command). REJECT leaves the meeting unchanged. REASSIGN atomically transfers meeting management to an eligible newMeetingAdminId and resolves the request. Exact authorized idempotent replays return the original response.
       responses:
         '200':
           description: Success
@@ -8604,6 +8814,229 @@ components:
           type:
             - string
             - 'null'
+    CaptureConsentRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - action
+      properties:
+        action:
+          type: string
+          enum:
+            - GRANT
+            - REVOKE
+        policyVersion:
+          type: string
+          minLength: 1
+          maxLength: 64
+        jurisdiction:
+          type: string
+          minLength: 1
+          maxLength: 64
+        disclosureMode:
+          type: string
+          enum:
+            - INVITE_AND_IN_MEETING_NOTICE
+            - EXPLICIT_HOST_AND_PARTICIPANT_NOTICE
+        reason:
+          type:
+            - string
+            - 'null'
+          maxLength: 500
+    CaptureConsentView:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - meetingId
+        - scheduleVersion
+        - status
+        - policyVersion
+        - jurisdiction
+        - disclosureMode
+        - version
+        - attestedById
+        - attestedAt
+        - revokedById
+        - revokedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        meetingId:
+          type: string
+          format: uuid
+        scheduleVersion:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          enum:
+            - GRANTED
+            - REVOKED
+        policyVersion:
+          type: string
+        jurisdiction:
+          type: string
+        disclosureMode:
+          type: string
+        version:
+          type: integer
+          minimum: 0
+        attestedById:
+          type: string
+          format: uuid
+        attestedAt:
+          type: string
+          format: date-time
+        revokedById:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        revokedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+    CaptureStatusView:
+      type: object
+      additionalProperties: false
+      required:
+        - meetingId
+        - lifecycle
+        - scheduleVersion
+        - consent
+        - latestDispatch
+      properties:
+        meetingId:
+          type: string
+          format: uuid
+        lifecycle:
+          type: string
+        scheduleVersion:
+          type: integer
+          minimum: 0
+        consent:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/CaptureConsentView'
+        latestDispatch:
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required:
+                - botSessionId
+                - scheduleVersion
+                - state
+                - observation
+                - claimedAt
+                - settledAt
+                - stopCommand
+                - reconciliation
+              properties:
+                botSessionId:
+                  type: string
+                  format: uuid
+                scheduleVersion:
+                  type: integer
+                state:
+                  type: string
+                observation:
+                  type:
+                    - string
+                    - 'null'
+                claimedAt:
+                  type: string
+                  format: date-time
+                settledAt:
+                  type:
+                    - string
+                    - 'null'
+                  format: date-time
+                stopCommand:
+                  oneOf:
+                    - type: 'null'
+                    - type: object
+                      additionalProperties: false
+                      required:
+                        - id
+                        - state
+                        - attemptCount
+                        - requestedAt
+                        - settledAt
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        state:
+                          type: string
+                        attemptCount:
+                          type: integer
+                          minimum: 0
+                        requestedAt:
+                          type: string
+                          format: date-time
+                        settledAt:
+                          type:
+                            - string
+                            - 'null'
+                          format: date-time
+                reconciliation:
+                  oneOf:
+                    - type: 'null'
+                    - type: object
+                      additionalProperties: false
+                      required:
+                        - id
+                        - outcome
+                        - reconciledBy
+                        - reconciledAt
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        outcome:
+                          type: string
+                        reconciledBy:
+                          type: string
+                        reconciledAt:
+                          type: string
+                          format: date-time
+    CaptureStopRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - reason
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 1000
+    CaptureStopResultView:
+      type: object
+      additionalProperties: false
+      required:
+        - meetingId
+        - botSessionId
+        - stopCommandId
+        - state
+        - partialTranscriptPreserved
+      properties:
+        meetingId:
+          type: string
+          format: uuid
+        botSessionId:
+          type: string
+          format: uuid
+        stopCommandId:
+          type: string
+          format: uuid
+        state:
+          type: string
+        partialTranscriptPreserved:
+          type: boolean
     RuntimeAnalysisItemPage:
       type: object
       additionalProperties: false
