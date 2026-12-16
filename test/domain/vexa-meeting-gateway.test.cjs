@@ -117,3 +117,56 @@ test('status and transcript use exact provider ID and scoped credentials; mutabl
   assert.deepEqual(await gateway.readCompletedCandidate(session),{kind:'UNAVAILABLE'});
   assert.equal(readCalls,before);
 });
+
+test('Vexa stop requires authorizeStop, treats 401/403/5xx as retryable UNKNOWN, and reconcileUnknown fails closed on missing timestamps or pagination',async()=>{
+  let stopAllowed=false,stopStatus=204,stopCalls=0;
+  let meetingsBody={meetings:[]};
+  const gw=new VexaMeetingGateway(config,{
+    ...grant(),
+    authorizeStop:async()=>stopAllowed,
+  },async(url,init)=>{
+    if(init.method==='DELETE'){
+      stopCalls++;
+      return new Response(null,{status:stopStatus});
+    }
+    return response(meetingsBody,200);
+  });
+
+  // Fail closed when authorizeStop denies (no HTTP DELETE sent!)
+  assert.deepEqual(await gw.stop({nativeMeetingId:'abc-defg-hij'}),{kind:'FAILED',code:'STOP_NOT_AUTHORIZED'});
+  assert.equal(stopCalls,0);
+
+  stopAllowed=true;
+  stopStatus=204;
+  assert.deepEqual(await gw.stop({nativeMeetingId:'abc-defg-hij'}),{kind:'STOPPED'});
+  stopStatus=404;
+  assert.deepEqual(await gw.stop({nativeMeetingId:'abc-defg-hij'}),{kind:'ALREADY_ABSENT'});
+  // P0-5: 401/403 return UNKNOWN (retryable after credential rotation), NOT terminal FAILED!
+  stopStatus=401;
+  assert.deepEqual(await gw.stop({nativeMeetingId:'abc-defg-hij'}),{kind:'UNKNOWN'});
+  stopStatus=403;
+  assert.deepEqual(await gw.stop({nativeMeetingId:'abc-defg-hij'}),{kind:'UNKNOWN'});
+  stopStatus=400;
+  assert.deepEqual(await gw.stop({nativeMeetingId:'abc-defg-hij'}),{kind:'FAILED',code:'HTTP_400'});
+
+  const claimedAt=new Date('2026-12-12T10:00:00.000Z');
+  // Unique recent match -> FOUND_BOUND
+  meetingsBody={meetings:[{...row('active'),created_at:'2026-12-12T10:00:05.000Z'}]};
+  assert.deepEqual(await gw.reconcileUnknown({nativeMeetingId:'abc-defg-hij',claimedAt}),{kind:'FOUND_BOUND',providerMeetingId:321,observation:'ADMITTED'});
+
+  // Reused older meeting link before floorMs -> CONFIRMED_ABSENT
+  meetingsBody={meetings:[{...row('completed'),created_at:'2026-12-12T08:00:00.000Z'}]};
+  assert.deepEqual(await gw.reconcileUnknown({nativeMeetingId:'abc-defg-hij',claimedAt}),{kind:'CONFIRMED_ABSENT'});
+
+  // P0-4: Missing timestamp, invalid timestamp, pagination indicator, or multiple matches -> UNCERTAIN!
+  for(const uncertain of [
+    {meetings:[row('active')]},
+    {meetings:[{...row('active'),created_at:'not-a-timestamp'}]},
+    {meetings:[],next_cursor:'page-2'},
+    {meetings:[],has_more:true},
+    {meetings:[{...row('active'),created_at:'2026-12-12T10:00:05.000Z'},{...row('active'),id:322,created_at:'2026-12-12T10:00:06.000Z'}]},
+  ]){
+    meetingsBody=uncertain;
+    assert.deepEqual(await gw.reconcileUnknown({nativeMeetingId:'abc-defg-hij',claimedAt}),{kind:'UNCERTAIN'});
+  }
+});

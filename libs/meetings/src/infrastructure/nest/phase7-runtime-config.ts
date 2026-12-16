@@ -502,8 +502,13 @@ function vexa(value: unknown): Phase7VexaSecrets | undefined {
       fail();
     const botToken = text(conn.botToken, 8192);
     const transcriptToken = text(conn.transcriptToken, 8192);
-    if (/\s/.test(botToken) || /\s/.test(transcriptToken)) fail();
+    if (
+      !/^[\x21-\x7e]+$/.test(botToken) ||
+      !/^[\x21-\x7e]+$/.test(transcriptToken)
+    )
+      fail();
     const botName = text(conn.botName, 80);
+    if (Buffer.byteLength(botName, 'utf8') > 80) fail();
     if (
       typeof conn.webhookSecret !== 'string' ||
       conn.webhookSecret.length > 2048
@@ -588,11 +593,12 @@ function cadence(
   env: Phase7Environment,
   prefix: string,
   defaults: Readonly<{ pageSize: number; intervalMs: number }>,
+  maxPageSize = 1000,
 ): Phase7DispatchCadence {
   const pageSize =
     env[prefix + '_PAGE_SIZE'] === undefined
       ? defaults.pageSize
-      : positive(Number(env[prefix + '_PAGE_SIZE']), 1000);
+      : positive(Number(env[prefix + '_PAGE_SIZE']), maxPageSize);
   const intervalMs =
     env[prefix + '_INTERVAL_MS'] === undefined
       ? defaults.intervalMs
@@ -751,9 +757,14 @@ export function loadPhase7RuntimeConfig(
           : booleanString(env.PHASE7_EXECUTION_RECONCILE_UNKNOWN),
     }),
     notificationDispatch,
-    vexaDispatch: cadence(env, 'PHASE7_VEXA', {
-      pageSize: 25,
-      intervalMs: 5000,
-    }),
+    vexaDispatch: cadence(
+      env,
+      'PHASE7_VEXA',
+      {
+        pageSize: 25,
+        intervalMs: 5000,
+      },
+      100,
+    ),
   });
 }

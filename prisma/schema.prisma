@@ -161,6 +161,7 @@ model User {
   captureConsentsRevoked MeetingCaptureConsent[] @relation("CaptureConsentRevoker")
   captureConsentEvents MeetingCaptureConsentEvent[]
   captureStopCommandsRequested VexaCaptureStopCommand[]
+  captureStopReceipts VexaCaptureStopReceipt[]
   captureReconciliations VexaCaptureReconciliation[]
   transcriptAccessAuditsActed MeetingTranscriptAccessAudit[] @relation("TranscriptAccessActor")
   transcriptAccessAuditsTargeted MeetingTranscriptAccessAudit[] @relation("TranscriptAccessTarget")
@@ -477,6 +478,7 @@ model Meeting {
   duplicateCandidatesAsSource DuplicateCandidate[] @relation("DuplicateCandidateMeeting")
   captureConsents MeetingCaptureConsent[]
   captureConsentEvents MeetingCaptureConsentEvent[]
+  captureStopReceipts VexaCaptureStopReceipt[]
   transcriptAccessAudits MeetingTranscriptAccessAudit[]
   @@index([departmentId,createdAt,id])
   @@index([meetingAdminId,lifecycle])
@@ -1577,6 +1579,7 @@ model MeetingCaptureConsent {
   revokedBy User? @relation("CaptureConsentRevoker", fields:[revokedById], references:[id], onDelete:Restrict)
   events MeetingCaptureConsentEvent[]
   @@unique([meetingId, scheduleVersion])
+  @@unique([id, meetingId, scheduleVersion], map:"meeting_capture_consents_identity_key")
   @@index([meetingId, scheduleVersion(sort: Desc)], map:"meeting_capture_consents_meeting_idx")
   @@map("meeting_capture_consents")
 }
@@ -1596,7 +1599,7 @@ model MeetingCaptureConsentEvent {
   reason String? @db.VarChar(500)
   response Json
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  consent MeetingCaptureConsent @relation(fields:[consentId], references:[id], onDelete:Restrict)
+  consent MeetingCaptureConsent @relation(fields:[consentId, meetingId, scheduleVersion], references:[id, meetingId, scheduleVersion], onDelete:Restrict, onUpdate:NoAction, map:"meeting_capture_consent_events_consent_identity_fkey")
   meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
   actor User @relation(fields:[actorId], references:[id], onDelete:Restrict)
   @@unique([actorId, keyHash], map:"meeting_capture_consent_events_actor_key_ux")
@@ -1618,11 +1621,31 @@ model VexaCaptureStopCommand {
   lastErrorCode String? @map("last_error_code") @db.VarChar(128)
   requestedAt DateTime @default(now()) @map("requested_at") @db.Timestamptz(3)
   settledAt DateTime? @map("settled_at") @db.Timestamptz(3)
+  nextRetryAt DateTime? @map("next_retry_at") @db.Timestamptz(3)
+  leasedUntil DateTime? @map("leased_until") @db.Timestamptz(3)
   dispatch VexaCaptureDispatch @relation(fields:[botSessionId, meetingId], references:[botSessionId, meetingId], onDelete:Restrict, onUpdate:NoAction, map:"vexa_capture_stop_dispatch_fkey")
   requestedBy User @relation(fields:[requestedById], references:[id], onDelete:Restrict)
+  receipts VexaCaptureStopReceipt[]
   @@unique([botSessionId, meetingId])
   @@index([state, requestedAt, id], map:"vexa_capture_stop_commands_state_idx")
+  @@index([state, nextRetryAt, leasedUntil, requestedAt, id], map:"vexa_capture_stop_commands_dispatch_idx")
   @@map("vexa_capture_stop_commands")
+}
+
+model VexaCaptureStopReceipt {
+  actorId String @map("actor_id") @db.Uuid
+  keyHash String @map("key_hash") @db.Char(64)
+  payloadHash String @map("payload_hash") @db.Char(64)
+  meetingId String @map("meeting_id") @db.Uuid
+  stopCommandId String @map("stop_command_id") @db.Uuid
+  response Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  actor User @relation(fields:[actorId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  stopCommand VexaCaptureStopCommand @relation(fields:[stopCommandId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  @@id([actorId, keyHash])
+  @@index([meetingId, createdAt(sort: Desc)], map:"vexa_capture_stop_receipts_meeting_idx")
+  @@map("vexa_capture_stop_receipts")
 }
 
 model VexaCaptureReconciliation {

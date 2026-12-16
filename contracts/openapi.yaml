@@ -2194,6 +2194,7 @@ paths:
           required: true
           schema:
             type: string
+            pattern: '^[!-~]{1,128}$'
             minLength: 1
             maxLength: 128
         - name: meetingId
@@ -2274,6 +2275,7 @@ paths:
           required: true
           schema:
             type: string
+            pattern: '^[!-~]{1,128}$'
             minLength: 1
             maxLength: 128
         - name: meetingId
@@ -2338,7 +2340,7 @@ paths:
       summary: Decide cancellation by authorized Admin
       operationId: post_cancellation_requests_requestId_decide
       x-meetwise-status: IMPLEMENTED_LOCAL
-      description: Current scoped administrator decisions only. APPROVE cancels DRAFT or SCHEDULED atomically (failing closed with 409 if an active pre-start capture dispatch exists) and applies MW-043 stop semantics for IN_PROGRESS meetings (cancelling the meeting, preserving partial transcripts, and enqueuing a durable provider stop command). REJECT leaves the meeting unchanged. REASSIGN atomically transfers meeting management to an eligible newMeetingAdminId and resolves the request. Exact authorized idempotent replays return the original response.
+      description: Current scoped administrator decisions only. APPROVE cancels DRAFT or SCHEDULED atomically (failing closed with 409 if an active pre-start capture dispatch exists) and applies MW-043 stop semantics for IN_PROGRESS meetings (ending the meeting via MeetingLifecyclePolicy ADMIN_CANCEL, bumping schedule_version, preserving partial transcripts, and enqueuing a durable provider stop command). REJECT leaves the meeting unchanged. REASSIGN atomically transfers meeting management to an eligible newMeetingAdminId and resolves the request. Exact authorized idempotent replays return the original response.
       responses:
         '200':
           description: Success
@@ -4687,6 +4689,77 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/VexaWebhookRawEvent'
+  /webhooks/vexa/{connectionId}:
+    post:
+      tags:
+        - Webhooks
+      summary: Verify and persist signed Vexa completion attestation webhook
+      operationId: post_webhooks_vexa_connectionId
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      description: >-
+        Authenticated Vexa completion webhook ingress mounted when Phase 7 Vexa secrets are
+        configured. Verifies HMAC-SHA256 signature over exact rawBody bytes and replay-window
+        timestamp before recording immutable completion attestations. No browser cookie auth.
+      security: []
+      parameters:
+        - name: connectionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: x-webhook-signature
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: x-webhook-timestamp
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VexaWebhookRawEvent'
+      responses:
+        '204':
+          description: Verified and recorded, replayed, or safely ignored
+        '400':
+          description: Invalid connectionId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Webhook verification failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Unknown connectionId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Contradictory attestation conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Webhook receipt unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
   /health/live:
     get:
       security: []
@@ -9019,6 +9092,7 @@ components:
           type:
             - string
             - 'null'
+          minLength: 1
           maxLength: 500
     CaptureConsentView:
       type: object
@@ -9091,6 +9165,12 @@ components:
           format: uuid
         lifecycle:
           type: string
+          enum:
+            - DRAFT
+            - SCHEDULED
+            - IN_PROGRESS
+            - ENDED
+            - CANCELLED
         scheduleVersion:
           type: integer
           minimum: 0
@@ -9120,6 +9200,10 @@ components:
                   type: integer
                 state:
                   type: string
+                  enum:
+                    - DISPATCHING
+                    - BOUND
+                    - UNKNOWN
                 observation:
                   type:
                     - string
@@ -9149,6 +9233,11 @@ components:
                           format: uuid
                         state:
                           type: string
+                          enum:
+                            - REQUESTED
+                            - STOPPED
+                            - FAILED
+                            - UNKNOWN
                         attemptCount:
                           type: integer
                           minimum: 0
@@ -9176,8 +9265,14 @@ components:
                           format: uuid
                         outcome:
                           type: string
+                          enum:
+                            - CONFIRMED_BOUND
+                            - CONFIRMED_ABSENT
                         reconciledBy:
                           type: string
+                          enum:
+                            - WORKER
+                            - OPERATOR
                         reconciledAt:
                           type: string
                           format: date-time
@@ -9212,6 +9307,11 @@ components:
           format: uuid
         state:
           type: string
+          enum:
+            - REQUESTED
+            - STOPPED
+            - FAILED
+            - UNKNOWN
         partialTranscriptPreserved:
           type: boolean
     RuntimeAnalysisItemPage:

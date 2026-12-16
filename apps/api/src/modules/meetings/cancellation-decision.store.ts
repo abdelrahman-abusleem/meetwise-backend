@@ -3,6 +3,8 @@ import { unlinkMeetingCalendarBinding } from '../../../../../libs/meetings/src/i
 import { ConflictException, Injectable } from '@nestjs/common';
 import { Prisma } from '@meetwise/infrastructure/database';
 import { randomUUID } from 'node:crypto';
+import { enqueueCaptureStopAndPreservePartial } from './capture-stop-mutation';
+import { applyMeetingTransfer } from './meeting-transfer-mutation';
 
 export interface CurrentCancellation {
   id: string;
@@ -57,6 +59,9 @@ export class CancellationDecisionStore {
     identity: { keyHash: string; payloadHash: string },
     meeting: { version: number; scheduleVersion: number; lifecycle: string },
     appliesMw43StopSemantics = false,
+    targetLifecycle: 'CANCELLED' | 'ENDED' = appliesMw43StopSemantics
+      ? 'ENDED'
+      : 'CANCELLED',
   ) {
     let stopEnqueue: Readonly<{
       botSessionId: string;
@@ -68,56 +73,25 @@ export class CancellationDecisionStore {
         await assertNoVexaDispatch(tx, request.meetingId);
       }
       const updated = await tx.$executeRaw`
-        UPDATE meetings SET lifecycle='CANCELLED',version=version+1,schedule_version=schedule_version+1
+        UPDATE meetings SET lifecycle=${targetLifecycle},version=version+1,schedule_version=schedule_version+1
         WHERE id=${request.meetingId}::uuid AND version=${meeting.version} AND schedule_version=${meeting.scheduleVersion} AND lifecycle=${meeting.lifecycle}`;
       if (updated !== 1) throw new ConflictException('Meeting version changed');
       await unlinkMeetingCalendarBinding(tx, request.meetingId);
 
       if (appliesMw43StopSemantics) {
-        // MW-043: Preserve captured segments as PARTIAL (never delete, never mark COMPLETE).
-        await tx.$executeRaw`
-          UPDATE transcripts SET state='PARTIAL', is_partial=true
-          WHERE meeting_id=${request.meetingId}::uuid AND state='RECEIVING'
-        `;
-        // Enqueue durable provider stop command if a Vexa dispatch exists.
-        const [dispatch] = await tx.$queryRaw<
-          {
-            botSessionId: string;
-            connectionId: string;
-            nativeMeetingId: string;
-            providerMeetingId: bigint | null;
-          }[]
-        >`
-          SELECT bot_session_id AS "botSessionId", connection_id AS "connectionId",
-            native_meeting_id AS "nativeMeetingId",
-            provider_meeting_id AS "providerMeetingId"
-          FROM vexa_capture_dispatches
-          WHERE meeting_id = ${request.meetingId}::uuid
-          ORDER BY claimed_at DESC, bot_session_id DESC
-          LIMIT 1
-          FOR SHARE
-        `;
-        if (dispatch) {
-          const stopCommandId = randomUUID();
-          const inserted = await tx.$executeRaw`
-            INSERT INTO vexa_capture_stop_commands(
-              id, bot_session_id, meeting_id, connection_id, native_meeting_id,
-              provider_meeting_id, requested_by_id, reason, state
-            )
-            VALUES(
-              ${stopCommandId}::uuid, ${dispatch.botSessionId}::uuid,
-              ${request.meetingId}::uuid, ${dispatch.connectionId}::uuid,
-              ${dispatch.nativeMeetingId}, ${dispatch.providerMeetingId}::bigint,
-              ${actorId}::uuid, ${reason}, 'REQUESTED'
-            )
-            ON CONFLICT (bot_session_id) DO NOTHING
-          `;
-          if (inserted === 1) {
-            stopEnqueue = {
-              botSessionId: dispatch.botSessionId,
-              stopCommandId,
-            };
-          }
+        const stopRes = await enqueueCaptureStopAndPreservePartial(tx, {
+          meetingId: request.meetingId,
+          scheduleVersion: meeting.scheduleVersion,
+          outboxAggregateVersion: meeting.version + 1,
+          actorId,
+          reason,
+          emitOutbox: false,
+        });
+        if (stopRes?.newlyCreated) {
+          stopEnqueue = {
+            botSessionId: stopRes.botSessionId,
+            stopCommandId: stopRes.stopCommandId,
+          };
         }
       }
     }
@@ -166,101 +140,17 @@ export class CancellationDecisionStore {
       lifecycle: string;
     },
   ): Promise<CancellationDecisionView> {
-    const existing = (
-      await tx.$queryRaw<{ role: string }[]>`
-        SELECT role FROM meeting_access
-        WHERE meeting_id = ${meeting.id}::uuid AND user_id = ${newMeetingAdminId}::uuid
-        FOR UPDATE
-      `
-    )[0];
-    if (
-      existing &&
-      existing.role !== 'MEETING_ADMIN' &&
-      existing.role !== 'VIEWER'
-    )
-      throw new ConflictException(
-        'Revoke the target existing meeting role before transfer',
-      );
-
-    await tx.$executeRaw`
-      INSERT INTO meeting_access(meeting_id, user_id, role)
-      VALUES(${meeting.id}::uuid, ${newMeetingAdminId}::uuid, 'MEETING_ADMIN')
-      ON CONFLICT (meeting_id, user_id) DO NOTHING
-    `;
-    if (existing?.role === 'VIEWER') {
-      await tx.$executeRaw`
-        UPDATE meeting_access SET role = 'MEETING_ADMIN'
-        WHERE meeting_id = ${meeting.id}::uuid
-          AND user_id = ${newMeetingAdminId}::uuid
-          AND role = 'VIEWER'
-      `;
-    }
-
-    const nextMeetingVersion = meeting.version + 1;
-    const moved = await tx.$executeRaw`
-      UPDATE meetings
-      SET meeting_admin_id = ${newMeetingAdminId}::uuid, version = version + 1
-      WHERE id = ${meeting.id}::uuid AND version = ${meeting.version}
-    `;
-    if (moved !== 1) throw new ConflictException('Meeting version changed');
-
-    await tx.$executeRaw`
-      UPDATE meeting_access SET role = 'VIEWER'
-      WHERE meeting_id = ${meeting.id}::uuid
-        AND user_id = ${meeting.meetingAdminId}::uuid
-        AND role = 'MEETING_ADMIN'
-        AND can_read_transcript = true
-    `;
-    await tx.$executeRaw`
-      DELETE FROM meeting_access
-      WHERE meeting_id = ${meeting.id}::uuid
-        AND user_id = ${meeting.meetingAdminId}::uuid
-        AND role = 'MEETING_ADMIN'
-        AND can_read_transcript = false
-    `;
-
-    const unlinked = await unlinkMeetingCalendarBinding(tx, meeting.id);
-    if (unlinked.length > 0) {
-      await tx.$executeRaw`
-        INSERT INTO notifications(id,recipient_user_id,kind,resource_id,body_safe,state,created_at)
-        VALUES(${randomUUID()},${newMeetingAdminId}::uuid,'calendar.binding_lost.v1',${meeting.id},
-          'Calendar link removed after management transfer; the schedule was kept','UNREAD',now())
-      `;
-    }
-
-    const transferId = randomUUID();
-    const transferResponse = {
-      id: transferId,
+    const transfer = await applyMeetingTransfer(tx, {
       meetingId: meeting.id,
-      meetingAdminId: newMeetingAdminId,
-      version: nextMeetingVersion,
-    };
-    await tx.$executeRaw`
-      INSERT INTO meeting_management_transfers(
-        id, meeting_id, actor_id, old_admin_id, new_admin_id, reason,
-        consumed_version, key_hash, payload_hash, response
-      )
-      VALUES(
-        ${transferId}::uuid, ${meeting.id}::uuid, ${actorId}::uuid,
-        ${meeting.meetingAdminId}::uuid, ${newMeetingAdminId}::uuid,
-        ${reason}, ${meeting.version}, ${transferKeyHash},
-        ${identity.payloadHash}, ${JSON.stringify(transferResponse)}::jsonb
-      )
-    `;
-    await tx.$executeRaw`
-      INSERT INTO outbox_events(id, type, aggregate_id, aggregate_version, payload)
-      VALUES(
-        ${randomUUID()}::uuid, 'meeting.manager_transferred.v1',
-        ${meeting.id}::uuid, ${nextMeetingVersion},
-        ${JSON.stringify({ meetingId: meeting.id, transferId })}::jsonb
-      )
-    `;
-    for (const recipientId of [meeting.meetingAdminId, newMeetingAdminId]) {
-      await tx.$executeRaw`
-        INSERT INTO notifications(id,recipient_user_id,kind,resource_id,body_safe,state,created_at)
-        VALUES(${randomUUID()},${recipientId}::uuid,'meeting.manager_transferred.v1',${meeting.id},'Meeting management changed','UNREAD',CURRENT_TIMESTAMP)
-      `;
-    }
+      actorId,
+      oldMeetingAdminId: meeting.meetingAdminId,
+      newMeetingAdminId,
+      expectedVersion: meeting.version,
+      reason,
+      keyHash: transferKeyHash,
+      payloadHash: identity.payloadHash,
+    });
+    const nextMeetingVersion = transfer.version;
 
     const updated = await tx.$executeRaw`
       UPDATE cancellation_requests

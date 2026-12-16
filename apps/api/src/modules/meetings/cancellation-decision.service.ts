@@ -302,7 +302,11 @@ export class CancellationDecisionService {
               'Cancellation request is not decidable',
             );
           }
-          if (decision.cancelsBeforeStart) {
+          let targetLifecycle: 'CANCELLED' | 'ENDED' | undefined;
+          if (
+            decision.cancelsBeforeStart ||
+            decision.appliesMw43StopSemantics
+          ) {
             const transition = this.lifecycle.evaluate({
               command: 'ADMIN_CANCEL',
               authorized: true,
@@ -310,8 +314,12 @@ export class CancellationDecisionService {
               currentScheduleVersion: meeting.scheduleVersion,
               reason: reason || current.reason,
             });
-            if (!transition.ok || transition.to !== 'CANCELLED')
+            if (
+              !transition.ok ||
+              (transition.to !== 'CANCELLED' && transition.to !== 'ENDED')
+            )
               throw new ConflictException('Meeting is not cancellable');
+            targetLifecycle = transition.to;
           }
           const result = await this.store.persist(
             tx,
@@ -322,6 +330,7 @@ export class CancellationDecisionService {
             identity,
             meeting,
             decision.appliesMw43StopSemantics,
+            targetLifecycle,
           );
           await this.assertSessionLive(tx, actor);
           return result;
@@ -333,6 +342,9 @@ export class CancellationDecisionService {
         },
       );
     } catch (error) {
+      if (this.isUniqueConflict(error)) {
+        throw new ConflictException('Idempotency key conflict');
+      }
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
         [
@@ -350,6 +362,20 @@ export class CancellationDecisionService {
         );
       throw error;
     }
+  }
+
+  private isUniqueConflict(error: unknown): boolean {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === 'P2002'
+    )
+      return true;
+    const obj = error as Record<string, unknown> | null;
+    if (obj?.code === '23505') return true;
+    const meta = obj?.meta as Record<string, unknown> | undefined;
+    const cause = meta?.driverAdapterError as
+      { cause?: { originalCode?: unknown } } | undefined;
+    return cause?.cause?.originalCode === '23505';
   }
 
   private async assertSessionLive(

@@ -329,8 +329,12 @@ test('MW-032 & MW-043: consent gating, auto-join, post-start IN_PROGRESS cancel 
       managerA,
       mCancel.meetingId,
     );
-    assert.equal(statusBeforeStopTick.lifecycle, 'CANCELLED');
-    assert.equal(statusBeforeStopTick.latestDispatch.stopCommand.state, 'REQUESTED');
+    // P1-1: MeetingLifecyclePolicy ADMIN_CANCEL on IN_PROGRESS transitions to ENDED (MW-043)!
+    assert.equal(statusBeforeStopTick.lifecycle, 'ENDED');
+    assert.equal(
+      statusBeforeStopTick.latestDispatch.stopCommand.state,
+      'REQUESTED',
+    );
 
     // Worker executes DELETE /bots/google_meet/can-celm-wxx and marks stopCommand STOPPED!
     const tickStopped = await worker.runOnce();
@@ -402,7 +406,7 @@ test('MW-032 & MW-043: consent gating, auto-join, post-start IN_PROGRESS cancel 
       'REJECTED',
     );
 
-    // 4. UNKNOWN start timeout -> NO blind retry -> worker reconciles via GET /meetings!
+    // 4. UNKNOWN start timeout -> NO blind retry -> grace window prevents instant false CONFIRMED_ABSENT!
     const mUnknown = await seedScheduledMeeting('unk-reco-nca', managerA.id);
     await captureService.recordConsent(
       managerA,
@@ -416,6 +420,26 @@ test('MW-032 & MW-043: consent gating, auto-join, post-start IN_PROGRESS cancel 
       randomUUID(),
     );
     await worker.runOnce();
+    const immediatelyAfterUnknown = await captureService.getStatus(
+      managerA,
+      mUnknown.meetingId,
+    );
+    assert.equal(immediatelyAfterUnknown.latestDispatch.state, 'UNKNOWN');
+    assert.equal(
+      immediatelyAfterUnknown.latestDispatch.reconciliation,
+      null,
+      'P0-4: UNKNOWN dispatch must respect grace window before reconciling',
+    );
+    // Once grace window elapses (simulated with reconcileGraceSeconds: 0), reconciles safely!
+    const agedWorker = new VexaCaptureWorkerDispatcher({
+      runner: prisma,
+      defaultConnectionId: connectionId,
+      connections: [{ connectionId, runtime }],
+      pageSize: 20,
+      intervalMs: 60000,
+      reconcileGraceSeconds: 0,
+    });
+    await agedWorker.runOnce();
     const afterUnknown = await captureService.getStatus(
       managerA,
       mUnknown.meetingId,
@@ -424,6 +448,206 @@ test('MW-032 & MW-043: consent gating, auto-join, post-start IN_PROGRESS cancel 
     assert.equal(
       afterUnknown.latestDispatch.reconciliation.outcome,
       'CONFIRMED_ABSENT',
+    );
+
+    // 4b. POST /meetings/:id/capture/stop: transitions IN_PROGRESS -> ENDED, preserves PARTIAL,
+    // enforces immutable actor-scoped Idempotency-Key receipt (P0-2), and rejects REVOKE with extra fields (P1-3)!
+    await assert.rejects(
+      captureService.recordConsent(
+        managerA,
+        mUnknown.meetingId,
+        {
+          action: 'REVOKE',
+          policyVersion: 'forbidden-on-revoke',
+          reason: 'Invalid extra field',
+        },
+        randomUUID(),
+      ),
+      { status: 400 },
+    );
+
+    const mDirectStop = await seedScheduledMeeting('dir-stop-aaa', managerA.id);
+    await captureService.recordConsent(
+      managerA,
+      mDirectStop.meetingId,
+      {
+        action: 'GRANT',
+        policyVersion: 'mw-consent-2026-v1',
+        jurisdiction: 'EU-GDPR',
+        disclosureMode: 'INVITE_AND_IN_MEETING_NOTICE',
+      },
+      randomUUID(),
+    );
+    await worker.runOnce();
+    const directStatus = await captureService.getStatus(
+      managerA,
+      mDirectStop.meetingId,
+    );
+    assert.equal(directStatus.lifecycle, 'IN_PROGRESS');
+    // P1-3: GRANT blocked with 409 once dispatch exists!
+    await assert.rejects(
+      captureService.recordConsent(
+        managerA,
+        mDirectStop.meetingId,
+        {
+          action: 'GRANT',
+          policyVersion: 'mw-consent-2026-v2',
+          jurisdiction: 'US',
+          disclosureMode: 'INVITE_AND_IN_MEETING_NOTICE',
+        },
+        randomUUID(),
+      ),
+      { status: 409 },
+    );
+    await db.query(
+      "INSERT INTO transcripts(id,meeting_id,bot_session_id,revision,state,is_partial,snapshot_hash) VALUES($1,$2,$3,1,'RECEIVING',false,$4)",
+      [
+        randomUUID(),
+        mDirectStop.meetingId,
+        directStatus.latestDispatch.botSessionId,
+        createHash('sha256').update('direct-stop-partial').digest('hex'),
+      ],
+    );
+    const stopKey = randomUUID();
+    const stopRes1 = await captureService.requestStop(
+      managerA,
+      mDirectStop.meetingId,
+      { reason: 'Manual admin stop' },
+      stopKey,
+    );
+    assert.equal(stopRes1.state, 'REQUESTED');
+    assert.equal(stopRes1.partialTranscriptPreserved, true);
+    // Exact replay returns identical saved snapshot even after meeting moved to ENDED!
+    const stopReplay = await captureService.requestStop(
+      managerA,
+      mDirectStop.meetingId,
+      { reason: 'Manual admin stop' },
+      stopKey,
+    );
+    assert.deepEqual(stopReplay, stopRes1);
+    // Reusing the same Idempotency-Key with different reason/meeting fails 409!
+    await assert.rejects(
+      captureService.requestStop(
+        managerA,
+        mDirectStop.meetingId,
+        { reason: 'Different reason' },
+        stopKey,
+      ),
+      { status: 409 },
+    );
+    assert.equal(
+      (await captureService.getStatus(managerA, mDirectStop.meetingId))
+        .lifecycle,
+      'ENDED',
+    );
+    await worker.runOnce();
+    assert.equal(
+      (await captureService.getStatus(managerA, mDirectStop.meetingId))
+        .latestDispatch.stopCommand.state,
+      'STOPPED',
+    );
+
+    // 4c. Mid-meeting REVOKE transitions IN_PROGRESS -> ENDED, preserves PARTIAL, enqueues stop (P0-1/P0-2)!
+    const mRevokeMid = await seedScheduledMeeting('rev-midm-aaa', managerA.id);
+    await captureService.recordConsent(
+      managerA,
+      mRevokeMid.meetingId,
+      {
+        action: 'GRANT',
+        policyVersion: 'mw-consent-2026-v1',
+        jurisdiction: 'EU-GDPR',
+        disclosureMode: 'INVITE_AND_IN_MEETING_NOTICE',
+      },
+      randomUUID(),
+    );
+    await worker.runOnce();
+    const revResult = await captureService.recordConsent(
+      managerA,
+      mRevokeMid.meetingId,
+      { action: 'REVOKE', reason: 'Participant withdrew consent mid-call' },
+      randomUUID(),
+    );
+    assert.equal(revResult.status, 'REVOKED');
+    const revStatus = await captureService.getStatus(
+      managerA,
+      mRevokeMid.meetingId,
+    );
+    assert.equal(revStatus.lifecycle, 'ENDED');
+    assert.equal(revStatus.latestDispatch.stopCommand.state, 'REQUESTED');
+    await worker.runOnce();
+    assert.equal(
+      (await captureService.getStatus(managerA, mRevokeMid.meetingId))
+        .latestDispatch.stopCommand.state,
+      'STOPPED',
+    );
+
+    // 4d. Pre-start REVOKE while DISPATCHING in-flight enqueues stop command immediately (P0-1)!
+    const mRaceRevoke = await seedScheduledMeeting('rac-revk-aaa', managerA.id);
+    await captureService.recordConsent(
+      managerA,
+      mRaceRevoke.meetingId,
+      {
+        action: 'GRANT',
+        policyVersion: 'mw-consent-2026-v1',
+        jurisdiction: 'EU-GDPR',
+        disclosureMode: 'INVITE_AND_IN_MEETING_NOTICE',
+      },
+      randomUUID(),
+    );
+    const inflightBotSessionId = randomUUID();
+    await db.query(
+      'INSERT INTO bot_sessions(id,meeting_id,schedule_version) VALUES($1,$2,1)',
+      [inflightBotSessionId, mRaceRevoke.meetingId],
+    );
+    await db.query(
+      "INSERT INTO vexa_capture_dispatches(bot_session_id,meeting_id,schedule_version,connection_id,native_meeting_id,attempt,request_hash,state) VALUES($1,$2,1,$3,'rac-revk-aaa',1,$4,'DISPATCHING')",
+      [
+        inflightBotSessionId,
+        mRaceRevoke.meetingId,
+        connectionId,
+        createHash('sha256').update('inflight-race').digest('hex'),
+      ],
+    );
+    await captureService.recordConsent(
+      managerA,
+      mRaceRevoke.meetingId,
+      { action: 'REVOKE', reason: 'Revoked while POST /bots in flight' },
+      randomUUID(),
+    );
+    const raceStatus = await captureService.getStatus(
+      managerA,
+      mRaceRevoke.meetingId,
+    );
+    assert.equal(raceStatus.latestDispatch.stopCommand.state, 'REQUESTED');
+
+    // Negative auth: outsider gets 404, non-manager dept member gets 403!
+    const outsiderUser = await createActor('MEMBER', 'Capture Outsider');
+    const plainMember = await createActor('MEMBER', 'Plain Member');
+    await db.query(
+      "INSERT INTO department_memberships(id,department_id,user_id,role) VALUES($1,$2,$3,'MEMBER')",
+      [randomUUID(), techDeptId, plainMember.id],
+    );
+    await db.query(
+      "INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES($1,$2,'VIEWER',false)",
+      [mCancel.meetingId, plainMember.id],
+    );
+    await assert.rejects(
+      captureService.getStatus(outsiderUser, mCancel.meetingId),
+      { status: 404 },
+    );
+    assert.equal(
+      (await captureService.getStatus(plainMember, mCancel.meetingId))
+        .meetingId,
+      mCancel.meetingId,
+    );
+    await assert.rejects(
+      captureService.recordConsent(
+        plainMember,
+        mCancel.meetingId,
+        { action: 'REVOKE', reason: 'Not manager' },
+        randomUUID(),
+      ),
+      { status: 403 },
     );
 
     // 5. REASSIGN cancellation decision transfers meeting_admin_id atomically!
@@ -539,13 +763,21 @@ test('MW-032 & MW-043: consent gating, auto-join, post-start IN_PROGRESS cancel 
     assert.equal(imported.kind, 'IMPORTED');
     assert.equal(imported.segmentCount, 1);
 
-    // Immutability triggers on consent events, stop commands, reconciliations.
+    // Immutability triggers on consents, consent events, stop commands, stop receipts, reconciliations.
+    await assert.rejects(
+      db.query('DELETE FROM meeting_capture_consents'),
+      /cannot be deleted/,
+    );
     await assert.rejects(
       db.query('DELETE FROM meeting_capture_consent_events'),
       /immutable/,
     );
     await assert.rejects(
       db.query('DELETE FROM vexa_capture_stop_commands'),
+      /cannot be deleted/,
+    );
+    await assert.rejects(
+      db.query('DELETE FROM vexa_capture_stop_receipts'),
       /immutable/,
     );
     await assert.rejects(

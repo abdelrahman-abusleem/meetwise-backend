@@ -89,6 +89,18 @@ export class ApiModule implements NestModule {
       imports: [DatabaseModule],
       inject: [PrismaService],
     };
+    const bindingsCache = new WeakMap<
+      PrismaService,
+      ReturnType<typeof buildApiPhase7Bindings>
+    >();
+    const getBindings = (prisma: PrismaService) => {
+      let cached = bindingsCache.get(prisma);
+      if (!cached) {
+        cached = buildApiPhase7Bindings(config, createPrismaSqlRunner(prisma));
+        bindingsCache.set(prisma, cached);
+      }
+      return cached;
+    };
     return {
       module: ApiModule,
       imports: [
@@ -97,25 +109,18 @@ export class ApiModule implements NestModule {
           : []),
         ProtectedTranscriptExportsModule.registerAsync({
           ...database,
-          useFactory: (prisma: PrismaService) =>
-            buildApiPhase7Bindings(config, createPrismaSqlRunner(prisma))
-              .exports,
+          useFactory: (prisma: PrismaService) => getBindings(prisma).exports,
         }),
         ProtectedAnalysisReviewModule.registerAsync({
           ...database,
-          useFactory: (prisma: PrismaService) =>
-            buildApiPhase7Bindings(config, createPrismaSqlRunner(prisma))
-              .review,
+          useFactory: (prisma: PrismaService) => getBindings(prisma).review,
         }),
         ...(config.secrets.vexa
           ? [
               VexaCompletionWebhooksModule.registerAsync({
                 ...database,
                 useFactory: (prisma: PrismaService) => {
-                  const bindings = buildApiPhase7Bindings(
-                    config,
-                    createPrismaSqlRunner(prisma),
-                  ).vexa;
+                  const bindings = getBindings(prisma).vexa;
                   if (!bindings)
                     throw new Error('phase7-vexa-webhook-bindings-missing');
                   return bindings;

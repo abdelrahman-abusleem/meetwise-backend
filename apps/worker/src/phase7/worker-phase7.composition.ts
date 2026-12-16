@@ -165,6 +165,8 @@ export function buildWorkerVexaFactories(
   config: Phase7RuntimeConfig,
   transport: typeof fetch = fetch,
 ): WorkerVexaFactories | null {
+  if (config?.role !== 'worker')
+    throw new Error('phase7-worker-runtime-config-invalid');
   const vexa = config.secrets.vexa;
   if (!vexa) return null;
   const database = {
@@ -172,9 +174,19 @@ export function buildWorkerVexaFactories(
     inject: [PrismaService],
   };
   const policy = new PostgresVexaCapturePolicy();
-  const buildRuntimes = (prisma: PrismaService) => {
+  type RuntimeBundle = {
+    runner: ReturnType<typeof createPrismaSqlRunner>;
+    entries: {
+      conn: (typeof vexa.connections)[number];
+      runtime: PostgresVexaCaptureRuntime;
+    }[];
+  };
+  const runtimeCache = new WeakMap<PrismaService, RuntimeBundle>();
+  const buildRuntimes = (prisma: PrismaService): RuntimeBundle => {
+    const existing = runtimeCache.get(prisma);
+    if (existing) return existing;
     const runner = createPrismaSqlRunner(prisma);
-    return {
+    const created: RuntimeBundle = {
       runner,
       entries: vexa.connections.map((conn) => ({
         conn,
@@ -196,6 +208,8 @@ export function buildWorkerVexaFactories(
         ),
       })),
     };
+    runtimeCache.set(prisma, created);
+    return created;
   };
 
   return Object.freeze({

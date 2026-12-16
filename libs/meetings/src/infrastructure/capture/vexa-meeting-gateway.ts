@@ -30,6 +30,11 @@ export interface VexaCaptureAdmission {
     session: VexaBoundSession,
     purpose: 'STATUS' | 'TRANSCRIPT',
   ): Promise<boolean>;
+  // Revalidate that a durable stop command exists on this connection before
+  // issuing DELETE /bots/google_meet/:id.
+  authorizeStop?(
+    target: Readonly<{ nativeMeetingId: string }>,
+  ): Promise<boolean>;
 }
 type Observation =
   | 'JOINING'
@@ -441,6 +446,17 @@ export class VexaMeetingGateway {
     if (!target || !NATIVE.test(target.nativeMeetingId)) {
       return Object.freeze({ kind: 'FAILED' as const, code: 'INVALID_TARGET' });
     }
+    if (
+      typeof this.admission.authorizeStop !== 'function' ||
+      (await this.admission.authorizeStop({
+        nativeMeetingId: target.nativeMeetingId,
+      })) !== true
+    ) {
+      return Object.freeze({
+        kind: 'FAILED' as const,
+        code: 'STOP_NOT_AUTHORIZED',
+      });
+    }
     try {
       const response = await this.request(
         '/bots/google_meet/' + target.nativeMeetingId,
@@ -456,12 +472,9 @@ export class VexaMeetingGateway {
         return Object.freeze({ kind: 'STOPPED' as const });
       if (response.status === 404)
         return Object.freeze({ kind: 'ALREADY_ABSENT' as const });
-      if (
-        response.status === 400 ||
-        response.status === 401 ||
-        response.status === 403 ||
-        response.status === 422
-      )
+      // P0-5: 401/403 may be temporary credential rotation; return UNKNOWN so
+      // the stop command remains retryable instead of permanently abandoned.
+      if (response.status === 400 || response.status === 422)
         return Object.freeze({
           kind: 'FAILED' as const,
           code: 'HTTP_' + response.status,
@@ -474,8 +487,9 @@ export class VexaMeetingGateway {
 
   /**
    * Read-only reconciliation for UNKNOWN start dispatches via GET /meetings.
-   * Guards against reused meeting links by requiring a unique google_meet record
-   * matching native_meeting_id created at or after claimedAt - 60s.
+   * Guards against reused meeting links and truncated/paginated responses:
+   * fails closed to UNCERTAIN on any pagination indicator or malformed
+   * matching entry (missing/invalid id, timestamp, or status).
    */
   async reconcileUnknown(
     target: Readonly<{ nativeMeetingId: string; claimedAt: Date }>,
@@ -492,6 +506,18 @@ export class VexaMeetingGateway {
       const response = await this.request('/meetings', 'TRANSCRIPT');
       if (response.status !== 200)
         return Object.freeze({ kind: 'UNCERTAIN' as const });
+      if (
+        response.row &&
+        (Boolean(response.row.next_cursor) ||
+          Boolean(response.row.nextCursor) ||
+          Boolean(response.row.has_more) ||
+          Boolean(response.row.hasMore) ||
+          Boolean(response.row.next) ||
+          Boolean(response.row.next_page) ||
+          Boolean(response.row.cursor))
+      ) {
+        return Object.freeze({ kind: 'UNCERTAIN' as const });
+      }
       const rawList = Array.isArray(response.raw)
         ? response.raw
         : Array.isArray(response.row?.meetings)
@@ -502,23 +528,29 @@ export class VexaMeetingGateway {
       const matches: { id: number; state: Observation }[] = [];
       for (const item of rawList) {
         const entry = object(item);
+        if (!entry) return Object.freeze({ kind: 'UNCERTAIN' as const });
         if (
-          !entry ||
           entry.platform !== 'google_meet' ||
-          entry.native_meeting_id !== target.nativeMeetingId ||
-          !positive(entry.id, Number.MAX_SAFE_INTEGER)
+          entry.native_meeting_id !== target.nativeMeetingId
         )
           continue;
+        // P0-4: Any matching google_meet + native_meeting_id entry MUST have a
+        // valid positive id, valid ISO timestamp, and valid status; otherwise
+        // fail closed to UNCERTAIN instead of bypassing the reuse guard.
+        if (!positive(entry.id, Number.MAX_SAFE_INTEGER))
+          return Object.freeze({ kind: 'UNCERTAIN' as const });
         const tsRaw =
           typeof entry.created_at === 'string'
             ? entry.created_at
             : typeof entry.start_time === 'string'
               ? entry.start_time
               : null;
-        if (tsRaw !== null) {
-          const parsedMs = Date.parse(tsRaw);
-          if (Number.isFinite(parsedMs) && parsedMs < floorMs) continue;
-        }
+        if (tsRaw === null)
+          return Object.freeze({ kind: 'UNCERTAIN' as const });
+        const parsedMs = Date.parse(tsRaw);
+        if (!Number.isFinite(parsedMs))
+          return Object.freeze({ kind: 'UNCERTAIN' as const });
+        if (parsedMs < floorMs) continue;
         const state = observation(entry.status);
         if (!state) return Object.freeze({ kind: 'UNCERTAIN' as const });
         matches.push({ id: entry.id, state });

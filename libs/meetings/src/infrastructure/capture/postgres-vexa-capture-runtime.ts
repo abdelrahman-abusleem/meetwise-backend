@@ -272,6 +272,25 @@ export class PostgresVexaCaptureAdmission implements VexaCaptureAdmission {
       );
     });
   }
+
+  async authorizeStop(
+    target: Readonly<{ nativeMeetingId: string }>,
+  ): Promise<boolean> {
+    if (!target || !/^[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(target.nativeMeetingId))
+      return false;
+    return this.runner.$transaction(async (tx) => {
+      const cmd = one(
+        await tx.$queryRaw`
+          SELECT id FROM vexa_capture_stop_commands
+          WHERE connection_id = ${this.connectionId}::uuid
+            AND native_meeting_id = ${target.nativeMeetingId}
+            AND state IN ('REQUESTED', 'UNKNOWN')
+          LIMIT 1
+        `,
+      );
+      return !!cmd && id(cmd.id);
+    });
+  }
 }
 
 // Network I/O runs after the claim transaction commits. The only accepted
