@@ -13,6 +13,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  PreconditionFailedException,
   ServiceUnavailableException,
   UseGuards,
 } from '@nestjs/common';
@@ -40,6 +41,7 @@ import type { ReviewRevisionEnvelope } from '../../../../../libs/meetings/src/in
 import { ProtectedReviewRejection } from '../../../../../libs/meetings/src/infrastructure/analysis/protected-review-rejection';
 import type { ReviewRejectionEnvelope } from '../../../../../libs/meetings/src/infrastructure/analysis/review-rejection-envelope';
 import { PostgresExternalCreateApprovalStore } from '../../../../../libs/meetings/src/infrastructure/analysis/postgres-external-create-approval.store';
+import { PostgresDuplicateReviewStore } from '../../../../../libs/meetings/src/infrastructure/analysis/postgres-duplicate-review.store';
 import type { WorkerBindingFactory } from '../../../../../libs/meetings/src/infrastructure/nest/worker-composition.module';
 import { AuthModule } from '../auth/auth.module';
 import type { AuthenticatedUser } from '../auth/auth.types';
@@ -53,6 +55,7 @@ export interface ProtectedAnalysisReviewConfig {
   readonly runner: AnalysisRunSqlRunner;
   readonly content: ProtectedReviewContent;
   readonly policy: ReviewContentPolicy;
+  readonly duplicates?: PostgresDuplicateReviewStore;
   readonly bulk?: Readonly<{
     key: Uint8Array;
     ttlMs: number;
@@ -100,8 +103,22 @@ function bind(config: ProtectedAnalysisReviewConfig) {
           config.policy,
           config.edit.validation,
           config.edit.maxTextBytes,
+          config.duplicates
+            ? async (tx, revised) => {
+                const rows = (await tx.$queryRaw`
+                  SELECT department_id AS "departmentId"
+                  FROM meetings WHERE id = ${revised.meetingId}::uuid
+                `) as { departmentId: string | null }[];
+                const departmentId = rows[0]?.departmentId ?? null;
+                await config.duplicates!.indexAndScanItem(tx, {
+                  ...revised,
+                  departmentId,
+                });
+              }
+            : undefined,
         )
       : null,
+    duplicates: config.duplicates ?? null,
     rejection: config.rejection
       ? new ProtectedReviewRejection(
           config.runner,
@@ -176,6 +193,82 @@ export class ProtectedAnalysisReviewController {
       throw new BadRequestException();
     const choice = input.choice;
     const routeId = input.routeId;
+    if (choice === 'LINK_EXISTING') {
+      const allowedKeys = new Set([
+        'choice',
+        'expectedVersion',
+        'candidateRef',
+        'source',
+        'externalUrl',
+        'reason',
+      ]);
+      if (
+        Object.keys(input).some((k) => !allowedKeys.has(k)) ||
+        typeof input.candidateRef !== 'string' ||
+        !input.candidateRef.trim()
+      )
+        throw new BadRequestException();
+      const duplicates = this.binding.duplicates;
+      if (!duplicates) throw new ServiceUnavailableException();
+      const source =
+        input.source === 'EXTERNAL_JIRA' ||
+        input.source === 'EXTERNAL_GITHUB' ||
+        input.source === 'INTERNAL'
+          ? input.source
+          : input.source === undefined
+            ? ('INTERNAL' as const)
+            : null;
+      if (!source) throw new BadRequestException();
+      const externalUrl =
+        input.externalUrl === undefined || input.externalUrl === null
+          ? null
+          : typeof input.externalUrl === 'string'
+            ? input.externalUrl
+            : undefined;
+      if (externalUrl === undefined) throw new BadRequestException();
+      const reason =
+        input.reason === undefined || input.reason === null
+          ? null
+          : typeof input.reason === 'string'
+            ? input.reason
+            : undefined;
+      if (reason === undefined) throw new BadRequestException();
+      const actorContext = {
+        actorId: actor.id,
+        familyId: actor.familyId,
+        tokenVersion: actor.tokenVersion,
+      };
+      const requestHash = hash(key);
+      const requestDigest = hash(
+        JSON.stringify([
+          'meetwise-approval-http-v1',
+          meetingId,
+          itemId,
+          input.expectedVersion,
+          choice,
+          source,
+          input.candidateRef,
+          externalUrl,
+          reason,
+        ]),
+      );
+      return this.safe(() =>
+        duplicates.approveLinkExisting(
+          actorContext,
+          meetingId,
+          itemId,
+          input.expectedVersion as number,
+          requestHash,
+          requestDigest,
+          {
+            candidateRef: input.candidateRef as string,
+            source,
+            externalUrl,
+            reason,
+          },
+        ),
+      );
+    }
     if (
       choice === 'KEEP_INTERNAL'
         ? Object.keys(input).sort().join(',') !== 'choice,expectedVersion'
@@ -291,11 +384,18 @@ export class ProtectedAnalysisReviewController {
         code === 'internal-approval-not-authorized' ||
         code === 'external-create-approval-not-authorized' ||
         code === 'review-rejection-not-authorized' ||
-        code === 'review-edit-not-authorized'
+        code === 'review-edit-not-authorized' ||
+        code === 'duplicate-review-not-authorized'
       )
         throw new NotFoundException();
-      if (code === 'review-rejection-invalid' || code === 'review-edit-invalid')
+      if (
+        code === 'review-rejection-invalid' ||
+        code === 'review-edit-invalid' ||
+        code === 'duplicate-review-invalid'
+      )
         throw new BadRequestException();
+      if (code === 'duplicate-review-stale-version')
+        throw new PreconditionFailedException('Stale item version');
       if (
         [
           'review-edit-conflict',
@@ -310,6 +410,8 @@ export class ProtectedAnalysisReviewController {
           'external-create-approval-snapshot-unverified',
           'internal-approval-policy-refused',
           'external-create-approval-policy-refused',
+          'duplicate-review-conflict',
+          'duplicate-review-evidence-invalid',
         ].includes(code)
       )
         throw new ConflictException('Approval unavailable');
@@ -461,6 +563,12 @@ export class ProtectedAnalysisReviewModule {
             config: ProtectedAnalysisReviewConfig,
             binding: Binding,
           ) => new ProtectedAnalysisInventory(config.runner, binding.review),
+        },
+        {
+          provide: PostgresDuplicateReviewStore,
+          inject: [configToken],
+          useFactory: (config: ProtectedAnalysisReviewConfig) =>
+            config.duplicates ?? null,
         },
       ],
     };

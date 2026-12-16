@@ -6,6 +6,7 @@ import {
   type AnalysisSourceAuthority,
 } from '../analysis/compose-gemini-analysis-runtime';
 import { ProtectedReviewContent } from '../analysis/protected-review-content';
+import { PostgresDuplicateReviewStore } from '../analysis/postgres-duplicate-review.store';
 import { ReviewRevisionEnvelope } from '../analysis/review-revision-envelope';
 import { ReviewRejectionEnvelope } from '../analysis/review-rejection-envelope';
 import { TranscriptEnvelope } from '../transcript-envelope';
@@ -115,6 +116,7 @@ export interface Phase7ReviewBindings {
   readonly runner: AnalysisRunSqlRunner;
   readonly content: ProtectedReviewContent;
   readonly policy: PostgresReviewContentPolicy;
+  readonly duplicates: PostgresDuplicateReviewStore;
   readonly bulk: Readonly<{
     key: Uint8Array;
     ttlMs: number;
@@ -146,10 +148,16 @@ export function buildPhase7ReviewBindings(
     config.secrets.commitmentKey,
     revisionEnvelope,
   );
+  const duplicates = new PostgresDuplicateReviewStore(
+    runner,
+    config.secrets.commitmentKey,
+    content,
+  );
   return Object.freeze({
     runner,
     content,
     policy: new PostgresReviewContentPolicy(),
+    duplicates,
     bulk: Object.freeze({
       key: config.secrets.bulkApprovalKey,
       ttlMs: config.bulkApprovalTtlMs,

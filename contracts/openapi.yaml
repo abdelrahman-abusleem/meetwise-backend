@@ -2758,7 +2758,10 @@ paths:
         - Review
       summary: Fetch visibility-filtered duplicate candidates
       operationId: get_analysis_items_itemId_duplicates
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       responses:
         '200':
           description: Success
@@ -2771,55 +2774,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version mismatch
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
       parameters:
@@ -2829,6 +2802,110 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            maxLength: 256
+  /analysis-items/{itemId}/duplicates/decision:
+    post:
+      tags:
+        - Review
+      summary: Record explicit human duplicate review decision for an item version
+      operationId: post_analysis_items_itemId_duplicates_decision
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      security:
+        - cookieAccess: []
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DuplicateDecisionRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DuplicateDecisionResult'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '412':
+          description: Precondition failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
   /analysis-items/{itemId}/approve:
     post:
       tags:
@@ -8655,27 +8732,183 @@ components:
             - 'null'
     DuplicateCandidatePage:
       type: object
+      additionalProperties: false
+      required:
+        - itemId
+        - itemVersion
+        - candidateCount
+        - candidates
+        - decision
+        - nextCursor
       properties:
-        items:
+        itemId:
+          type: string
+          format: uuid
+        itemVersion:
+          type: integer
+          minimum: 0
+        candidateCount:
+          type: integer
+          minimum: 0
+        candidates:
           type: array
           items:
             type: object
+            additionalProperties: false
+            required:
+              - id
+              - itemId
+              - itemVersion
+              - source
+              - candidateRef
+              - score
+              - computedAt
+              - safePreview
             properties:
-              candidateRef:
+              id:
                 type: string
-              title:
+                format: uuid
+              itemId:
                 type: string
+                format: uuid
+              itemVersion:
+                type: integer
+                minimum: 0
               source:
                 type: string
                 enum:
                   - INTERNAL
-                  - JIRA
-                  - GITHUB
+                  - EXTERNAL_JIRA
+                  - EXTERNAL_GITHUB
+              candidateRef:
+                type: string
+                maxLength: 512
               score:
                 type: number
-              url:
+                minimum: 0
+                maximum: 1
+              computedAt:
                 type: string
-                format: uri
+                format: date-time
+              safePreview:
+                type: string
+                maxLength: 240
+        decision:
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required:
+                - decisionId
+                - choice
+                - source
+                - candidateRef
+                - decidedAt
+              properties:
+                decisionId:
+                  type: string
+                  format: uuid
+                choice:
+                  type: string
+                  enum:
+                    - LINK_EXISTING
+                    - CREATE_NEW
+                    - KEEP_INTERNAL
+                source:
+                  type: string
+                  enum:
+                    - INTERNAL
+                    - EXTERNAL_JIRA
+                    - EXTERNAL_GITHUB
+                candidateRef:
+                  type:
+                    - string
+                    - 'null'
+                decidedAt:
+                  type: string
+                  format: date-time
+        nextCursor:
+          type:
+            - string
+            - 'null'
+    DuplicateDecisionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - choice
+      properties:
+        choice:
+          type: string
+          enum:
+            - LINK_EXISTING
+            - CREATE_NEW
+            - KEEP_INTERNAL
+        candidateRef:
+          type:
+            - string
+            - 'null'
+          maxLength: 512
+        source:
+          type:
+            - string
+            - 'null'
+          enum:
+            - INTERNAL
+            - EXTERNAL_JIRA
+            - EXTERNAL_GITHUB
+            - null
+        externalUrl:
+          type:
+            - string
+            - 'null'
+          maxLength: 2048
+        reason:
+          type:
+            - string
+            - 'null'
+          maxLength: 256
+    DuplicateDecisionResult:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - decisionId
+        - itemId
+        - itemVersion
+        - choice
+        - source
+        - candidateRef
+      properties:
+        kind:
+          type: string
+          enum:
+            - DECIDED
+            - REPLAYED
+        decisionId:
+          type: string
+          format: uuid
+        itemId:
+          type: string
+          format: uuid
+        itemVersion:
+          type: integer
+          minimum: 0
+        choice:
+          type: string
+          enum:
+            - LINK_EXISTING
+            - CREATE_NEW
+            - KEEP_INTERNAL
+        source:
+          type: string
+          enum:
+            - INTERNAL
+            - EXTERNAL_JIRA
+            - EXTERNAL_GITHUB
+        candidateRef:
+          type:
+            - string
+            - 'null'
     ApprovalResult:
       type: object
       properties:

@@ -4,6 +4,7 @@ import {
   PostgresReviewAuthorityStore,
   type ReviewAuthorityContext,
 } from '../analysis/postgres-review-authority.store';
+import { hasUnresolvedDuplicateCandidates } from '../analysis/postgres-duplicate-review.store';
 import type {
   ProtectedReviewItem,
   ReviewContentPolicy,
@@ -211,13 +212,26 @@ export class PostgresReviewContentPolicy implements ReviewContentPolicy {
     return false;
   }
 
-  duplicateComplete(read: Read, command: unknown): Promise<boolean> {
-    void read;
-    void command;
-    // The canonical execution identity is the exact-duplicate gate. Candidate
-    // discovery thresholds are not approved (MW-021), so no item is silently
-    // marked as a duplicate here.
-    return Promise.resolve(true);
+  async duplicateComplete(read: Read, command: unknown): Promise<boolean> {
+    if (!command || typeof command !== 'object') return false;
+    const record = command as Record<string, unknown>;
+    const itemId = record.itemId;
+    const expectedVersion = record.expectedVersion;
+    const actorId = record.actorId;
+    if (
+      typeof itemId !== 'string' ||
+      typeof actorId !== 'string' ||
+      typeof expectedVersion !== 'number' ||
+      !Number.isSafeInteger(expectedVersion) ||
+      expectedVersion < 0
+    )
+      return false;
+    return !(await hasUnresolvedDuplicateCandidates(
+      read,
+      itemId,
+      expectedVersion,
+      { actorId },
+    ));
   }
 }
 
@@ -287,16 +301,19 @@ export class PostgresBulkReviewScope implements BulkReviewScope {
     return facts?.role === 'APPROVER' && facts.canReadTranscript === true;
   }
 
-  duplicateReady(
+  async duplicateReady(
     read: Read,
     item: ReviewAuthorityContext & {
       readonly itemId: string;
       readonly expectedVersion: number;
     },
   ): Promise<boolean> {
-    void read;
-    void item;
-    return Promise.resolve(true);
+    return !(await hasUnresolvedDuplicateCandidates(
+      read,
+      item.itemId,
+      item.expectedVersion,
+      { actorId: item.actorId },
+    ));
   }
 }
 

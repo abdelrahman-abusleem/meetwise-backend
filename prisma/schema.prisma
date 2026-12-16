@@ -155,6 +155,8 @@ model User {
   verifiedSpeakerMappings SpeakerIdentityMapping[] @relation("SpeakerMappingVerifier")
   speakerCorrectionAudits SpeakerIdentityCorrectionAudit[]
   participantRequests MeetingParticipantRequest[]
+  duplicateDecisions DuplicateDecision[]
+  externalReferences ExternalReference[]
   cancellationRequests CancellationRequest[]
   cancellationSubmissions CancellationSubmission[]
   cancellationRequestAudit CancellationRequestAudit[]
@@ -216,6 +218,7 @@ model Department {
   membershipEvents MembershipEvent[]
   meetings Meeting[]
   externalExecutionRoutes ExternalExecutionRoute[]
+  itemTitleFingerprints AnalysisItemTitleFingerprint[]
 
   @@map("departments")
 }
@@ -463,6 +466,8 @@ model Meeting {
   speakerIdentityMappings SpeakerIdentityMapping[]
   segmentSpeakerLinks TranscriptSegmentSpeaker[]
   speakerCorrectionAudits SpeakerIdentityCorrectionAudit[]
+  itemTitleFingerprints AnalysisItemTitleFingerprint[]
+  duplicateCandidatesAsSource DuplicateCandidate[] @relation("DuplicateCandidateMeeting")
   @@index([departmentId,createdAt,id])
   @@index([meetingAdminId,lifecycle])
   @@map("meetings")
@@ -934,6 +939,11 @@ model AnalysisItem {
  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
  run AnalysisRun @relation(fields:[runId,meetingId,transcriptId],references:[id,meetingId,transcriptId],onDelete:Restrict,onUpdate:NoAction,map:"analysis_items_run_context_fkey")
  evidence ItemEvidence[]
+ titleFingerprint AnalysisItemTitleFingerprint?
+ duplicateCandidates DuplicateCandidate[] @relation("DuplicateCandidateItem")
+ duplicateCandidatesTarget DuplicateCandidate[] @relation("DuplicateCandidateTarget")
+ duplicateDecisions DuplicateDecision[]
+ externalReferences ExternalReference[]
  @@unique([id,meetingId,transcriptId])
  @@index([runId,status],map:"analysis_items_run_status_idx")
  @@index([meetingId,createdAt,id],map:"analysis_items_meeting_page_idx")
@@ -983,6 +993,7 @@ model ApprovalDecision {
  approver User @relation("ApprovalApprover",fields:[approverId],references:[id],onDelete:Restrict,onUpdate:NoAction)
  revision ReviewRevision? @relation(fields:[itemId,approvedItemVersion,reviewerId],references:[itemId,version,editorId],onDelete:Restrict,onUpdate:NoAction,map:"approval_decisions_review_fkey")
  snapshot ApprovedPayloadSnapshot?
+ duplicateDecisions DuplicateDecision[]
  @@unique([itemId,approvedItemVersion])
  @@unique([itemId,approverId,requestHash])
  @@unique([id,itemId,approvedItemVersion])
@@ -1451,4 +1462,81 @@ model SpeakerIdentityCorrectionAudit {
   @@unique([actorId, keyHash], map:"speaker_identity_correction_audit_actor_key_ux")
   @@index([meetingId, createdAt(sort: Desc), id], map:"speaker_identity_correction_audit_meeting_idx")
   @@map("speaker_identity_correction_audit")
+}
+
+model AnalysisItemTitleFingerprint {
+  itemId String @id @map("item_id") @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  departmentId String? @map("department_id") @db.Uuid
+  kind String @db.VarChar(64)
+  itemVersion Int @map("item_version")
+  exactFingerprint String @map("exact_fingerprint") @db.Char(64)
+  normalizedFingerprint String @map("normalized_fingerprint") @db.Char(64)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+  item AnalysisItem @relation(fields:[itemId], references:[id], onDelete:Restrict)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
+  department Department? @relation(fields:[departmentId], references:[id], onDelete:Restrict)
+  @@index([departmentId, kind, normalizedFingerprint], map:"analysis_item_fp_dept_norm_idx")
+  @@index([departmentId, kind, exactFingerprint], map:"analysis_item_fp_dept_exact_idx")
+  @@map("analysis_item_title_fingerprints")
+}
+
+model DuplicateCandidate {
+  id String @id @db.Uuid
+  itemId String @map("item_id") @db.Uuid
+  itemVersion Int @map("item_version")
+  source String @db.VarChar(32)
+  matchKind String @map("match_kind") @db.VarChar(32)
+  candidateRef String @map("candidate_ref") @db.VarChar(512)
+  candidateItemId String? @map("candidate_item_id") @db.Uuid
+  candidateMeetingId String? @map("candidate_meeting_id") @db.Uuid
+  score Float
+  safePreview String @map("safe_preview") @db.VarChar(240)
+  computedAt DateTime @default(now()) @map("computed_at") @db.Timestamptz(3)
+  item AnalysisItem @relation("DuplicateCandidateItem", fields:[itemId], references:[id], onDelete:Restrict)
+  candidateItem AnalysisItem? @relation("DuplicateCandidateTarget", fields:[candidateItemId], references:[id], onDelete:Restrict)
+  candidateMeeting Meeting? @relation("DuplicateCandidateMeeting", fields:[candidateMeetingId], references:[id], onDelete:Restrict)
+  @@unique([itemId, itemVersion, source, candidateRef])
+  @@index([itemId, itemVersion, computedAt, id], map:"duplicate_candidates_item_version_idx")
+  @@map("duplicate_candidates")
+}
+
+model DuplicateDecision {
+  id String @id @db.Uuid
+  itemId String @map("item_id") @db.Uuid
+  itemVersion Int @map("item_version")
+  approvalDecisionId String? @map("approval_decision_id") @db.Uuid
+  choice String @db.VarChar(32)
+  source String @default("INTERNAL") @db.VarChar(32)
+  candidateRef String? @map("candidate_ref") @db.VarChar(512)
+  decidedById String @map("decided_by_id") @db.Uuid
+  keyHash String @map("key_hash") @db.Char(64)
+  payloadHash String @map("payload_hash") @db.Char(64)
+  reason String? @db.VarChar(256)
+  decidedAt DateTime @default(now()) @map("decided_at") @db.Timestamptz(3)
+  item AnalysisItem @relation(fields:[itemId], references:[id], onDelete:Restrict)
+  approval ApprovalDecision? @relation(fields:[approvalDecisionId], references:[id], onDelete:Restrict)
+  decidedBy User @relation(fields:[decidedById], references:[id], onDelete:Restrict)
+  externalReferences ExternalReference[]
+  @@unique([itemId, itemVersion])
+  @@unique([decidedById, keyHash], map:"duplicate_decisions_actor_key_ux")
+  @@map("duplicate_decisions")
+}
+
+model ExternalReference {
+  id String @id @db.Uuid
+  analysisItemId String @map("analysis_item_id") @db.Uuid
+  approvedRevision Int @map("approved_revision")
+  duplicateDecisionId String @map("duplicate_decision_id") @db.Uuid
+  source String @db.VarChar(32)
+  externalRef String @map("external_ref") @db.VarChar(512)
+  externalUrl String? @map("external_url") @db.VarChar(2048)
+  linkedById String @map("linked_by_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  item AnalysisItem @relation(fields:[analysisItemId], references:[id], onDelete:Restrict)
+  duplicateDecision DuplicateDecision @relation(fields:[duplicateDecisionId], references:[id], onDelete:Restrict)
+  linkedBy User @relation(fields:[linkedById], references:[id], onDelete:Restrict)
+  @@unique([analysisItemId, approvedRevision, source, externalRef])
+  @@index([analysisItemId, approvedRevision], map:"external_references_item_idx")
+  @@map("external_references")
 }
