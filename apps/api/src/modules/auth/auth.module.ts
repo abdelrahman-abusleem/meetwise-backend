@@ -4,6 +4,8 @@ import { AccountProvisioningService } from './account-provisioning.service';
 import { AdministrativeResetController } from './administrative-reset.controller';
 import { AdministrativeResetService } from './administrative-reset.service';
 import { TemporaryPasswordController } from './temporary-password.controller';
+import { UsersDirectoryController } from './users-directory.controller';
+import { UsersDirectoryService } from './users-directory.service';
 import { SystemRolesGuard } from './guards/system-roles.guard';
 import { ActorAuthorityService } from './services/actor-authority.service';
 import { SessionFamilyService } from './services/session-family.service';
@@ -38,6 +40,7 @@ import { SecurityModule } from '@meetwise/security';
   ],
   controllers: [
     AccountProvisioningController,
+    UsersDirectoryController,
     AccountActivationController,
     AuthController,
     AdministrativeResetController,
@@ -45,6 +48,7 @@ import { SecurityModule } from '@meetwise/security';
   ],
   providers: [
     AccountProvisioningService,
+    UsersDirectoryService,
     AdministrativeResetService,
     ActorAuthorityService,
     SystemRolesGuard,

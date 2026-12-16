@@ -86,7 +86,7 @@ exports.assertImplementedDeclarations = () => {
         },
       ]);
     }
-  assert.equal(count, 65, 'Implemented nonwizard operation inventory changed');
+  assert.equal(count, 81, 'Implemented nonwizard operation inventory changed');
   assert.deepEqual(doc.paths['/setup/complete'].post.security, [
     { setupBootstrap: [] },
   ]);

@@ -152,6 +152,8 @@ test('MW-032 & MW-043: consent gating, auto-join, post-start IN_PROGRESS cancel 
 
     let nextProviderId = 500;
     let happyProviderStatus = 'active';
+    let failedPreAdmitProviderId = null;
+    let preAdmitFailReady = false;
     const providerCalls = [];
     const transport = async (url, init) => {
       const method = init?.method ?? 'GET';
@@ -162,6 +164,18 @@ test('MW-032 & MW-043: consent gating, auto-join, post-start IN_PROGRESS cancel 
           throw new Error('simulated network timeout');
         }
         nextProviderId++;
+        if (body.native_meeting_id === 'sch-fail-aaa') {
+          failedPreAdmitProviderId = nextProviderId;
+          return new Response(
+            JSON.stringify({
+              id: nextProviderId,
+              platform: 'google_meet',
+              native_meeting_id: body.native_meeting_id,
+              status: 'awaiting_admission',
+            }),
+            { status: 201 },
+          );
+        }
         return new Response(
           JSON.stringify({
             id: nextProviderId,
@@ -180,6 +194,17 @@ test('MW-032 & MW-043: consent gating, auto-join, post-start IN_PROGRESS cancel 
       }
       if (method === 'GET' && url.includes('/meetings/')) {
         const providerId = Number(url.split('/').pop());
+        if (providerId === failedPreAdmitProviderId) {
+          return new Response(
+            JSON.stringify({
+              id: providerId,
+              platform: 'google_meet',
+              native_meeting_id: 'sch-fail-aaa',
+              status: preAdmitFailReady ? 'failed' : 'awaiting_admission',
+            }),
+            { status: 200 },
+          );
+        }
         return new Response(
           JSON.stringify({
             id: providerId,
@@ -762,6 +787,91 @@ test('MW-032 & MW-043: consent gating, auto-join, post-start IN_PROGRESS cancel 
     });
     assert.equal(imported.kind, 'IMPORTED');
     assert.equal(imported.segmentCount, 1);
+
+    // Review #6 P1-3: SCHEDULED + BOUND (awaiting_admission) meeting whose bot fails
+    // transitions to ENDED and bumps schedule_version (fencing late callbacks).
+    const mPreAdmitFail = await seedScheduledMeeting('sch-fail-aaa', managerA.id);
+    await captureService.recordConsent(
+      managerA,
+      mPreAdmitFail.meetingId,
+      {
+        action: 'GRANT',
+        policyVersion: 'mw-consent-2026-v1',
+        jurisdiction: 'US',
+        disclosureMode: 'INVITE_AND_IN_MEETING_NOTICE',
+      },
+      randomUUID(),
+    );
+    await worker.runOnce(); // dispatches -> BOUND with awaiting_admission -> stays SCHEDULED
+    const beforeFail = await captureService.getStatus(
+      managerA,
+      mPreAdmitFail.meetingId,
+    );
+    assert.equal(beforeFail.lifecycle, 'SCHEDULED');
+    assert.equal(beforeFail.scheduleVersion, 1);
+    preAdmitFailReady = true;
+    const tickFailed = await worker.runOnce(); // observes 'failed' -> ENDED + version bump
+    assert.equal(tickFailed.observedEnded, 1);
+    const afterFail = await captureService.getStatus(
+      managerA,
+      mPreAdmitFail.meetingId,
+    );
+    assert.equal(afterFail.lifecycle, 'ENDED');
+    assert.equal(afterFail.scheduleVersion, 2);
+
+    // Review #6 P1-2: REVOKE and requestStop MUST remain allowed even if department is DISABLED,
+    // while GRANT is still blocked on a DISABLED department!
+    const mDisabledStop = await seedScheduledMeeting('dis-stop-aaa', managerA.id);
+    const mDisabledRevoke = await seedScheduledMeeting('dis-revk-aaa', managerA.id);
+    const mDisabledGrant = await seedScheduledMeeting('dis-grnt-aaa', managerA.id);
+    for (const m of [mDisabledStop, mDisabledRevoke]) {
+      await captureService.recordConsent(
+        managerA,
+        m.meetingId,
+        {
+          action: 'GRANT',
+          policyVersion: 'mw-consent-2026-v1',
+          jurisdiction: 'EU-GDPR',
+          disclosureMode: 'INVITE_AND_IN_MEETING_NOTICE',
+        },
+        randomUUID(),
+      );
+    }
+    await worker.runOnce();
+    await db.query("UPDATE departments SET status = 'DISABLED' WHERE id = $1", [
+      techDeptId,
+    ]);
+    await assert.rejects(
+      captureService.recordConsent(
+        managerA,
+        mDisabledGrant.meetingId,
+        {
+          action: 'GRANT',
+          policyVersion: 'mw-consent-2026-v1',
+          jurisdiction: 'EU-GDPR',
+          disclosureMode: 'INVITE_AND_IN_MEETING_NOTICE',
+        },
+        randomUUID(),
+      ),
+      { status: 409 },
+    );
+    const disabledStop = await captureService.requestStop(
+      managerA,
+      mDisabledStop.meetingId,
+      { reason: 'Stop active bot despite disabled dept' },
+      randomUUID(),
+    );
+    assert.equal(disabledStop.state, 'REQUESTED');
+    const disabledRevoke = await captureService.recordConsent(
+      managerA,
+      mDisabledRevoke.meetingId,
+      { action: 'REVOKE', reason: 'Revoke consent despite disabled dept' },
+      randomUUID(),
+    );
+    assert.equal(disabledRevoke.status, 'REVOKED');
+    await db.query("UPDATE departments SET status = 'ACTIVE' WHERE id = $1", [
+      techDeptId,
+    ]);
 
     // Immutability triggers on consents, consent events, stop commands, stop receipts, reconciliations.
     await assert.rejects(

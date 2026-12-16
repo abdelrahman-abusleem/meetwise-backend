@@ -26,7 +26,7 @@ export interface VexaCaptureWorkerBindings {
   readonly intervalMs: number;
   /** Minimum age in seconds before UNKNOWN dispatches are reconciled (default 60s). */
   readonly reconcileGraceSeconds?: number;
-  /** Timeout in seconds before crash-stuck DISPATCHING rows promote to UNKNOWN (default 120s). */
+  /** Timeout in seconds before crash-stuck DISPATCHING rows promote to UNKNOWN (default 180s). */
   readonly dispatchingTimeoutSeconds?: number;
 }
 
@@ -86,7 +86,7 @@ export class VexaCaptureWorkerDispatcher
 
   constructor(config: VexaCaptureWorkerBindings) {
     const reconcileGraceSeconds = config?.reconcileGraceSeconds ?? 60;
-    const dispatchingTimeoutSeconds = config?.dispatchingTimeoutSeconds ?? 120;
+    const dispatchingTimeoutSeconds = config?.dispatchingTimeoutSeconds ?? 180;
     if (
       !config ||
       typeof config.runner?.$transaction !== 'function' ||
@@ -644,16 +644,22 @@ export class VexaCaptureWorkerDispatcher
         botSessionId,
         scheduleVersion,
       );
-      if (!guard.stillEligible || guard.lifecycle !== 'IN_PROGRESS')
+      if (
+        !guard.stillEligible ||
+        (guard.lifecycle !== 'SCHEDULED' && guard.lifecycle !== 'IN_PROGRESS')
+      )
         return false;
       await tx.$executeRaw`
         UPDATE transcripts SET state = 'PARTIAL', is_partial = true
         WHERE meeting_id = ${meetingId}::uuid AND state = 'RECEIVING'
       `;
       const updated = await tx.$executeRaw`
-        UPDATE meetings SET lifecycle = 'ENDED', version = version + 1
+        UPDATE meetings
+        SET lifecycle = 'ENDED',
+          version = version + 1,
+          schedule_version = schedule_version + 1
         WHERE id = ${meetingId}::uuid
-          AND lifecycle = 'IN_PROGRESS'
+          AND lifecycle IN ('SCHEDULED', 'IN_PROGRESS')
           AND schedule_version = ${scheduleVersion}::integer
       `;
       return updated === 1;
@@ -694,7 +700,7 @@ export class VexaCaptureWorkerDispatcher
       for (const cmd of rows) {
         await tx.$executeRaw`
           UPDATE vexa_capture_stop_commands
-          SET leased_until = clock_timestamp() + interval '30 seconds'
+          SET leased_until = clock_timestamp() + interval '150 seconds'
           WHERE id = ${cmd.id}::uuid AND state IN ('REQUESTED', 'UNKNOWN')
         `;
       }
@@ -857,6 +863,14 @@ export class VexaCaptureWorkerDispatcher
             : 'Provider confirmed no active/recent bot for native link';
 
         const didInsert = await this.runner.$transaction(async (tx) => {
+          // Canonical lock order (P2-4): lock meetings FOR UPDATE before
+          // inserting vexa_capture_reconciliations (which takes FK share on dispatches).
+          const guard = await this.lockMeetingCaptureGuard(
+            tx,
+            row.meetingId,
+            row.botSessionId,
+            row.scheduleVersion,
+          );
           const inserted = await tx.$executeRaw`
             INSERT INTO vexa_capture_reconciliations(
               id, bot_session_id, meeting_id, connection_id, native_meeting_id,
@@ -869,22 +883,14 @@ export class VexaCaptureWorkerDispatcher
             )
             ON CONFLICT (bot_session_id) DO NOTHING
           `;
-          if (recOutcome === 'CONFIRMED_BOUND') {
-            const guard = await this.lockMeetingCaptureGuard(
+          if (recOutcome === 'CONFIRMED_BOUND' && !guard.stillEligible) {
+            await this.enqueueWorkerStopForDispatch(
               tx,
-              row.meetingId,
               row.botSessionId,
-              row.scheduleVersion,
+              row.meetingId,
+              guard.meetingAdminId,
+              'Reconciled live bot on cancelled/revoked meeting; enqueuing automatic stop',
             );
-            if (!guard.stillEligible) {
-              await this.enqueueWorkerStopForDispatch(
-                tx,
-                row.botSessionId,
-                row.meetingId,
-                guard.meetingAdminId,
-                'Reconciled live bot on cancelled/revoked meeting; enqueuing automatic stop',
-              );
-            }
           }
           return inserted === 1;
         });

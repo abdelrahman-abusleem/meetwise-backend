@@ -203,6 +203,12 @@ export class MeetingTransfersService {
       );
     } catch (error) {
       if (
+        (error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2002') ||
+        (error as { code?: unknown } | null)?.code === '23505'
+      )
+        throw new ConflictException('Idempotency key conflict');
+      if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
         [
           'P1001',

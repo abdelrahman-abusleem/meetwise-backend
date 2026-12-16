@@ -19,6 +19,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
+import { PostgresAnalysisRunTriggerStore } from '../../../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-run-trigger.store';
 import { PostgresDuplicateReviewStore } from '../../../../../libs/meetings/src/infrastructure/analysis/postgres-duplicate-review.store';
 import { ProtectedAnalysisInventory } from '../../../../../libs/meetings/src/infrastructure/analysis/protected-analysis-inventory';
 import type { AuthenticatedUser } from '../auth/auth.types';
@@ -46,7 +47,58 @@ export class ProtectedAnalysisInventoryController {
     @Optional()
     @Inject(PostgresDuplicateReviewStore)
     private readonly duplicates?: PostgresDuplicateReviewStore | null,
+    @Optional()
+    @Inject(PostgresAnalysisRunTriggerStore)
+    private readonly analysisTrigger?: PostgresAnalysisRunTriggerStore | null,
   ) {}
+
+  @Post('meetings/:meetingId/analysis-runs')
+  @HttpCode(202)
+  @Header('Cache-Control', 'no-store')
+  triggerAnalysisRun(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
+    @Body() body: unknown,
+    @Headers('idempotency-key') key: unknown,
+  ) {
+    if (typeof key !== 'string' || !IDEMPOTENCY_KEY.test(key))
+      throw new BadRequestException();
+    const input: Record<string, unknown> =
+      body === undefined
+        ? {}
+        : body && typeof body === 'object' && !Array.isArray(body)
+          ? (body as Record<string, unknown>)
+          : (() => {
+              throw new BadRequestException();
+            })();
+    const allowed = new Set([
+      'analysisOutputLanguage',
+      'sourceRunId',
+      'expectedState',
+      'expectedVersion',
+      'chunkIndexes',
+    ]);
+    if (Object.keys(input).some((k) => !allowed.has(k)))
+      throw new BadRequestException();
+    if (!this.analysisTrigger)
+      throw new ServiceUnavailableException(
+        'Analysis trigger service unavailable',
+      );
+    const store = this.analysisTrigger;
+    return this.safe(() =>
+      store.trigger(context(actor), {
+        meetingId,
+        analysisOutputLanguage: input.analysisOutputLanguage as
+          'ar' | 'en' | undefined,
+        sourceRunId: input.sourceRunId as string | undefined,
+        expectedState: input.expectedState as
+          'VALIDATED' | 'NEEDS_REVIEW' | 'FAILED' | undefined,
+        expectedVersion: input.expectedVersion as number | undefined,
+        chunkIndexes: input.chunkIndexes as number[] | undefined,
+        requestHash: digest(key),
+      }),
+    );
+  }
 
   @Get('analysis-runs/:runId')
   @Header('Cache-Control', 'no-store')
@@ -155,20 +207,25 @@ export class ProtectedAnalysisInventoryController {
       )
         throw error;
       const code = error instanceof Error ? error.message : '';
-      if (code === 'duplicate-review-not-authorized')
+      if (
+        code === 'duplicate-review-not-authorized' ||
+        code === 'analysis-trigger-not-authorized'
+      )
         throw new NotFoundException();
       if (
         error instanceof SyntaxError ||
         error instanceof RangeError ||
         code === 'analysis-inventory-request-invalid' ||
-        code === 'duplicate-review-invalid'
+        code === 'duplicate-review-invalid' ||
+        code === 'analysis-trigger-invalid'
       )
         throw new BadRequestException();
       if (code === 'duplicate-review-stale-version')
         throw new PreconditionFailedException('Stale item version');
       if (
         code === 'duplicate-review-conflict' ||
-        code === 'duplicate-review-evidence-invalid'
+        code === 'duplicate-review-evidence-invalid' ||
+        code === 'analysis-trigger-conflict'
       )
         throw new ConflictException('Duplicate decision conflict');
       throw new ServiceUnavailableException('Analysis service unavailable');

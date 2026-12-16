@@ -1,7 +1,16 @@
 import { INestApplication, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import request from 'supertest';
 
 jest.mock('@nestjs/jwt', () => ({
@@ -222,74 +231,100 @@ describe('Capture lifecycle HTTP, OpenAPI contract, and pre-boot Vexa config par
   });
 
   it('rejects PHASE7_VEXA_PAGE_SIZE > 100 and >80-byte UTF-8 botName pre-boot (P0-6)', () => {
-    const key = Buffer.alloc(32, 0x11).toString('base64');
-    const ring = { activeVersion: 'v1', keys: { v1: key } };
-    const baseSecrets = {
-      analysisOutput: ring,
-      analysisFailure: ring,
-      reviewRevision: ring,
-      reviewRejection: ring,
-      export: ring,
-      commitmentKey: key,
-      bulkApprovalKey: key,
-      gemini: {
-        apiKey: 'fixture-key',
-        modelId: 'gemini-2.5-pro',
-        templateVersion: 't1',
-        promptVersion: 'p1',
-        schemaVersion: 's1',
-        analysisLanguage: 'en',
-        allowedKinds: ['ACTION_ITEM'],
-        maxItems: 10,
-        maxEvidencePerItem: 3,
-        maxOutputTokens: 2048,
-        maxRequestBytes: 65536,
-        maxResponseBytes: 65536,
-        timeoutMs: 15000,
-      },
-      providerRoutes: [],
-      vexa: {
-        connections: [
-          {
-            connectionId: '77777777-7777-4777-8777-777777777777',
-            baseUrl: 'https://vexa.example.invalid',
-            botToken: 'bot-tok-1',
-            transcriptToken: 'tx-tok-1',
-            botName: 'م'.repeat(45), // 45 UTF-16 chars, 90 UTF-8 bytes > 80!
-            webhookSecret: Buffer.alloc(32, 0x22).toString('base64'),
-            providerUserId: 42,
-            transcriptionProvider: 'vexa',
-          },
-        ],
-      },
+    const workDir = mkdtempSync(join(tmpdir(), 'mw-phase7-cfg-'));
+    const exportRoot = join(workDir, 'exports');
+    const keyringFile = join(workDir, 'transcript-keyring.json');
+    const secretsFile = join(workDir, 'phase7-secrets.json');
+    const writePrivate = (file: string, data: unknown) => {
+      writeFileSync(file, JSON.stringify(data), 'utf8');
+      if (process.platform !== 'win32') chmodSync(file, 0o600);
     };
-    const baseEnv = {
-      PHASE7_RUNTIME_ENABLED: 'true',
-      PHASE7_EXPORT_ROOT: 'D:/tmp/exports',
-      PHASE7_TRANSCRIPT_KEY_FILE: 'D:/tmp/tx.json',
-      PHASE7_EXPORT_TTL_SECONDS: '3600',
-      PHASE7_BULK_PREVIEW_TTL_MS: '60000',
-      PHASE7_SECRETS_JSON: JSON.stringify(baseSecrets),
-    };
-    expect(() => loadPhase7RuntimeConfig(baseEnv, 'worker')).toThrow();
+    try {
+      mkdirSync(exportRoot);
+      if (process.platform !== 'win32') chmodSync(exportRoot, 0o700);
+      const key = Buffer.alloc(32, 0x11).toString('base64');
+      const ring = { activeVersion: 'v1', keys: { v1: key } };
+      writePrivate(keyringFile, ring);
 
-    const validBotSecrets = {
-      ...baseSecrets,
-      vexa: {
-        connections: [
-          { ...baseSecrets.vexa.connections[0], botName: 'MeetWise Bot' },
-        ],
-      },
-    };
-    expect(() =>
-      loadPhase7RuntimeConfig(
-        {
-          ...baseEnv,
-          PHASE7_SECRETS_JSON: JSON.stringify(validBotSecrets),
-          PHASE7_VEXA_PAGE_SIZE: '101',
+      const validSecrets = {
+        analysisOutput: ring,
+        analysisFailure: ring,
+        reviewRevision: ring,
+        reviewRejection: ring,
+        export: ring,
+        commitmentKey: key,
+        bulkApprovalKey: key,
+        gemini: {
+          apiKey: 'fixture-key',
+          modelId: 'gemini-2.5-pro',
+          templateVersion: 't1',
+          promptVersion: 'p1',
+          schemaVersion: 's1',
+          analysisLanguage: 'en',
+          allowedKinds: ['ACTION_ITEM'],
+          maxItems: 10,
+          maxEvidencePerItem: 3,
+          maxTextBytes: 4096,
+          maxOutputTokens: 2048,
+          maxRequestBytes: 65536,
+          maxResponseBytes: 65536,
+          timeoutMs: 15000,
         },
+        providerRoutes: [],
+        vexa: {
+          connections: [
+            {
+              connectionId: '77777777-7777-4777-8777-777777777777',
+              baseUrl: 'https://vexa.example.invalid',
+              botToken: 'bot-tok-1',
+              transcriptToken: 'tx-tok-1',
+              botName: 'MeetWise Bot',
+              webhookSecret: Buffer.alloc(32, 0x22).toString('base64'),
+              providerUserId: 42,
+              transcriptionProvider: 'vexa',
+            },
+          ],
+        },
+      };
+      const baseEnv = {
+        PHASE7_RUNTIME_ENABLED: 'true',
+        TRANSCRIPT_KEYRING_FILE: keyringFile,
+        PHASE7_SECRETS_FILE: secretsFile,
+        PHASE7_EXPORT_ROOT: exportRoot,
+        SMTP_FROM: 'noreply@example.invalid',
+      };
+
+      // Positive baseline: valid secrets & pageSize=100 MUST load cleanly!
+      writePrivate(secretsFile, validSecrets);
+      const loaded = loadPhase7RuntimeConfig(
+        { ...baseEnv, PHASE7_VEXA_PAGE_SIZE: '100' },
         'worker',
-      ),
-    ).toThrow();
+      );
+      expect(loaded.vexaDispatch.pageSize).toBe(100);
+      expect(loaded.secrets.vexa?.connections[0]?.botName).toBe('MeetWise Bot');
+
+      // Negative 1: PHASE7_VEXA_PAGE_SIZE > 100 MUST fail pre-boot!
+      expect(() =>
+        loadPhase7RuntimeConfig(
+          { ...baseEnv, PHASE7_VEXA_PAGE_SIZE: '101' },
+          'worker',
+        ),
+      ).toThrow('phase7-runtime-config-invalid');
+
+      // Negative 2: 45 Arabic chars = 90 UTF-8 bytes > 80 bytes MUST fail pre-boot!
+      writePrivate(secretsFile, {
+        ...validSecrets,
+        vexa: {
+          connections: [
+            { ...validSecrets.vexa.connections[0], botName: 'م'.repeat(45) },
+          ],
+        },
+      });
+      expect(() => loadPhase7RuntimeConfig(baseEnv, 'worker')).toThrow(
+        'phase7-runtime-config-invalid',
+      );
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
   });
 });

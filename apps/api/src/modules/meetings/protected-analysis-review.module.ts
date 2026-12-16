@@ -12,6 +12,7 @@ import {
   NotFoundException,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   PreconditionFailedException,
   ServiceUnavailableException,
@@ -41,6 +42,7 @@ import type { ReviewRevisionEnvelope } from '../../../../../libs/meetings/src/in
 import { ProtectedReviewRejection } from '../../../../../libs/meetings/src/infrastructure/analysis/protected-review-rejection';
 import type { ReviewRejectionEnvelope } from '../../../../../libs/meetings/src/infrastructure/analysis/review-rejection-envelope';
 import { PostgresExternalCreateApprovalStore } from '../../../../../libs/meetings/src/infrastructure/analysis/postgres-external-create-approval.store';
+import { PostgresAnalysisRunTriggerStore } from '../../../../../libs/meetings/src/infrastructure/analysis/postgres-analysis-run-trigger.store';
 import { PostgresDuplicateReviewStore } from '../../../../../libs/meetings/src/infrastructure/analysis/postgres-duplicate-review.store';
 import type { WorkerBindingFactory } from '../../../../../libs/meetings/src/infrastructure/nest/worker-composition.module';
 import { AuthModule } from '../auth/auth.module';
@@ -57,6 +59,7 @@ export interface ProtectedAnalysisReviewConfig {
   readonly content: ProtectedReviewContent;
   readonly policy: ReviewContentPolicy;
   readonly duplicates?: PostgresDuplicateReviewStore;
+  readonly analysisTrigger?: PostgresAnalysisRunTriggerStore;
   readonly bulk?: Readonly<{
     key: Uint8Array;
     ttlMs: number;
@@ -83,6 +86,7 @@ function bind(config: ProtectedAnalysisReviewConfig) {
   );
   const admission = review.admission();
   return Object.freeze({
+    runner: config.runner,
     review,
     bulk: config.bulk
       ? new PostgresBulkApprovalStore(
@@ -176,6 +180,22 @@ export class ProtectedAnalysisReviewController {
     @Body() body: unknown,
     @Headers('idempotency-key') key: unknown,
   ) {
+    return this.approveResolved(
+      actor,
+      () => Promise.resolve(meetingId),
+      itemId,
+      body,
+      key,
+    );
+  }
+
+  async approveResolved(
+    actor: AuthenticatedUser,
+    resolveMeetingId: () => Promise<string>,
+    itemId: string,
+    body: unknown,
+    key: unknown,
+  ) {
     if (
       !body ||
       typeof body !== 'object' ||
@@ -207,21 +227,22 @@ export class ProtectedAnalysisReviewController {
         tokenVersion: actor.tokenVersion,
       };
       const requestHash = hash(key);
-      const requestDigest = hash(
-        JSON.stringify([
-          'meetwise-approval-http-v1',
-          meetingId,
-          itemId,
-          parsed.expectedVersion,
-          choice,
-          parsed.source,
-          parsed.candidateRef,
-          parsed.externalUrl,
-          parsed.reason,
-        ]),
-      );
-      return this.safe(() =>
-        duplicates.approveLinkExisting(
+      return this.safe(async () => {
+        const meetingId = await resolveMeetingId();
+        const requestDigest = hash(
+          JSON.stringify([
+            'meetwise-approval-http-v1',
+            meetingId,
+            itemId,
+            parsed.expectedVersion,
+            choice,
+            parsed.source,
+            parsed.candidateRef,
+            parsed.externalUrl,
+            parsed.reason,
+          ]),
+        );
+        return duplicates.approveLinkExisting(
           actorContext,
           meetingId,
           itemId,
@@ -234,8 +255,8 @@ export class ProtectedAnalysisReviewController {
             externalUrl: parsed.externalUrl,
             reason: parsed.reason,
           },
-        ),
-      );
+        );
+      });
     }
     if (
       choice === 'KEEP_INTERNAL'
@@ -247,30 +268,53 @@ export class ProtectedAnalysisReviewController {
           !UUID.test(routeId)
     )
       throw new BadRequestException();
-    const command = {
-      ...context(actor, meetingId, itemId),
-      expectedVersion: input.expectedVersion,
-      requestHash: hash(key),
-      requestDigest: hash(
+    const expectedVersion = input.expectedVersion;
+    const requestHash = hash(key);
+    if (choice === 'KEEP_INTERNAL') {
+      return this.safe(async () => {
+        const meetingId = await resolveMeetingId();
+        const requestDigest = hash(
+          JSON.stringify([
+            'meetwise-approval-http-v1',
+            meetingId,
+            itemId,
+            expectedVersion,
+            choice,
+            null,
+          ]),
+        );
+        return this.binding.internal.approve({
+          ...context(actor, meetingId, itemId),
+          expectedVersion,
+          requestHash,
+          requestDigest,
+          choice,
+        });
+      });
+    }
+    if (typeof routeId !== 'string' || choice !== 'CREATE_NEW')
+      throw new BadRequestException();
+    return this.safe(async () => {
+      const meetingId = await resolveMeetingId();
+      const requestDigest = hash(
         JSON.stringify([
           'meetwise-approval-http-v1',
           meetingId,
           itemId,
-          input.expectedVersion,
+          expectedVersion,
           choice,
-          routeId ?? null,
+          routeId,
         ]),
-      ),
-    };
-    if (choice === 'KEEP_INTERNAL')
-      return this.safe(() =>
-        this.binding.internal.approve({ ...command, choice }),
       );
-    if (typeof routeId !== 'string' || choice !== 'CREATE_NEW')
-      throw new BadRequestException();
-    return this.safe(() =>
-      this.binding.external.approve({ ...command, choice, routeId }),
-    );
+      return this.binding.external.approve({
+        ...context(actor, meetingId, itemId),
+        expectedVersion,
+        requestHash,
+        requestDigest,
+        choice,
+        routeId,
+      });
+    });
   }
 
   @Post('edit')
@@ -281,6 +325,20 @@ export class ProtectedAnalysisReviewController {
     @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
     @Param('itemId', new ParseUUIDPipe()) itemId: string,
     @Body() body: unknown,
+  ) {
+    return this.editResolved(
+      actor,
+      () => Promise.resolve(meetingId),
+      itemId,
+      body,
+    );
+  }
+
+  async editResolved(
+    actor: AuthenticatedUser,
+    resolveMeetingId: () => Promise<string>,
+    itemId: string,
+    body: unknown,
   ) {
     if (!body || typeof body !== 'object' || Array.isArray(body))
       throw new BadRequestException();
@@ -301,13 +359,18 @@ export class ProtectedAnalysisReviewController {
       throw new BadRequestException();
     const edit = this.binding.edit;
     if (!edit) throw new ServiceUnavailableException();
-    const command = {
-      ...context(actor, meetingId, itemId),
-      expectedVersion: input.expectedVersion,
-      title: input.title,
-      body: input.body,
-    };
-    return this.safe(() => edit.edit(command));
+    const expectedVersion = input.expectedVersion;
+    const title = input.title;
+    const text = input.body;
+    return this.safe(async () => {
+      const meetingId = await resolveMeetingId();
+      return edit.edit({
+        ...context(actor, meetingId, itemId),
+        expectedVersion,
+        title,
+        body: text,
+      });
+    });
   }
 
   @Post('reject')
@@ -318,6 +381,20 @@ export class ProtectedAnalysisReviewController {
     @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
     @Param('itemId', new ParseUUIDPipe()) itemId: string,
     @Body() body: unknown,
+  ) {
+    return this.rejectResolved(
+      actor,
+      () => Promise.resolve(meetingId),
+      itemId,
+      body,
+    );
+  }
+
+  async rejectResolved(
+    actor: AuthenticatedUser,
+    resolveMeetingId: () => Promise<string>,
+    itemId: string,
+    body: unknown,
   ) {
     if (!body || typeof body !== 'object' || Array.isArray(body))
       throw new BadRequestException();
@@ -335,18 +412,23 @@ export class ProtectedAnalysisReviewController {
       throw new BadRequestException();
     const rejection = this.binding.rejection;
     if (!rejection) throw new ServiceUnavailableException();
-    const command = {
-      ...context(actor, meetingId, itemId),
-      expectedVersion: input.expectedVersion,
-      reason: input.reason,
-    };
-    return this.safe(() => rejection.reject(command));
+    const expectedVersion = input.expectedVersion;
+    const reason = input.reason;
+    return this.safe(async () => {
+      const meetingId = await resolveMeetingId();
+      return rejection.reject({
+        ...context(actor, meetingId, itemId),
+        expectedVersion,
+        reason,
+      });
+    });
   }
 
   private async safe<T>(work: () => Promise<T>): Promise<T> {
     try {
       return await work();
     } catch (error) {
+      if (error instanceof NotFoundException) throw error;
       const code = error instanceof Error ? error.message : '';
       if (
         code === 'internal-approval-not-authorized' ||
@@ -388,7 +470,10 @@ export class ProtectedAnalysisReviewController {
   }
 }
 
-@Controller('meetings/:meetingId/analysis/approve-remaining')
+@Controller([
+  'meetings/:meetingId/analysis/approve-remaining',
+  'meetings/:meetingId/approve-remaining',
+])
 @UseGuards(AccessTokenGuard, AuthOriginGuard)
 export class ProtectedBulkApprovalController {
   constructor(@Inject(TOKEN) private readonly binding: Binding) {}
@@ -503,6 +588,77 @@ export class ProtectedBulkApprovalController {
   }
 }
 
+@Controller('analysis-items/:itemId')
+@UseGuards(AccessTokenGuard, AuthOriginGuard)
+export class CanonicalAnalysisItemReviewController {
+  private readonly delegate: ProtectedAnalysisReviewController;
+
+  constructor(@Inject(TOKEN) private readonly binding: Binding) {
+    this.delegate = new ProtectedAnalysisReviewController(binding);
+  }
+
+  @Patch()
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async edit(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('itemId', new ParseUUIDPipe()) itemId: string,
+    @Body() body: unknown,
+  ) {
+    return this.delegate.editResolved(
+      actor,
+      () => this.resolveMeetingId(itemId),
+      itemId,
+      body,
+    );
+  }
+
+  @Post('approve')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async approve(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('itemId', new ParseUUIDPipe()) itemId: string,
+    @Body() body: unknown,
+    @Headers('idempotency-key') key: unknown,
+  ) {
+    return this.delegate.approveResolved(
+      actor,
+      () => this.resolveMeetingId(itemId),
+      itemId,
+      body,
+      key,
+    );
+  }
+
+  @Post('reject')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async reject(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('itemId', new ParseUUIDPipe()) itemId: string,
+    @Body() body: unknown,
+  ) {
+    return this.delegate.rejectResolved(
+      actor,
+      () => this.resolveMeetingId(itemId),
+      itemId,
+      body,
+    );
+  }
+
+  private async resolveMeetingId(itemId: string): Promise<string> {
+    const rows = (await this.binding.runner.$queryRaw`
+      SELECT meeting_id AS "meetingId"
+      FROM analysis_items WHERE id = ${itemId}::uuid
+    `) as { meetingId?: string }[];
+    const meetingId = rows[0]?.meetingId;
+    if (typeof meetingId !== 'string' || !UUID.test(meetingId))
+      throw new NotFoundException();
+    return meetingId;
+  }
+}
+
 @Module({})
 export class ProtectedAnalysisReviewModule {
   static registerAsync(
@@ -515,6 +671,7 @@ export class ProtectedAnalysisReviewModule {
       controllers: [
         ProtectedAnalysisInventoryController,
         ProtectedAnalysisReviewController,
+        CanonicalAnalysisItemReviewController,
         ProtectedBulkApprovalController,
       ],
       providers: [
@@ -537,6 +694,12 @@ export class ProtectedAnalysisReviewModule {
           inject: [configToken],
           useFactory: (config: ProtectedAnalysisReviewConfig) =>
             config.duplicates ?? null,
+        },
+        {
+          provide: PostgresAnalysisRunTriggerStore,
+          inject: [configToken],
+          useFactory: (config: ProtectedAnalysisReviewConfig) =>
+            config.analysisTrigger ?? null,
         },
       ],
     };

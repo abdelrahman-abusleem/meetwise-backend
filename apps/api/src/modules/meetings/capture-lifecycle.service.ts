@@ -306,11 +306,6 @@ export class CaptureLifecycleService {
             meetingId,
             'MANAGE',
           );
-          if (
-            scope.meeting.departmentId !== null &&
-            scope.meeting.departmentStatus !== 'ACTIVE'
-          )
-            throw new ConflictException('Department is not active');
 
           const [receipt] = await tx.$queryRaw<
             {
@@ -370,6 +365,11 @@ export class CaptureLifecycleService {
           let consentView: CaptureConsentView;
 
           if (parsed.action === 'GRANT') {
+            if (
+              scope.meeting.departmentId !== null &&
+              scope.meeting.departmentStatus !== 'ACTIVE'
+            )
+              throw new ConflictException('Department is not active');
             if (scope.meeting.lifecycle !== 'SCHEDULED')
               throw new ConflictException(
                 'Capture consent can only be granted while meeting is SCHEDULED',
@@ -581,13 +581,9 @@ export class CaptureLifecycleService {
             meetingId,
             'MANAGE',
           );
-          if (
-            scope.meeting.departmentId !== null &&
-            scope.meeting.departmentStatus !== 'ACTIVE'
-          )
-            throw new ConflictException('Department is not active');
 
-          // P0-2: Enforce immutable actor-scoped Idempotency-Key receipt!
+          // P0-2 / P1-2: Enforce immutable actor-scoped Idempotency-Key receipt
+          // and allow stopping active capture even if the department was disabled!
           const [receipt] = await tx.$queryRaw<
             {
               meetingId: string;

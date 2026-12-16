@@ -12,6 +12,12 @@ const {
   PostgresTranscriptPinSelector,
 } = require('../../libs/meetings/src/infrastructure/nest/phase7-postgres-authorities.ts');
 const {
+  PostgresTranscriptReadStore,
+} = require('../../libs/meetings/src/infrastructure/export/postgres-transcript-read.store.ts');
+const {
+  TranscriptEnvelope,
+} = require('../../libs/meetings/src/infrastructure/transcript-envelope.ts');
+const {
   MeetingTranscriptAccessService,
 } = require('../../apps/api/src/modules/meetings/meeting-transcript-access.service.ts');
 const {
@@ -89,6 +95,16 @@ test('X3 authority & MW-025 explicit transcript access: audited grant/revoke, GE
     const bulkScope = new PostgresBulkReviewScope();
     const pinSelector = new PostgresTranscriptPinSelector(prisma);
     const exportAuthority = new PostgresTranscriptPurposeAuthority();
+    const txKey = Buffer.alloc(32, 0x33);
+    const txEnvelope = new TranscriptEnvelope({
+      activeVersion: () => 'v1',
+      keyFor: (v) => (v === 'v1' ? txKey : null),
+    });
+    const transcriptReader = new PostgresTranscriptReadStore(
+      prisma,
+      txEnvelope,
+      1_000_000,
+    );
 
     async function createUser(role, name) {
       const id = randomUUID();
@@ -138,8 +154,25 @@ test('X3 authority & MW-025 explicit transcript access: audited grant/revoke, GE
     const techMeetingId = randomUUID();
     const generalMeetingId = randomUUID();
     const generalBotId = randomUUID();
+    const generalEventId = randomUUID();
+    const generalSegId = randomUUID();
     const generalTranscriptId = randomUUID();
     const generalSnapHash = digest('general-snap-1');
+    const generalEncrypted = txEnvelope.seal(
+      JSON.stringify({
+        segment: {
+          text: 'General townhall statement.',
+          language: 'en',
+          speakerLabel: 'Owner',
+        },
+      }),
+      {
+        recordId: generalEventId,
+        purpose: 'transcript-inbox',
+        meetingId: generalMeetingId,
+        botSessionId: generalBotId,
+      },
+    );
 
     await db.transaction(async (tx) => {
       await tx.exec('SET CONSTRAINTS ALL DEFERRED');
@@ -164,9 +197,37 @@ test('X3 authority & MW-025 explicit transcript access: audited grant/revoke, GE
         'INSERT INTO bot_sessions(id,meeting_id,schedule_version) VALUES($1,$2,0)',
         [generalBotId, generalMeetingId],
       );
+      const insertedInbox = await tx.query(
+        "INSERT INTO transcript_inbox(id,meeting_id,bot_session_id,provider,provider_event_id,verified_at,verifier_version,encrypted_event) VALUES($1,$2,$3,'vexa',$4,now(),'v1',$5::jsonb) RETURNING encrypted_event AS \"encryptedEvent\"",
+        [
+          generalEventId,
+          generalMeetingId,
+          generalBotId,
+          generalEventId,
+          JSON.stringify(generalEncrypted),
+        ],
+      );
+      const generalContentHash = createHash('sha256')
+        .update(JSON.stringify(insertedInbox.rows[0].encryptedEvent))
+        .digest('hex');
       await tx.query(
         "INSERT INTO transcripts(id,meeting_id,bot_session_id,revision,state,is_partial,snapshot_hash) VALUES($1,$2,$3,1,'COMPLETE',false,$4)",
         [generalTranscriptId, generalMeetingId, generalBotId, generalSnapHash],
+      );
+      await tx.query(
+        'INSERT INTO transcript_segments(id,meeting_id,bot_session_id,event_id,ordinal,start_ms,end_ms,content_hash,dedupe_hash) VALUES($1,$2,$3,$4,0,0,1500,$5,$6)',
+        [
+          generalSegId,
+          generalMeetingId,
+          generalBotId,
+          generalEventId,
+          generalContentHash,
+          digest('gen-dedupe-' + generalSegId),
+        ],
+      );
+      await tx.query(
+        'INSERT INTO transcript_revision_segments(transcript_id,meeting_id,segment_id,ordinal) VALUES($1,$2,$3,0)',
+        [generalTranscriptId, generalMeetingId, generalSegId],
       );
     });
 
@@ -329,8 +390,12 @@ test('X3 authority & MW-025 explicit transcript access: audited grant/revoke, GE
       techDeptId,
     ]);
 
-    // 5. GENERAL meeting transcript export pin & authority:
-    // Denied BEFORE explicit opt-in grant!
+    // 5. Review #6 P1-5: GENERAL transcripts NEVER allow export (ExportRequestPolicy GENERAL_EXPORT_REJECTED),
+    //    while GET /meetings/:id/transcript (PostgresTranscriptReadStore) honors explicit opt-in grant!
+    assert.equal(
+      await transcriptReader.readPage(outsider, generalMeetingId),
+      null,
+    );
     assert.equal(
       await pinSelector.selectPin(outsider, generalMeetingId),
       null,
@@ -344,19 +409,36 @@ test('X3 authority & MW-025 explicit transcript access: audited grant/revoke, GE
     );
     assert.equal(generalGrant.status, 'GRANTED');
 
-    const pin = await pinSelector.selectPin(outsider, generalMeetingId);
-    assert.deepEqual(pin, {
+    // Export pin & authority STILL reject GENERAL even with explicit can_read_transcript = true!
+    const generalPinCandidate = {
       meetingId: generalMeetingId,
       transcriptId: generalTranscriptId,
       revision: 1,
       snapshotHash: generalSnapHash,
-    });
+    };
     assert.equal(
-      await exportAuthority.authorize(prisma, pin, outsider.id, 'REQUEST'),
-      true,
+      await pinSelector.selectPin(outsider, generalMeetingId),
+      null,
     );
+    assert.equal(
+      await exportAuthority.authorize(
+        prisma,
+        generalPinCandidate,
+        outsider.id,
+        'REQUEST',
+      ),
+      false,
+    );
+    // Protected transcript reader DOES allow reading the GENERAL transcript!
+    const generalPage = await transcriptReader.readPage(
+      outsider,
+      generalMeetingId,
+    );
+    assert.ok(generalPage);
+    assert.equal(generalPage.items.length, 1);
+    assert.equal(generalPage.items[0].text, 'General townhall statement.');
 
-    // Revoking VIEWER-only transcript access deletes the meeting_access row & blocks export!
+    // Revoking VIEWER-only transcript access deletes the meeting_access row & blocks transcript read!
     await transcriptAccess.revoke(
       owner,
       generalMeetingId,
@@ -373,12 +455,38 @@ test('X3 authority & MW-025 explicit transcript access: audited grant/revoke, GE
       0,
     );
     assert.equal(
-      await pinSelector.selectPin(outsider, generalMeetingId),
+      await transcriptReader.readPage(outsider, generalMeetingId),
       null,
     );
-    assert.equal(
-      await exportAuthority.authorize(prisma, pin, outsider.id, 'REQUEST'),
-      false,
+
+    // Review #6 P1-6: revoking an unknown user UUID returns 422 (never creates audit row for non-existent user)!
+    await assert.rejects(
+      transcriptAccess.revoke(
+        owner,
+        techMeetingId,
+        randomUUID(),
+        'ta-revoke-unknown',
+      ),
+      (err) => err.getStatus && err.getStatus() === 422,
+    );
+
+    // Review #6 P1-7: revoked department member with stale meeting_access row MUST get 404 (not 403)!
+    await db.query(
+      'UPDATE department_memberships SET revoked_at = now() WHERE department_id = $1 AND user_id = $2',
+      [techDeptId, meetingAdmin.id],
+    );
+    await assert.rejects(
+      transcriptAccess.grant(
+        meetingAdmin,
+        techMeetingId,
+        { userId: approver.id },
+        'ta-revoked-member-probe',
+      ),
+      (err) => err.getStatus && err.getStatus() === 404,
+    );
+    await db.query(
+      'UPDATE department_memberships SET revoked_at = NULL WHERE department_id = $1 AND user_id = $2',
+      [techDeptId, meetingAdmin.id],
     );
 
     // 6. Audit trail is immutable!

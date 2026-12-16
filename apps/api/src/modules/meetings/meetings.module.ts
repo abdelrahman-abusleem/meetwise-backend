@@ -8,6 +8,7 @@ import { MeetingCreateService } from './meeting-create.service';
 import { MeetingCreateStore } from './meeting-create.store';
 import { MeetingReadService } from './meeting-read.service';
 import { MeetingListService } from './meeting-list.service';
+import { MeetingUpdateService } from './meeting-update.service';
 import { MeetingAssignmentsController } from './meeting-assignments.controller';
 import { MeetingAssignmentsService } from './meeting-assignments.service';
 import { MeetingTransfersController } from './meeting-transfers.controller';
@@ -41,6 +42,7 @@ import { MeetingTranscriptAccessService } from './meeting-transcript-access.serv
     MeetingCreateStore,
     MeetingReadService,
     MeetingListService,
+    MeetingUpdateService,
     MeetingSchedulingService,
     MeetingAssignmentsService,
     MeetingTranscriptAccessService,

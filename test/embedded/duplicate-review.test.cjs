@@ -10,6 +10,12 @@ const {
   isDuplicateGateSatisfied,
 } = require('../../libs/meetings/src/infrastructure/analysis/postgres-duplicate-review.store.ts');
 const {
+  PostgresInternalApprovalStore,
+} = require('../../libs/meetings/src/infrastructure/analysis/postgres-internal-approval.store.ts');
+const {
+  PostgresExternalCreateApprovalStore,
+} = require('../../libs/meetings/src/infrastructure/analysis/postgres-external-create-approval.store.ts');
+const {
   PostgresAnalysisSuccessSettlementStore,
 } = require('../../libs/meetings/src/infrastructure/analysis/postgres-analysis-success-settlement.store.ts');
 const {
@@ -1153,6 +1159,61 @@ test('MW-021 duplicate review: TM-22 visibility isolation, approval gating, acto
         );
       }),
       /LINK_EXISTING/,
+    );
+
+    // Review #6 P1-1: Reusing an approval Idempotency-Key across DIFFERENT items
+    // MUST map to internal-approval-conflict / external-create-approval-conflict (409),
+    // never a raw DB unique violation (503)!
+    const internalStore = new PostgresInternalApprovalStore(prisma, {
+      authorize: async () => true,
+      snapshot: async (_tx, _cmd, item) => ({
+        bodyRef: item.bodyRef,
+        fingerprint: digest('internal-snap-' + item.itemId),
+        duplicateDecisionComplete: true,
+      }),
+    });
+    const externalStore = new PostgresExternalCreateApprovalStore(prisma, {
+      authorize: async () => true,
+      snapshot: async (_tx, _cmd, item) => ({
+        bodyRef: item.bodyRef,
+        fingerprint: digest('external-snap-' + item.itemId),
+        duplicateDecisionComplete: true,
+      }),
+    });
+    const routeId = randomUUID();
+    const connId = randomUUID();
+    await db.query(
+      "INSERT INTO external_execution_routes(id,department_id,connection_id,destination,target_key,enabled) VALUES($1,$2,$3,'github','org/repo',true)",
+      [routeId, techDeptId, connId],
+    );
+    await assert.rejects(
+      internalStore.approve({
+        actorId: approver.actorId,
+        familyId: approver.familyId,
+        tokenVersion: approver.tokenVersion,
+        meetingId: twoStepSecond.meetingId,
+        itemId: twoStepSecond.itemId,
+        expectedVersion: 0,
+        requestHash: twoStepKey,
+        requestDigest: digest('cross-item-internal-d'),
+        choice: 'KEEP_INTERNAL',
+      }),
+      /internal-approval-conflict/,
+    );
+    await assert.rejects(
+      externalStore.approve({
+        actorId: approver.actorId,
+        familyId: approver.familyId,
+        tokenVersion: approver.tokenVersion,
+        meetingId: twoStepSecond.meetingId,
+        itemId: twoStepSecond.itemId,
+        expectedVersion: 0,
+        requestHash: twoStepKey,
+        requestDigest: digest('cross-item-external-d'),
+        choice: 'CREATE_NEW',
+        routeId,
+      }),
+      /external-create-approval-conflict/,
     );
   } finally {
     await db.close();

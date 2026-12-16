@@ -77,6 +77,16 @@ export class PostgresReviewAuthorityStore {
         : !id(meeting.departmentId))
     )
       throw new Error('review-authority-corrupt');
+    if (
+      meeting.departmentId !== null &&
+      user.role !== 'OWNER' &&
+      user.role !== 'MANAGER'
+    ) {
+      const member = row(
+        await read.$queryRaw`SELECT id FROM department_memberships WHERE department_id=${meeting.departmentId}::uuid AND user_id=${actorId}::uuid AND revoked_at IS NULL FOR SHARE`,
+      );
+      if (!member) return null;
+    }
     const grant = row(
       await read.$queryRaw`SELECT meeting_id AS "meetingId",user_id AS "actorId",role,can_read_transcript AS "canReadTranscript" FROM meeting_access WHERE meeting_id=${meetingId}::uuid AND user_id=${actorId}::uuid FOR UPDATE`,
     );
@@ -88,16 +98,6 @@ export class PostgresReviewAuthorityStore {
     )
       throw new Error('review-authority-corrupt');
     if (grant.role !== 'REVIEWER' && grant.role !== 'APPROVER') return null;
-    if (
-      meeting.departmentId !== null &&
-      user.role !== 'OWNER' &&
-      user.role !== 'MANAGER'
-    ) {
-      const member = row(
-        await read.$queryRaw`SELECT id FROM department_memberships WHERE department_id=${meeting.departmentId}::uuid AND user_id=${actorId}::uuid AND revoked_at IS NULL FOR SHARE`,
-      );
-      if (!member) return null;
-    }
     // Check expiration using database time after every potentially blocking lock.
     const current = row(
       await read.$queryRaw`SELECT id FROM auth_sessions WHERE id=${familyId}::uuid AND user_id=${actorId}::uuid AND token_version=${tokenVersion} AND revoked_at IS NULL AND expires_at > clock_timestamp()`,

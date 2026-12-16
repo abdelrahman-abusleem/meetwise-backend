@@ -192,7 +192,9 @@ export function composeGeminiAnalysisRuntime(
           identity.templateVersion !== settings.templateVersion ||
           !model.supportsPromptVersion(identity.promptVersion) ||
           identity.schemaVersion !== settings.schemaVersion ||
-          identity.analysisLanguage !== settings.analysisLanguage
+          (identity.analysisLanguage !== 'ar' &&
+            identity.analysisLanguage !== 'en' &&
+            identity.analysisLanguage !== settings.analysisLanguage)
         )
           return null;
         const source = await readSource(read, pinFor(identity), 'MODEL');

@@ -12,6 +12,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   ServiceUnavailableException,
   StreamableFile,
   UnprocessableEntityException,
@@ -23,6 +24,7 @@ import {
   composeProtectedTranscriptExportRuntime,
   type ProtectedTranscriptExportRuntimeConfig,
 } from '../../../../../libs/meetings/src/infrastructure/export/protected-transcript-export-runtime';
+import { PostgresTranscriptReadStore } from '../../../../../libs/meetings/src/infrastructure/export/postgres-transcript-read.store';
 import type { PinnedTranscriptIdentity } from '../../../../../libs/meetings/src/infrastructure/export/postgres-transcript-export-snapshot';
 import type { WorkerBindingFactory } from '../../../../../libs/meetings/src/infrastructure/nest/worker-composition.module';
 import { AuthModule } from '../auth/auth.module';
@@ -47,6 +49,7 @@ export const PROTECTED_TRANSCRIPT_HTTP = Symbol(
 interface HttpBinding {
   readonly runtime: Runtime;
   readonly selectPin: ProtectedTranscriptHttpConfig['selectPin'];
+  readonly transcriptReader: PostgresTranscriptReadStore;
 }
 function bind(config: ProtectedTranscriptHttpConfig): HttpBinding {
   if (!config || typeof config.selectPin !== 'function')
@@ -54,6 +57,11 @@ function bind(config: ProtectedTranscriptHttpConfig): HttpBinding {
   return Object.freeze({
     runtime: composeProtectedTranscriptExportRuntime(config),
     selectPin: config.selectPin.bind(config),
+    transcriptReader: new PostgresTranscriptReadStore(
+      config.runner,
+      config.transcriptEncryption,
+      config.maxTranscriptBytes,
+    ),
   });
 }
 const identity = (actor: AuthenticatedUser, exportId: string) => ({
@@ -70,6 +78,30 @@ export class ProtectedTranscriptExportsController {
     @Inject(PROTECTED_TRANSCRIPT_HTTP)
     private readonly binding: HttpBinding,
   ) {}
+
+  @Get('meetings/:meetingId/transcript')
+  @Header('Cache-Control', 'no-store')
+  async readTranscript(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
+    @Query() query: Record<string, unknown>,
+  ) {
+    if (Object.keys(query).some((k) => !['limit', 'cursor'].includes(k)))
+      throw new BadRequestException();
+    const page = await this.safe(() =>
+      this.binding.transcriptReader.readPage(
+        {
+          id: actor.id,
+          familyId: actor.familyId,
+          tokenVersion: actor.tokenVersion,
+        },
+        meetingId,
+        query,
+      ),
+    );
+    if (!page) throw new NotFoundException();
+    return page;
+  }
 
   @Post('meetings/:meetingId/exports')
   @HttpCode(202)
@@ -159,7 +191,9 @@ export class ProtectedTranscriptExportsController {
   private async safe<T>(work: () => Promise<T>): Promise<T> {
     try {
       return await work();
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && error.message === 'transcript-read-invalid')
+        throw new BadRequestException();
       throw new ServiceUnavailableException('Export service unavailable');
     }
   }

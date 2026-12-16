@@ -165,6 +165,7 @@ model User {
   captureReconciliations VexaCaptureReconciliation[]
   transcriptAccessAuditsActed MeetingTranscriptAccessAudit[] @relation("TranscriptAccessActor")
   transcriptAccessAuditsTargeted MeetingTranscriptAccessAudit[] @relation("TranscriptAccessTarget")
+  integrationConnectionsCreated IntegrationConnection[]
   cancellationRequests CancellationRequest[]
   cancellationSubmissions CancellationSubmission[]
   cancellationRequestAudit CancellationRequestAudit[]
@@ -227,6 +228,7 @@ model Department {
   meetings Meeting[]
   externalExecutionRoutes ExternalExecutionRoute[]
   itemTitleFingerprints AnalysisItemTitleFingerprint[]
+  integrationConnections IntegrationConnection[]
 
   @@map("departments")
 }
@@ -1684,4 +1686,28 @@ model MeetingTranscriptAccessAudit {
   @@unique([actorId, keyHash], map:"meeting_transcript_access_audit_actor_key_unique")
   @@index([meetingId, createdAt(sort: Desc), id(sort: Desc)], map:"meeting_transcript_access_audit_meeting_created_idx")
   @@map("meeting_transcript_access_audit")
+}
+
+model IntegrationConnection {
+  id String @id @db.Uuid
+  provider String
+  departmentId String? @map("department_id") @db.Uuid
+  displayName String @map("display_name") @db.VarChar(120)
+  baseUrl String @map("base_url") @db.VarChar(512)
+  targetKey String? @map("target_key") @db.VarChar(200)
+  credentialAlias String? @map("credential_alias") @db.VarChar(120)
+  status String @default("ACTIVE")
+  createdById String @map("created_by_id") @db.Uuid
+  keyHash String @map("key_hash") @db.Char(64)
+  payloadHash String @map("payload_hash") @db.Char(64)
+  lastTestedAt DateTime? @map("last_tested_at") @db.Timestamptz(3)
+  lastTestStatus String? @map("last_test_status")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+  department Department? @relation(fields:[departmentId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  createdBy User @relation(fields:[createdById], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  @@unique([createdById, keyHash], map:"integration_connections_actor_key_unique")
+  @@index([createdAt(sort: Desc), id(sort: Desc)], map:"integration_connections_created_idx")
+  @@index([provider, status], map:"integration_connections_provider_idx")
+  @@map("integration_connections")
 }

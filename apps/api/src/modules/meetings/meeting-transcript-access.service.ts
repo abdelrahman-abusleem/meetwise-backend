@@ -166,6 +166,7 @@ export class MeetingTranscriptAccessService {
               WHERE department_id = ${meeting.departmentId}::uuid
                 AND user_id IN (${actor.id}::uuid, ${targetUserId}::uuid)
                 AND revoked_at IS NULL
+              ORDER BY user_id ASC
               FOR SHARE
             `;
             for (const row of memberships) {
@@ -191,12 +192,20 @@ export class MeetingTranscriptAccessService {
             (row) => row.userId === targetUserId,
           );
 
+          const effectiveActorAccess =
+            meeting.departmentId !== null &&
+            !globalActor &&
+            actorMembershipRole === null
+              ? undefined
+              : actorAccess;
+
           const visible =
             meeting.visibility === 'COMPANY' ||
             (meeting.visibility === 'DEPARTMENT' &&
-              actorMembershipRole !== null) ||
+              actorMembershipRole !== null &&
+              departmentStatus === 'ACTIVE') ||
             globalActor ||
-            actorAccess !== undefined ||
+            effectiveActorAccess !== undefined ||
             actorMembershipRole === 'ADMIN';
           if (!visible) throw new NotFoundException();
 
@@ -277,6 +286,14 @@ export class MeetingTranscriptAccessService {
               `;
             }
           } else {
+            const [existingTargetUser] = await tx.$queryRaw<{ id: string }[]>`
+              SELECT id FROM users WHERE id = ${targetUserId}::uuid
+            `;
+            if (!existingTargetUser) {
+              throw new UnprocessableEntityException(
+                'Target user does not exist',
+              );
+            }
             if (targetAccess?.role === 'VIEWER') {
               await tx.$executeRaw`
                 DELETE FROM meeting_access
