@@ -128,9 +128,8 @@ export class PostgresDuplicateReviewStore {
       `,
     )[0];
     if (!meeting) throw new Error(DENIED);
-    if (mode === 'APPROVE' && meeting.lifecycle === 'CANCELLED')
-      throw new Error(CONFLICT);
 
+    let departmentStatus: string | null = null;
     if (facts.departmentId !== null) {
       const dept = asRows<{ status: string }>(
         await tx.$queryRaw`
@@ -139,8 +138,8 @@ export class PostgresDuplicateReviewStore {
           FOR SHARE
         `,
       )[0];
-      if (!dept || (mode === 'APPROVE' && dept.status !== 'ACTIVE'))
-        throw new Error(mode === 'APPROVE' ? CONFLICT : DENIED);
+      if (!dept) throw new Error(DENIED);
+      departmentStatus = dept.status;
 
       const membership = asRows<{ canApproveMeetings: boolean }>(
         await tx.$queryRaw`
@@ -152,15 +151,20 @@ export class PostgresDuplicateReviewStore {
           FOR SHARE
         `,
       )[0];
+      // Anti-enumeration (P1-2): check actor eligibility (404) BEFORE
+      // revealing meeting CANCELLED or department DISABLED status (409).
       if (mode === 'APPROVE') {
-        // RC-06 / MeetingAssignmentsService: approving in a department requires
-        // current active membership with can_approve_meetings = true.
         if (!membership || membership.canApproveMeetings !== true)
           throw new Error(DENIED);
       } else if (!globalActor && !membership) {
         throw new Error(DENIED);
       }
     }
+
+    if (mode === 'APPROVE' && meeting.lifecycle === 'CANCELLED')
+      throw new Error(CONFLICT);
+    if (facts.departmentId !== null && departmentStatus !== 'ACTIVE')
+      throw new Error(mode === 'APPROVE' ? CONFLICT : DENIED);
 
     return Object.freeze({ facts, globalActor });
   }
@@ -224,8 +228,13 @@ export class PostgresDuplicateReviewStore {
         Object.keys(v).sort().join(',') !== 'computedAt,id' ||
         typeof v.id !== 'string' ||
         !UUID.test(v.id) ||
-        typeof v.computedAt !== 'string' ||
-        new Date(v.computedAt).toISOString() !== v.computedAt
+        typeof v.computedAt !== 'string'
+      )
+        throw new Error(INVALID);
+      const parsedDate = new Date(v.computedAt);
+      if (
+        Number.isNaN(parsedDate.getTime()) ||
+        parsedDate.toISOString() !== v.computedAt
       )
         throw new Error(INVALID);
       after = { computedAt: v.computedAt, id: v.id };
@@ -450,6 +459,7 @@ export class PostgresDuplicateReviewStore {
         if (receipt) {
           if (receipt.itemId !== itemId || receipt.payloadHash !== payloadHash)
             throw new Error(CONFLICT);
+          await this.authorizeTarget(tx, actor, pointer.meetingId, 'APPROVE');
           return Object.freeze({
             kind: 'REPLAYED' as const,
             decisionId: receipt.id,
@@ -633,14 +643,18 @@ export class PostgresDuplicateReviewStore {
               WHERE item_id = ${itemId}::uuid AND item_version = ${expectedVersion}::integer
             `,
           )[0];
+          if (!dup) throw new Error(CONFLICT);
           const ref = asRows<{ id: string }>(
             await tx.$queryRaw`
               SELECT id FROM external_references
-              WHERE analysis_item_id = ${itemId}::uuid AND approved_revision = ${expectedVersion}::integer
+              WHERE analysis_item_id = ${itemId}::uuid
+                AND approved_revision = ${expectedVersion}::integer
+                AND duplicate_decision_id = ${dup.id}::uuid
               LIMIT 1
             `,
           )[0];
-          if (!dup || !ref) throw new Error(CONFLICT);
+          if (!ref) throw new Error(CONFLICT);
+          await this.authorizeTarget(tx, actor, meetingId, 'APPROVE');
           return Object.freeze({
             kind: 'REPLAYED' as const,
             approvalId: replay.approvalId,
@@ -650,7 +664,16 @@ export class PostgresDuplicateReviewStore {
           });
         }
 
-        // Check cross-item Idempotency-Key reuse before mutating anything.
+        // Check cross-item Idempotency-Key reuse across approval_decisions AND duplicate_decisions.
+        const approvalKeyCollision = asRows<{ itemId: string }>(
+          await tx.$queryRaw`
+            SELECT item_id AS "itemId" FROM approval_decisions
+            WHERE approver_id = ${actor.actorId}::uuid AND request_hash = ${requestHash}
+            LIMIT 1
+          `,
+        )[0];
+        if (approvalKeyCollision) throw new Error(CONFLICT);
+
         const actorKeyCollision = asRows<{ itemId: string }>(
           await tx.$queryRaw`
             SELECT item_id AS "itemId" FROM duplicate_decisions
@@ -695,9 +718,12 @@ export class PostgresDuplicateReviewStore {
         if (
           !loaded ||
           loaded.version !== expectedVersion ||
-          loaded.status !== 'PENDING'
+          loaded.status !== 'PENDING' ||
+          loaded.runId !== current.runId ||
+          loaded.titleRef !== current.titleRef ||
+          loaded.bodyRef !== current.bodyRef
         )
-          throw new Error(DENIED);
+          throw new Error(CONFLICT);
 
         let reviewerId: string | null = null;
         if (expectedVersion > 0) {

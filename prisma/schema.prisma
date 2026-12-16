@@ -1007,6 +1007,7 @@ model ApprovalDecision {
  duplicateDecisions DuplicateDecision[]
  @@unique([itemId,approvedItemVersion])
  @@unique([itemId,approverId,requestHash])
+ @@unique([approverId,requestHash],map:"approval_decisions_approver_request_hash_unique")
  @@unique([id,itemId,approvedItemVersion])
  @@map("approval_decisions")
 }

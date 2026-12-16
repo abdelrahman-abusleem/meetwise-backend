@@ -252,9 +252,31 @@ test('MW-021 duplicate review: TM-22 visibility isolation, approval gating, acto
       prisma,
       itemMatchingPrivateOnly.itemId,
       0,
-      { actorId: approver.actorId, requestedApprovalChoice: 'CREATE_NEW' },
+      { actorId: approver.actorId },
+      'CREATE_NEW',
     );
     assert.equal(gateForHidden, true);
+    // P1-3: Missing/invalid requestedApprovalChoice MUST fail closed!
+    assert.equal(
+      await isDuplicateGateSatisfied(
+        prisma,
+        itemMatchingPrivateOnly.itemId,
+        0,
+        { actorId: approver.actorId },
+        undefined,
+      ),
+      false,
+    );
+    assert.equal(
+      await isDuplicateGateSatisfied(
+        prisma,
+        itemMatchingPrivateOnly.itemId,
+        0,
+        { actorId: approver.actorId },
+        'BOGUS_CHOICE',
+      ),
+      false,
+    );
 
     // TM-22: Attempting to probe/link the hidden PRIVATE item UUID directly MUST fail!
     await assert.rejects(
@@ -954,6 +976,144 @@ test('MW-021 duplicate review: TM-22 visibility isolation, approval gating, acto
     await db.query("UPDATE departments SET status = 'ACTIVE' WHERE id = $1", [
       techDeptId,
     ]);
+
+    // P1-1: Two-step LINK_EXISTING flow (decideDuplicate -> approveLinkExisting) + cross-item key reuse!
+    const twoStepItem = await seedMeetingWithItem({
+      visibility: 'DEPARTMENT',
+      adminId: approver.actorId,
+      accessList: [
+        { userId: approver.actorId, role: 'APPROVER', canReadTranscript: true },
+      ],
+      title: 'تحديث خدمة auth api ربع رابع',
+    });
+    const twoStepSecond = await seedMeetingWithItem({
+      visibility: 'DEPARTMENT',
+      adminId: approver.actorId,
+      accessList: [
+        { userId: approver.actorId, role: 'APPROVER', canReadTranscript: true },
+      ],
+      title: 'تحديث خدمة auth api ربع رابع',
+    });
+    await store.decideDuplicate(
+      approver,
+      twoStepItem.itemId,
+      0,
+      {
+        choice: 'LINK_EXISTING',
+        source: 'EXTERNAL_JIRA',
+        candidateRef: 'PROJ-101',
+        externalUrl: 'https://company.atlassian.net/browse/PROJ-101',
+        reason: 'Step 1 link',
+      },
+      digest('two-step-decide-1'),
+    );
+    // Mismatched externalUrl/candidateRef at Step 2 MUST fail 409!
+    await assert.rejects(
+      store.approveLinkExisting(
+        approver,
+        twoStepItem.meetingId,
+        twoStepItem.itemId,
+        0,
+        digest('two-step-approve-mismatch'),
+        digest('two-step-approve-mismatch-d'),
+        {
+          candidateRef: 'PROJ-101',
+          source: 'EXTERNAL_JIRA',
+          externalUrl: 'https://company.atlassian.net/browse/PROJ-999',
+        },
+      ),
+      /duplicate-review-conflict/,
+    );
+    // Matching Step 2 succeeds!
+    const twoStepKey = digest('two-step-approve-k1');
+    const twoStepApproved = await store.approveLinkExisting(
+      approver,
+      twoStepItem.meetingId,
+      twoStepItem.itemId,
+      0,
+      twoStepKey,
+      digest('two-step-approve-d1'),
+      {
+        candidateRef: 'PROJ-101',
+        source: 'EXTERNAL_JIRA',
+        externalUrl: 'https://company.atlassian.net/browse/PROJ-101',
+      },
+    );
+    assert.equal(twoStepApproved.kind, 'APPROVED');
+    // Reusing the SAME approval Idempotency-Key on a DIFFERENT item MUST fail 409!
+    await assert.rejects(
+      store.approveLinkExisting(
+        approver,
+        twoStepSecond.meetingId,
+        twoStepSecond.itemId,
+        0,
+        twoStepKey,
+        digest('two-step-approve-d2'),
+        {
+          candidateRef: 'PROJ-101',
+          source: 'EXTERNAL_JIRA',
+          externalUrl: 'https://company.atlassian.net/browse/PROJ-101',
+        },
+      ),
+      /duplicate-review-conflict/,
+    );
+
+    // P2-2: Invalid cursor date throws mapped duplicate-review-invalid (not raw RangeError)!
+    const badDateCursor = Buffer.from(
+      JSON.stringify({
+        computedAt: 'not-a-date',
+        id: '11111111-1111-4111-8111-111111111111',
+      }),
+    ).toString('base64url');
+    await assert.rejects(
+      store.listScopedCandidates(approver, twoStepSecond.itemId, {
+        cursor: badDateCursor,
+      }),
+      /duplicate-review-invalid/,
+    );
+
+    // P1-2: Anti-enumeration! Revoked/ineligible approver on CANCELLED meeting or DISABLED dept
+    // MUST receive duplicate-review-not-authorized (404), NOT duplicate-review-conflict (409)!
+    await db.query("UPDATE meetings SET lifecycle = 'CANCELLED' WHERE id = $1", [
+      settledMeetingId,
+    ]);
+    await db.query(
+      'UPDATE department_memberships SET can_approve_meetings = false WHERE department_id = $1 AND user_id = $2',
+      [techDeptId, approver.actorId],
+    );
+    await assert.rejects(
+      store.decideDuplicate(
+        approver,
+        settledItemId,
+        1,
+        { choice: 'CREATE_NEW', reason: 'Enum probe cancelled' },
+        digest('enum-cancelled-key'),
+      ),
+      /duplicate-review-not-authorized/,
+    );
+    await db.query("UPDATE meetings SET lifecycle = 'ENDED' WHERE id = $1", [
+      settledMeetingId,
+    ]);
+    await db.query("UPDATE departments SET status = 'DISABLED' WHERE id = $1", [
+      techDeptId,
+    ]);
+    await assert.rejects(
+      store.decideDuplicate(
+        approver,
+        settledItemId,
+        1,
+        { choice: 'CREATE_NEW', reason: 'Enum probe disabled' },
+        digest('enum-disabled-key'),
+      ),
+      /duplicate-review-not-authorized/,
+    );
+    await db.query("UPDATE departments SET status = 'ACTIVE' WHERE id = $1", [
+      techDeptId,
+    ]);
+    await db.query(
+      'UPDATE department_memberships SET can_approve_meetings = true WHERE department_id = $1 AND user_id = $2',
+      [techDeptId, approver.actorId],
+    );
 
     // DB deferred constraint trigger rejects bare LINK_EXISTING approval_decisions without external_references!
     const revisedRefs = (

@@ -156,19 +156,24 @@ export function composeGeminiAnalysisRuntime(
     ...(duplicateIndex
       ? {
           onItemSettled: async (tx, settled) => {
-            const title = await content.open(tx, {
-              runId: settled.runId,
-              attemptId: settled.attemptId,
-              expectedVersion: settled.expectedVersion,
-              contentRef: settled.titleRef,
-              purpose: 'TITLE',
-            });
-            if (!title) return;
+            const title =
+              settled.title ??
+              (await content.open(tx, {
+                runId: settled.runId,
+                attemptId: settled.attemptId,
+                expectedVersion: settled.expectedVersion,
+                contentRef: settled.titleRef,
+                purpose: 'TITLE',
+              }));
+            if (!title)
+              throw new Error('analysis-settlement-duplicate-index-failed');
             const rows = (await tx.$queryRaw`
               SELECT department_id AS "departmentId"
               FROM meetings WHERE id = ${settled.meetingId}::uuid
             `) as { departmentId: string | null }[];
-            const departmentId = rows[0]?.departmentId ?? null;
+            if (rows.length !== 1)
+              throw new Error('analysis-settlement-duplicate-index-failed');
+            const departmentId = rows[0].departmentId;
             await duplicateIndex.indexAndScanItem(tx, {
               itemId: settled.itemId,
               meetingId: settled.meetingId,

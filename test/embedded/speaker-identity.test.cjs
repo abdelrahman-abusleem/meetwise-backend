@@ -438,6 +438,58 @@ test('MW-017 speaker identity: ingestion, trust gating, security matrix, human o
     );
     assert.equal(spPage2.items.length, 2);
     assert.notEqual(spPage1.items[0].id, spPage2.items[0].id);
+    // Reject non-canonical ISO cursor (P2-5).
+    const nonCanonicalCursor = Buffer.from(
+      JSON.stringify({
+        createdAt: '2026-12-12T10:00:00Z',
+        id: '11111111-1111-4111-8111-111111111111',
+      }),
+    ).toString('base64url');
+    await assert.rejects(
+      service.listParticipants(reviewer, meetingId, '20', nonCanonicalCursor),
+      { status: 400 },
+    );
+    // Legacy empty `{}` receipt replay rejects with 409 Conflict (P2-5).
+    const legacyKey = 'legacy-empty-receipt-key';
+    const legacyKeyHash = createHash('sha256')
+      .update(JSON.stringify(legacyKey))
+      .digest('hex');
+    const legacyTargetId = spPage1.items[0].id;
+    const legacyPayloadHash = createHash('sha256')
+      .update(
+        JSON.stringify([
+          'speaker-correction-v1',
+          meetingId,
+          legacyTargetId,
+          0,
+          'MARK_UNRESOLVED',
+          null,
+          'Legacy check',
+        ]),
+      )
+      .digest('hex');
+    await db.query(
+      "INSERT INTO speaker_identity_correction_audit(id,mapping_id,meeting_id,actor_id,key_hash,payload_hash,version_before,version_after,previous_state,next_state,response,reason) VALUES($1,$2,$3,$4,$5,$6,0,1,'{}'::jsonb,'{}'::jsonb,'{}'::jsonb,'Legacy check')",
+      [
+        randomUUID(),
+        legacyTargetId,
+        meetingId,
+        reviewer.id,
+        legacyKeyHash,
+        legacyPayloadHash,
+      ],
+    );
+    await assert.rejects(
+      service.correctSpeaker(
+        reviewer,
+        meetingId,
+        legacyTargetId,
+        { action: 'MARK_UNRESOLVED', reason: 'Legacy check' },
+        legacyKey,
+        '"0"',
+      ),
+      { status: 409 },
+    );
     // P1-5: Explicitly assigned global OWNER with can_read_transcript=true SUCCEEDS!
     const ownerSpeakers = await service.listSpeakers(assignedOwner, meetingId);
     assert.equal(ownerSpeakers.items.length, 5);

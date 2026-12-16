@@ -9,6 +9,7 @@ import type {
 import type { AnalysisContentEnvelope } from './analysis-content-envelope';
 import { GeminiAnalysisModel } from './gemini-analysis-model';
 import { PostgresAnalysisChunksStore } from './postgres-analysis-chunks.store';
+import type { AnalysisRunSqlClient } from './postgres-analysis-run-lease.store';
 import { PostgresAnalysisSuccessSettlementStore } from './postgres-analysis-success-settlement.store';
 import { PostgresProtectedFailureCompletion } from './postgres-protected-failure-completion';
 import {
@@ -316,16 +317,40 @@ export class ChunkedAnalysisRuntime {
           ) => tx.$executeRaw(query, ...values),
           $transaction: <T>(work: (read: typeof tx) => Promise<T>) => work(tx),
         };
-        const output = this.output.withStore(
-          new PostgresAnalysisOutputContentStore(scoped, this.envelope),
+        const childStore = new PostgresAnalysisOutputContentStore(
+          scoped,
+          this.envelope,
         );
+        const output = this.output.withStore(childStore);
         const outcome = await output.stage(child, { items: batch }, incomplete);
         if (outcome !== 'VALIDATED' && outcome !== 'NEEDS_REVIEW')
           throw new Error(INVALID);
+        const onChildItemSettled = this.bindings.onItemSettled
+          ? async (
+              itemTx: AnalysisRunSqlClient,
+              settledItem: Parameters<
+                NonNullable<AnalysisExecutionBindings['onItemSettled']>
+              >[1],
+            ) => {
+              const title = await childStore.open(itemTx, {
+                runId: settledItem.runId,
+                attemptId: settledItem.attemptId,
+                expectedVersion: settledItem.expectedVersion,
+                contentRef: settledItem.titleRef,
+                purpose: 'TITLE',
+              });
+              if (!title)
+                throw new Error('analysis-settlement-duplicate-index-failed');
+              await this.bindings.onItemSettled!(itemTx, {
+                ...settledItem,
+                title,
+              });
+            }
+          : undefined;
         const settled = await new PostgresAnalysisSuccessSettlementStore(
           scoped,
           output,
-          this.bindings.onItemSettled,
+          onChildItemSettled,
         ).settleRun({ ...child, outcome });
         if (!settled.settled) throw new Error(INVALID);
         await tx.$executeRaw`INSERT INTO analysis_chunk_review_batches(parent_run_id,ordinal,child_run_id,content_hash)

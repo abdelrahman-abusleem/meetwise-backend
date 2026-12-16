@@ -162,6 +162,16 @@ test('validates duplicate decision inputs strictly (WARN & CONFIRM / LINK_EXISTI
   );
   assert.equal(
     validateDuplicateDecisionInput({
+      choice: 'LINK_EXISTING',
+      candidateRef: 'PROJ-42',
+      source: 'EXTERNAL_JIRA',
+      externalUrl:
+        'https://company.atlassian.net/browse/' + 'ت'.repeat(400),
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateDuplicateDecisionInput({
       choice: 'CREATE_NEW',
       reason: 'bad\u0000reason',
     }).ok,

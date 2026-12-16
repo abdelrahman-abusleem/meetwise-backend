@@ -254,7 +254,10 @@ export async function isDuplicateGateSatisfied(
     !UUID.test(itemId) ||
     !UUID.test(actor.actorId) ||
     !Number.isSafeInteger(itemVersion) ||
-    itemVersion < 0
+    itemVersion < 0 ||
+    itemVersion > 2147483647 ||
+    (requestedApprovalChoice !== 'KEEP_INTERNAL' &&
+      requestedApprovalChoice !== 'CREATE_NEW')
   )
     return false;
 
@@ -268,7 +271,7 @@ export async function isDuplicateGateSatisfied(
     if (existingDecision.choice === 'LINK_EXISTING') return false;
     if (existingDecision.choice === 'KEEP_INTERNAL')
       return requestedApprovalChoice === 'KEEP_INTERNAL';
-    return true;
+    return existingDecision.choice === 'CREATE_NEW';
   }
 
   const targetMeeting = asRows<{ departmentId: string | null }>(
@@ -346,6 +349,7 @@ export class PostgresDuplicateIndexStore {
         exact_fingerprint = EXCLUDED.exact_fingerprint,
         normalized_fingerprint = EXCLUDED.normalized_fingerprint,
         updated_at = CURRENT_TIMESTAMP
+      WHERE EXCLUDED.item_version >= analysis_item_title_fingerprints.item_version
     `;
 
     const matches = asRows<{
@@ -369,7 +373,7 @@ export class PostgresDuplicateIndexStore {
             fp.exact_fingerprint = ${exactFingerprint}
             OR fp.normalized_fingerprint = ${normalizedFingerprint}
           )
-        ORDER BY fp.updated_at DESC, fp.item_id
+        ORDER BY (m.visibility <> 'PRIVATE') DESC, fp.updated_at DESC, fp.item_id
         LIMIT 25
       `,
     );

@@ -183,6 +183,7 @@ export function validateDuplicateDecisionInput(
         parsed.port !== '' ||
         parsed.search !== '' ||
         parsed.hash !== '' ||
+        parsed.href.length > 2048 ||
         !isAllowedExternalHost(parsed.hostname, source)
       ) {
         return Object.freeze({ ok: false, reason: 'INVALID_EXTERNAL_URL' });

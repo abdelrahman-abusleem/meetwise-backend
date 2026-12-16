@@ -173,6 +173,7 @@ export type SettledItemHook = (
     kind: string;
     titleRef: string;
     itemVersion: number;
+    title?: string;
   }>,
 ) => Promise<void>;
 

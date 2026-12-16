@@ -181,6 +181,16 @@ describe('SpeakerIdentityController HTTP & OpenAPI contract', () => {
       .set('x-test-auth', 'ok')
       .expect(400);
 
+    // Reject unknown query params on both list endpoints (P2-5)
+    await request(server)
+      .get(`/meetings/${MEETING_ID}/participants?unexpected=1`)
+      .set('x-test-auth', 'ok')
+      .expect(400);
+    await request(server)
+      .get(`/meetings/${MEETING_ID}/speakers?unexpected=1`)
+      .set('x-test-auth', 'ok')
+      .expect(400);
+
     const listP = await request(server)
       .get(`/meetings/${MEETING_ID}/participants?limit=25`)
       .set('x-test-auth', 'ok')
