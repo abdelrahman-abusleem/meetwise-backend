@@ -4807,69 +4807,30 @@ paths:
         - Calendar
       summary: List own calendar connections
       operationId: get_calendar_connections
-      description: PROPOSED — current user + authorized scopes.
-      x-meetwise-status: PROPOSED
+      description: Lists the signed-in user’s primary Google Calendar connection when Calendar is configured.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       responses:
         '200':
-          description: Proposed result
+          description: Successful result
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CalendarConnectionPage'
-        '400':
-          description: Bad request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
         '401':
-          description: Unauthenticated
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: Forbidden
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '500':
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Not found or not accessible
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Service temporarily unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
     post:
@@ -4963,68 +4924,46 @@ paths:
         - Calendar
       summary: Disconnect calendar connection
       operationId: delete_calendar_connections__id
-      description: PROPOSED — owner/admin, preserve existing schedules.
-      x-meetwise-status: PROPOSED
+      description: Disconnects the signed-in owner’s calendar, removes bindings, and preserves existing meeting schedules.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       responses:
         '204':
           description: No content
         '400':
-          description: Bad request
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
-          description: Unauthenticated
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
-          description: Forbidden
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
-          description: Not found or not accessible
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '500':
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Service temporarily unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       parameters:
         - name: id
           in: path
@@ -5032,7 +4971,7 @@ paths:
           schema:
             type: string
             format: uuid
-        - name: If-Match
+        - name: Origin
           in: header
           required: true
           schema:
@@ -5043,72 +4982,50 @@ paths:
         - Calendar
       summary: Queue sync of a calendar connection
       operationId: post_calendar_connections__id__sync
-      description: PROPOSED — calendar connection owner/admin.
-      x-meetwise-status: PROPOSED
+      description: Makes the signed-in owner’s connection due for durable worker polling.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       responses:
         '202':
-          description: Proposed result
+          description: Successful result
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationAccepted'
+                $ref: '#/components/schemas/CalendarSyncQueued'
         '400':
-          description: Bad request
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
-          description: Unauthenticated
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
-          description: Forbidden
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
-          description: Not found or not accessible
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '500':
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Service temporarily unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       parameters:
         - name: id
           in: path
@@ -5116,78 +5033,49 @@ paths:
           schema:
             type: string
             format: uuid
-        - name: Idempotency-Key
+        - name: Origin
           in: header
           required: true
           schema:
             type: string
-            minLength: 1
-            maxLength: 128
   /calendar/oauth/google/start:
     get:
       tags:
         - Calendar
       summary: Begin Google calendar OAuth flow
       operationId: get_calendar_oauth_google_start
-      description: PROPOSED — authenticated eligible user, validated state.
-      x-meetwise-status: PROPOSED
+      description: Starts read-only Calendar consent with one-time session-bound state and PKCE.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       responses:
         '302':
           description: Validated OAuth redirect
-        '400':
-          description: Bad request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
         '401':
-          description: Unauthenticated
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
-          description: Forbidden
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Not found or not accessible
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
-          description: Conflict
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '500':
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Service temporarily unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
   /calendar/oauth/google/callback:
@@ -5196,138 +5084,125 @@ paths:
         - Calendar
       summary: Handle validated Google OAuth callback
       operationId: get_calendar_oauth_google_callback
-      description: PROPOSED — state-bound authorization callback; do not accept arbitrary targets.
-      x-meetwise-status: PROPOSED
+      description: Consumes the same session’s one-time state and stores authorized Google consent. Redirects to the owned connections list.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       responses:
         '302':
           description: Validated OAuth redirect
         '400':
-          description: Bad request
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
-          description: Unauthenticated
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
-          description: Forbidden
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Not found or not accessible
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
-          description: Conflict
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '500':
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
-          description: Service temporarily unavailable
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-      security: []
+                $ref: '#/components/schemas/RuntimeHttpError'
+      security:
+        - cookieAccess: []
+      parameters:
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
   /meetings/{id}/calendar-binding:
     post:
       tags:
         - Calendar
       summary: Bind meeting to calendar event
       operationId: post_meetings__id__calendar_binding
-      description: PROPOSED — manager + account owner, schedule version consistency.
-      x-meetwise-status: PROPOSED
+      description: The current meeting manager binds a scheduled meeting to a verified timed event in their authorized primary Google Calendar.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       responses:
         '200':
-          description: Proposed result
+          description: Successful result
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationAccepted'
+                $ref: '#/components/schemas/CalendarBindingRecord'
         '400':
-          description: Bad request
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
-          description: Unauthenticated
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
-          description: Forbidden
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
-          description: Not found or not accessible
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
-          description: Conflict
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '500':
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
-          description: Service temporarily unavailable
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       parameters:
         - name: id
           in: path
@@ -5335,7 +5210,7 @@ paths:
           schema:
             type: string
             format: uuid
-        - name: If-Match
+        - name: Origin
           in: header
           required: true
           schema:
@@ -5351,68 +5226,46 @@ paths:
         - Calendar
       summary: Unlink calendar event
       operationId: delete_meetings__id__calendar_binding
-      description: PROPOSED — meeting admin/authorized operator.
-      x-meetwise-status: PROPOSED
+      description: The current meeting manager removes the calendar binding and preserves the current schedule.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       responses:
         '204':
           description: No content
         '400':
-          description: Bad request
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
-          description: Unauthenticated
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
-          description: Forbidden
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
-          description: Not found or not accessible
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '500':
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Service temporarily unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       parameters:
         - name: id
           in: path
@@ -5420,7 +5273,7 @@ paths:
           schema:
             type: string
             format: uuid
-        - name: If-Match
+        - name: Origin
           in: header
           required: true
           schema:
@@ -8608,6 +8461,24 @@ components:
             $ref: '#/components/schemas/CalendarConnectionRecord'
       required:
         - items
+    CalendarSyncQueued:
+      type: object
+      additionalProperties: false
+      required: [queued]
+      properties:
+        queued:
+          type: boolean
+          const: true
+    CalendarBindingRecord:
+      type: object
+      additionalProperties: false
+      required: [connectionId, eventId]
+      properties:
+        connectionId:
+          type: string
+          format: uuid
+        eventId:
+          type: string
     CalendarEventBindingRequest:
       type: object
       additionalProperties: false

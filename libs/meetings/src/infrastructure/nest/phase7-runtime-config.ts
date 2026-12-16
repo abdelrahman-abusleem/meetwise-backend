@@ -12,6 +12,7 @@ import {
   executionAttemptLimit,
   EXTERNAL_EXECUTION_MAX_ATTEMPTS_ENV,
 } from '../../../../external-actions/src/infrastructure/external-execution.constants';
+import type { GoogleCalendarConfig } from '../calendar/google-calendar-oauth';
 import type { ChunkedAnalysisConfig } from '../analysis/chunked-analysis-runtime';
 
 export type Phase7RuntimeRole = 'api' | 'worker';
@@ -67,6 +68,7 @@ export interface Phase7Secrets {
   readonly bulkApprovalKey: Buffer;
   readonly gemini: Phase7GeminiSecrets;
   readonly providerRoutes: readonly Phase7ProviderRoute[];
+  readonly googleCalendar?: GoogleCalendarConfig;
 }
 
 export interface Phase7DispatchCadence {
@@ -403,6 +405,28 @@ function providerRoutes(value: unknown): readonly Phase7ProviderRoute[] {
   );
 }
 
+function googleCalendar(value: unknown): GoogleCalendarConfig | undefined {
+  if (value === undefined) return undefined;
+  const input = object(value);
+  const redirectUri = text(input.redirectUri, 2048);
+  const redirect = new URL(redirectUri);
+  if (
+    redirect.protocol !== 'https:' ||
+    redirect.username ||
+    redirect.password ||
+    redirect.search ||
+    redirect.hash ||
+    redirect.pathname !== '/calendar/oauth/google/callback'
+  )
+    fail();
+  return Object.freeze({
+    clientId: text(input.clientId, 512),
+    clientSecret: text(input.clientSecret, 512),
+    keyring: keyRing(input.keyring),
+    redirectUri,
+  });
+}
+
 function secrets(value: Record<string, unknown>, env: Phase7Environment) {
   return Object.freeze({
     analysisOutput: keyRing(value.analysisOutput),
@@ -414,6 +438,7 @@ function secrets(value: Record<string, unknown>, env: Phase7Environment) {
     bulkApprovalKey: base64Key(value.bulkApprovalKey),
     gemini: gemini(value.gemini, env),
     providerRoutes: providerRoutes(value.providerRoutes),
+    googleCalendar: googleCalendar(value.googleCalendar),
   }) satisfies Phase7Secrets;
 }
 

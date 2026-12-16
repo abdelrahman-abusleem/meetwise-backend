@@ -188,11 +188,38 @@ regrant. A former role holder with an independent transcript grant remains a
 VIEWER. Department ADMIN and global roles manage approvers; delegated meeting
 administrators manage reviewers only. GENERAL requires global management.
 
+## Google Calendar
+
+Apply the database migrations and enable the Phase 7 runtime for both the API and worker.
+In the protected Phase 7 secrets JSON, set `googleCalendar.clientId`,
+`googleCalendar.clientSecret`, `googleCalendar.redirectUri`, and
+`googleCalendar.keyring`. The keyring contains `activeVersion` and a `keys` map
+of version names to base64-encoded 32-byte encryption keys. Keep previous
+key versions available while stored credentials and cursors use them.
+The redirect URI must exactly match the deployed HTTPS API callback at
+`/calendar/oauth/google/callback` and the URI registered with Google.
+Enable the Google Calendar API and authorize only the `calendar.events.readonly`
+scope. [Google OAuth configuration](https://developers.google.com/identity/protocols/oauth2/web-server)
+
+From a signed-in browser on the API origin, open `/calendar/oauth/google/start`
+and authorize the primary calendar. `GET /calendar/connections` returns the
+connection ID. For each scheduled MeetWise meeting to track, submit
+`{connectionId,eventId}` to `POST /meetings/{id}/calendar-binding` using the
+provider ID of the timed event or the specific recurring instance. Use the
+configured web origin on writes. Each instance has its own MeetWise meeting
+and lifecycle. The worker polls incrementally and a manual sync can be queued
+through `POST /calendar/connections/{id}/sync`.
+
+Calendar owns the time of a bound meeting. Keep the Meet URL configured in
+MeetWise. Unlink an occurrence before rescheduling it manually. Revoked
+consent, a disconnected account, cancelled source events, or management
+transfer preserve the last MeetWise schedule and create an in-app notice.
+
 ## Known gaps
 
 - Production startup composition, consent and retention authorities, real credentials and key management remain incomplete; opt-in modules are not enabled by default.
 - Vexa live capture, stop/reconciliation and safe recurring-link reuse require additional implementation and a separately authorized live trial.
-- Google Calendar integration, recurring meeting series and remaining management/lifecycle routes are not complete.
+- Google Calendar requires an authorized live consent trial. Remaining management and lifecycle routes are still under verification.
 - Real Gemini, GitHub, Jira and SMTP provider calls have not been verified in a live acceptance run.
 - The local installer and database-only backup rehearsal are development tools; production restore quarantine, deletion-journal replay, key/object recovery and retention policy are not complete.
 - Phase 1–7 final acceptance has not been signed off. Passing CI and merging this candidate do not waive these gates.

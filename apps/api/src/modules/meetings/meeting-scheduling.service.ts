@@ -219,6 +219,14 @@ export class MeetingSchedulingService {
           });
           if (!transition.ok || transition.to !== 'SCHEDULED')
             throw new ConflictException('Meeting is not schedulable');
+          const calendarBinding = await tx.$queryRaw<{ meetingId: string }[]>`
+            SELECT meeting_id AS "meetingId" FROM calendar_bindings
+            WHERE meeting_id=${meetingId}::uuid
+          `;
+          if (calendarBinding.length)
+            throw new ConflictException(
+              'Unlink the calendar occurrence to reschedule manually',
+            );
           await assertNoVexaDispatch(tx, meetingId);
           const nextVersion = meeting.version + 1;
           const nextScheduleVersion = meeting.scheduleVersion + 1;

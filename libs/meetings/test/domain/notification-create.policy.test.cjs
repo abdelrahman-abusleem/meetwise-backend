@@ -54,6 +54,8 @@ test('the kind vocabulary is exactly the catalog rows that target Notification',
       'analysis.finished.v1',
       'execution.unknown.v1',
       'execution.succeeded.v1',
+      'calendar.schedule_notice.v1',
+      'calendar.binding_lost.v1',
     ],
   );
   assert.ok(Object.isFrozen(NOTIFICATION_KINDS));

@@ -207,6 +207,26 @@ export class MeetingTransfersService {
           DELETE FROM meeting_access WHERE meeting_id=${meetingId}::uuid
             AND user_id=${meeting.meetingAdminId}::uuid AND role='MEETING_ADMIN' AND can_read_transcript=false
         `;
+          const unlinked = await tx.$queryRaw<{ connectionId: string }[]>`
+            DELETE FROM calendar_bindings WHERE meeting_id=${meetingId}::uuid
+            RETURNING connection_id AS "connectionId"
+          `;
+          if (unlinked.length > 0) {
+            for (const row of unlinked) {
+              await tx.$executeRaw`
+                DELETE FROM calendar_series s WHERE s.connection_id=${row.connectionId}::uuid
+                AND NOT EXISTS (
+                  SELECT 1 FROM calendar_bindings b WHERE b.connection_id=s.connection_id
+                  AND b.event_id=s.provider_event_id AND b.original_start_at IS NOT NULL
+                )
+              `;
+            }
+            await tx.$executeRaw`
+              INSERT INTO notifications(id,recipient_user_id,kind,resource_id,body_safe,state,created_at)
+              VALUES(${randomUUID()},${command.targetId}::uuid,'calendar.binding_lost.v1',${meetingId},
+                'Calendar link removed after management transfer; the schedule was kept','UNREAD',now())
+            `;
+          }
           const id = randomUUID();
           const response = {
             id,

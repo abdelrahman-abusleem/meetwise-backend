@@ -11,6 +11,7 @@ import { QueueModule } from '@meetwise/infrastructure/queue';
 import { RedisModule } from '@meetwise/infrastructure/redis';
 import { SecurityModule } from '@meetwise/security';
 
+import { CalendarWorkerModule } from './calendar/calendar-worker.module';
 import { AuthProcessor } from './processors/auth.processor';
 import { SystemProcessor } from './processors/system.processor';
 import {
@@ -50,6 +51,9 @@ export class WorkerModule {
       module: WorkerModule,
       imports: [
         Phase7RuntimeModule.register(buildWorkerPhase7Factories(config)),
+        ...(config.secrets.googleCalendar
+          ? [CalendarWorkerModule.register(config.secrets.googleCalendar)]
+          : []),
       ],
     };
   }
