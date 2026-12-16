@@ -76,7 +76,6 @@ export class ProtectedAnalysisInventoryController {
       'sourceRunId',
       'expectedState',
       'expectedVersion',
-      'chunkIndexes',
     ]);
     if (Object.keys(input).some((k) => !allowed.has(k)))
       throw new BadRequestException();
@@ -94,7 +93,6 @@ export class ProtectedAnalysisInventoryController {
         expectedState: input.expectedState as
           'VALIDATED' | 'NEEDS_REVIEW' | 'FAILED' | undefined,
         expectedVersion: input.expectedVersion as number | undefined,
-        chunkIndexes: input.chunkIndexes as number[] | undefined,
         requestHash: digest(key),
       }),
     );
@@ -224,10 +222,11 @@ export class ProtectedAnalysisInventoryController {
         throw new PreconditionFailedException('Stale item version');
       if (
         code === 'duplicate-review-conflict' ||
-        code === 'duplicate-review-evidence-invalid' ||
-        code === 'analysis-trigger-conflict'
+        code === 'duplicate-review-evidence-invalid'
       )
         throw new ConflictException('Duplicate decision conflict');
+      if (code === 'analysis-trigger-conflict')
+        throw new ConflictException('Analysis trigger conflict');
       throw new ServiceUnavailableException('Analysis service unavailable');
     }
   }

@@ -202,24 +202,15 @@ export class PostgresReviewContentPolicy implements ReviewContentPolicy {
     context: ReviewAuthorityContext & { readonly itemId?: string },
     purpose: 'READ' | 'APPROVE' | 'REJECT' | 'EDIT',
   ): Promise<boolean> {
-    const facts = await this.authority.lockFacts(read, context);
+    const facts = await this.authority.lockExtendedFacts(read, context);
     if (!facts?.canReadTranscript) return false;
-    if (purpose !== 'READ') {
-      const meeting = one(
-        await read.$queryRaw`SELECT lifecycle FROM meetings WHERE id=${context.meetingId}::uuid`,
-      );
-      if (!meeting || meeting.lifecycle === 'CANCELLED') return false;
+    if (purpose !== 'READ' && facts.meetingLifecycle === 'CANCELLED') {
+      return false;
     }
     if (facts.departmentId !== null) {
-      const department = one(
-        await read.$queryRaw`SELECT status FROM departments WHERE id=${facts.departmentId}::uuid FOR SHARE`,
-      );
-      if (!department || department.status !== 'ACTIVE') return false;
-      if (purpose === 'APPROVE') {
-        const member = one(
-          await read.$queryRaw`SELECT can_approve_meetings AS "canApproveMeetings" FROM department_memberships WHERE department_id=${facts.departmentId}::uuid AND user_id=${context.actorId}::uuid AND revoked_at IS NULL FOR SHARE`,
-        );
-        if (!member || member.canApproveMeetings !== true) return false;
+      if (facts.departmentStatus !== 'ACTIVE') return false;
+      if (purpose === 'APPROVE' && facts.canApproveMeetings !== true) {
+        return false;
       }
     }
     if (purpose === 'APPROVE') return facts.role === 'APPROVER';
@@ -317,22 +308,13 @@ export class PostgresBulkReviewScope implements BulkReviewScope {
   private readonly authority = new PostgresReviewAuthorityStore();
 
   async authorize(read: Read, actor: ReviewAuthorityContext): Promise<boolean> {
-    const facts = await this.authority.lockFacts(read, actor);
+    const facts = await this.authority.lockExtendedFacts(read, actor);
     if (!facts || facts.role !== 'APPROVER' || facts.canReadTranscript !== true)
       return false;
-    const meeting = one(
-      await read.$queryRaw`SELECT lifecycle FROM meetings WHERE id=${actor.meetingId}::uuid`,
-    );
-    if (!meeting || meeting.lifecycle === 'CANCELLED') return false;
+    if (facts.meetingLifecycle === 'CANCELLED') return false;
     if (facts.departmentId !== null) {
-      const department = one(
-        await read.$queryRaw`SELECT status FROM departments WHERE id=${facts.departmentId}::uuid FOR SHARE`,
-      );
-      if (!department || department.status !== 'ACTIVE') return false;
-      const member = one(
-        await read.$queryRaw`SELECT can_approve_meetings AS "canApproveMeetings" FROM department_memberships WHERE department_id=${facts.departmentId}::uuid AND user_id=${actor.actorId}::uuid AND revoked_at IS NULL FOR SHARE`,
-      );
-      if (!member || member.canApproveMeetings !== true) return false;
+      if (facts.departmentStatus !== 'ACTIVE') return false;
+      if (facts.canApproveMeetings !== true) return false;
     }
     return true;
   }

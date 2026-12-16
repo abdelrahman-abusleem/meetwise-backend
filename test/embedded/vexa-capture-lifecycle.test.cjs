@@ -819,12 +819,19 @@ test('MW-032 & MW-043: consent gating, auto-join, post-start IN_PROGRESS cancel 
     assert.equal(afterFail.lifecycle, 'ENDED');
     assert.equal(afterFail.scheduleVersion, 2);
 
-    // Review #6 P1-2: REVOKE and requestStop MUST remain allowed even if department is DISABLED,
-    // while GRANT is still blocked on a DISABLED department!
+    // Review #6 P1-2 & Review #7 P1-7: REVOKE and requestStop MUST remain allowed even if
+    // department is DISABLED — including for Department ADMIN without a meeting_access row!
     const mDisabledStop = await seedScheduledMeeting('dis-stop-aaa', managerA.id);
     const mDisabledRevoke = await seedScheduledMeeting('dis-revk-aaa', managerA.id);
+    const mDisabledAdminStop = await seedScheduledMeeting('dis-adst-aaa', managerA.id);
+    const mDisabledAdminRevoke = await seedScheduledMeeting('dis-adrv-aaa', managerA.id);
     const mDisabledGrant = await seedScheduledMeeting('dis-grnt-aaa', managerA.id);
-    for (const m of [mDisabledStop, mDisabledRevoke]) {
+    for (const m of [
+      mDisabledStop,
+      mDisabledRevoke,
+      mDisabledAdminStop,
+      mDisabledAdminRevoke,
+    ]) {
       await captureService.recordConsent(
         managerA,
         m.meetingId,
@@ -869,6 +876,24 @@ test('MW-032 & MW-043: consent gating, auto-join, post-start IN_PROGRESS cancel 
       randomUUID(),
     );
     assert.equal(disabledRevoke.status, 'REVOKED');
+    // P1-7: deptAdmin has NO meeting_access row on mDisabledAdminStop / mDisabledAdminRevoke!
+    const adminDisabledStop = await captureService.requestStop(
+      deptAdmin,
+      mDisabledAdminStop.meetingId,
+      { reason: 'Dept admin stop on disabled dept without meeting_access' },
+      randomUUID(),
+    );
+    assert.equal(adminDisabledStop.state, 'REQUESTED');
+    const adminDisabledRevoke = await captureService.recordConsent(
+      deptAdmin,
+      mDisabledAdminRevoke.meetingId,
+      {
+        action: 'REVOKE',
+        reason: 'Dept admin revoke on disabled dept without meeting_access',
+      },
+      randomUUID(),
+    );
+    assert.equal(adminDisabledRevoke.status, 'REVOKED');
     await db.query("UPDATE departments SET status = 'ACTIVE' WHERE id = $1", [
       techDeptId,
     ]);

@@ -166,6 +166,7 @@ model User {
   transcriptAccessAuditsActed MeetingTranscriptAccessAudit[] @relation("TranscriptAccessActor")
   transcriptAccessAuditsTargeted MeetingTranscriptAccessAudit[] @relation("TranscriptAccessTarget")
   integrationConnectionsCreated IntegrationConnection[]
+  analysisTriggerReceipts AnalysisRunTriggerReceipt[]
   cancellationRequests CancellationRequest[]
   cancellationSubmissions CancellationSubmission[]
   cancellationRequestAudit CancellationRequestAudit[]
@@ -482,6 +483,7 @@ model Meeting {
   captureConsentEvents MeetingCaptureConsentEvent[]
   captureStopReceipts VexaCaptureStopReceipt[]
   transcriptAccessAudits MeetingTranscriptAccessAudit[]
+  analysisTriggerReceipts AnalysisRunTriggerReceipt[]
   @@index([departmentId,createdAt,id])
   @@index([meetingAdminId,lifecycle])
   @@map("meetings")
@@ -820,6 +822,7 @@ model AnalysisRun {
  outputContents AnalysisOutputContent[]
  reanalysisSources AnalysisReanalysisRequest[] @relation("ReanalysisSource")
  reanalysisResult AnalysisReanalysisRequest? @relation("ReanalysisResult")
+ triggerReceipts AnalysisRunTriggerReceipt[]
  @@unique([id,meetingId],map:"analysis_runs_meeting_key")
  items AnalysisItem[]
  @@unique([id,meetingId,transcriptId],map:"analysis_runs_item_context_key")
@@ -1710,4 +1713,20 @@ model IntegrationConnection {
   @@index([createdAt(sort: Desc), id(sort: Desc)], map:"integration_connections_created_idx")
   @@index([provider, status], map:"integration_connections_provider_idx")
   @@map("integration_connections")
+}
+
+model AnalysisRunTriggerReceipt {
+  actorId String @map("actor_id") @db.Uuid
+  requestHash String @map("request_hash") @db.Char(64)
+  requestDigest String @map("request_digest") @db.Char(64)
+  meetingId String @map("meeting_id") @db.Uuid
+  runId String @map("run_id") @db.Uuid
+  analysisLanguage String @map("analysis_language")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  actor User @relation(fields:[actorId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  run AnalysisRun @relation(fields:[runId, meetingId], references:[id, meetingId], onDelete:Restrict, onUpdate:NoAction, map:"analysis_run_trigger_receipts_run_fkey")
+  @@id([actorId, requestHash])
+  @@index([meetingId, createdAt(sort: Desc)], map:"analysis_run_trigger_receipts_meeting_idx")
+  @@map("analysis_run_trigger_receipts")
 }

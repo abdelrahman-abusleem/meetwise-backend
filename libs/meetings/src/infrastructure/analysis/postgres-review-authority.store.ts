@@ -13,6 +13,11 @@ export interface AssignedReviewFacts {
   readonly meetingKind: 'GENERAL' | 'TECH' | 'SALES';
   readonly departmentId: string | null;
 }
+export interface ExtendedReviewFacts extends AssignedReviewFacts {
+  readonly meetingLifecycle: string;
+  readonly departmentStatus: string | null;
+  readonly canApproveMeetings: boolean;
+}
 const id = (value: unknown): value is string =>
   typeof value === 'string' &&
   /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
@@ -34,6 +39,21 @@ export class PostgresReviewAuthorityStore {
     read: Pick<AnalysisRunSqlClient, '$queryRaw'>,
     input: ReviewAuthorityContext,
   ): Promise<Readonly<AssignedReviewFacts> | null> {
+    const extended = await this.lockExtendedFacts(read, input);
+    if (!extended) return null;
+    return Object.freeze({
+      role: extended.role,
+      systemRole: extended.systemRole,
+      canReadTranscript: extended.canReadTranscript,
+      meetingKind: extended.meetingKind,
+      departmentId: extended.departmentId,
+    });
+  }
+
+  async lockExtendedFacts(
+    read: Pick<AnalysisRunSqlClient, '$queryRaw'>,
+    input: ReviewAuthorityContext,
+  ): Promise<Readonly<ExtendedReviewFacts> | null> {
     if (
       !input ||
       ![input.actorId, input.familyId, input.meetingId].every(id) ||
@@ -66,26 +86,38 @@ export class PostgresReviewAuthorityStore {
     )
       return null;
     const meeting = row(
-      await read.$queryRaw`SELECT id,kind,department_id AS "departmentId" FROM meetings WHERE id=${meetingId}::uuid FOR UPDATE`,
+      await read.$queryRaw`SELECT id,kind,department_id AS "departmentId",lifecycle FROM meetings WHERE id=${meetingId}::uuid FOR UPDATE`,
     );
     if (!meeting) return null;
     if (
       meeting.id !== meetingId ||
       !['GENERAL', 'TECH', 'SALES'].includes(meeting.kind as string) ||
+      typeof meeting.lifecycle !== 'string' ||
       (meeting.kind === 'GENERAL'
         ? meeting.departmentId !== null
         : !id(meeting.departmentId))
     )
       throw new Error('review-authority-corrupt');
-    if (
-      meeting.departmentId !== null &&
-      user.role !== 'OWNER' &&
-      user.role !== 'MANAGER'
-    ) {
-      const member = row(
-        await read.$queryRaw`SELECT id FROM department_memberships WHERE department_id=${meeting.departmentId}::uuid AND user_id=${actorId}::uuid AND revoked_at IS NULL FOR SHARE`,
+    // Canonical lock order: departments FOR SHARE -> department_memberships FOR SHARE -> meeting_access FOR UPDATE.
+    let departmentStatus: string | null = null;
+    let canApproveMeetings = false;
+    if (meeting.departmentId !== null) {
+      const department = row(
+        await read.$queryRaw`SELECT id,status::text AS status FROM departments WHERE id=${meeting.departmentId}::uuid FOR SHARE`,
       );
-      if (!member) return null;
+      if (!department || typeof department.status !== 'string')
+        throw new Error('review-authority-corrupt');
+      departmentStatus = department.status;
+      const member = row(
+        await read.$queryRaw`SELECT id,can_approve_meetings AS "canApproveMeetings" FROM department_memberships WHERE department_id=${meeting.departmentId}::uuid AND user_id=${actorId}::uuid AND revoked_at IS NULL FOR SHARE`,
+      );
+      if (!member) {
+        if (user.role !== 'OWNER' && user.role !== 'MANAGER') return null;
+      } else {
+        if (typeof member.canApproveMeetings !== 'boolean')
+          throw new Error('review-authority-corrupt');
+        canApproveMeetings = member.canApproveMeetings;
+      }
     }
     const grant = row(
       await read.$queryRaw`SELECT meeting_id AS "meetingId",user_id AS "actorId",role,can_read_transcript AS "canReadTranscript" FROM meeting_access WHERE meeting_id=${meetingId}::uuid AND user_id=${actorId}::uuid FOR UPDATE`,
@@ -110,6 +142,9 @@ export class PostgresReviewAuthorityStore {
       canReadTranscript: grant.canReadTranscript,
       meetingKind: meeting.kind as AssignedReviewFacts['meetingKind'],
       departmentId: meeting.departmentId as string | null,
+      meetingLifecycle: meeting.lifecycle,
+      departmentStatus,
+      canApproveMeetings,
     });
   }
 }

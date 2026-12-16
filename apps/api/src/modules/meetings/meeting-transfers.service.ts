@@ -202,10 +202,19 @@ export class MeetingTransfersService {
         { timeout: 10000, maxWait: 5000 },
       );
     } catch (error) {
+      const errObj =
+        error && typeof error === 'object'
+          ? (error as Record<string, unknown>)
+          : null;
+      const errMeta = errObj?.meta as Record<string, unknown> | undefined;
+      const errCause = errMeta?.driverAdapterError as
+        { cause?: { originalCode?: unknown } } | undefined;
       if (
         (error instanceof Prisma.PrismaClientKnownRequestError &&
           error.code === 'P2002') ||
-        (error as { code?: unknown } | null)?.code === '23505'
+        errObj?.code === '23505' ||
+        errMeta?.code === '23505' ||
+        errCause?.cause?.originalCode === '23505'
       )
         throw new ConflictException('Idempotency key conflict');
       if (

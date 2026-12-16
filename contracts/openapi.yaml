@@ -2485,16 +2485,16 @@ paths:
     post:
       tags:
         - Analysis
-      summary: Queue analysis run or partial chunk reanalysis against transcript snapshot
+      summary: Queue analysis run or full-snapshot reanalysis against transcript snapshot
       operationId: post_meetings_meetingId_analysis_runs
       x-meetwise-status: IMPLEMENTED_LOCAL
       servers:
         - url: '/'
           description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
       description: >-
-        Queues initial analysis, full reanalysis, or partial chunk reanalysis pinned to the
-        meeting's COMPLETE transcript snapshot with optional MW-018 per-run output language
-        (ar | en). Actor-scoped Idempotency-Key required. Responses use Cache-Control no-store.
+        Queues initial analysis or full-snapshot reanalysis pinned to the meeting's COMPLETE
+        transcript snapshot with optional MW-018 per-run output language (ar | en). Durable
+        actor-scoped Idempotency-Key required. Responses use Cache-Control no-store.
       responses:
         '202':
           description: Accepted
@@ -11223,14 +11223,6 @@ components:
         expectedVersion:
           type: integer
           minimum: 0
-        chunkIndexes:
-          type: array
-          minItems: 1
-          maxItems: 128
-          items:
-            type: integer
-            minimum: 0
-            maximum: 127
     RuntimeAnalysisTriggerResult:
       type: object
       additionalProperties: false
@@ -11239,7 +11231,6 @@ components:
         - runId
         - meetingId
         - analysisLanguage
-        - chunkIndexes
       properties:
         kind:
           type: string
@@ -11257,12 +11248,6 @@ components:
           enum:
             - ar
             - en
-        chunkIndexes:
-          type:
-            - array
-            - 'null'
-          items:
-            type: integer
     RuntimeReviewEditRequest:
       type: object
       additionalProperties: false
@@ -11286,6 +11271,7 @@ components:
       required:
         - itemId
         - version
+        - revisionId
       properties:
         itemId:
           type: string
@@ -11293,6 +11279,9 @@ components:
         version:
           type: integer
           minimum: 1
+        revisionId:
+          type: string
+          format: uuid
     RuntimeItemApprovalRequest:
       type: object
       additionalProperties: false
@@ -11350,6 +11339,9 @@ components:
         executionId:
           type: string
           format: uuid
+        duplicateDecisionId:
+          type: string
+          format: uuid
         externalReferenceId:
           type: string
           format: uuid
@@ -11370,31 +11362,33 @@ components:
       type: object
       additionalProperties: false
       required:
-        - itemId
-        - version
+        - kind
+        - rejectionId
       properties:
-        itemId:
+        kind:
+          type: string
+          enum:
+            - REJECTED
+            - REPLAYED
+        rejectionId:
           type: string
           format: uuid
-        version:
-          type: integer
-          minimum: 0
     RuntimeBulkPreviewResult:
       type: object
-      additionalProperties: true
+      additionalProperties: false
       required:
         - token
-        - meetingVersion
-        - eligible
+        - preview
+        - expiresAtMs
       properties:
         token:
           type: string
-        meetingVersion:
+        preview:
+          type: object
+          additionalProperties: true
+        expiresAtMs:
           type: integer
-        eligible:
-          type: array
-          items:
-            type: object
+          minimum: 0
     RuntimeBulkConfirmRequest:
       type: object
       additionalProperties: false
@@ -11415,17 +11409,45 @@ components:
           type: boolean
     RuntimeBulkConfirmResult:
       type: object
-      additionalProperties: true
+      additionalProperties: false
       required:
-        - kind
-        - approvedIds
+        - requestId
+        - approvedItemIds
+        - alreadyApprovedItemIds
+        - excluded
+        - executionIds
       properties:
-        kind:
+        requestId:
           type: string
-          enum:
-            - APPROVED
-            - REPLAYED
-        approvedIds:
+        approvedItemIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        alreadyApprovedItemIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        excluded:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - id
+              - reason
+            properties:
+              id:
+                type: string
+                format: uuid
+              reason:
+                type: string
+                enum:
+                  - NOT_READY
+                  - DUPLICATE_PENDING
+                  - ALREADY_APPROVED
+        executionIds:
           type: array
           items:
             type: string

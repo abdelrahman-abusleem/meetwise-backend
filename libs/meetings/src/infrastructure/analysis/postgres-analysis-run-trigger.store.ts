@@ -24,6 +24,17 @@ function asRows<T>(value: unknown): T[] {
   return value as T[];
 }
 
+function isUniqueConflict(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const obj = error as Record<string, unknown>;
+  if (obj.code === '23505' || obj.code === 'P2002') return true;
+  const meta = obj.meta as Record<string, unknown> | undefined;
+  if (meta?.code === '23505') return true;
+  const cause = meta?.driverAdapterError as
+    { cause?: { originalCode?: unknown } } | undefined;
+  return cause?.cause?.originalCode === '23505';
+}
+
 export interface AnalysisTriggerSettings {
   readonly modelId: string;
   readonly templateVersion: string;
@@ -44,7 +55,6 @@ export interface AnalysisTriggerCommand {
   readonly sourceRunId?: string;
   readonly expectedState?: 'VALIDATED' | 'NEEDS_REVIEW' | 'FAILED';
   readonly expectedVersion?: number;
-  readonly chunkIndexes?: readonly number[];
   readonly requestHash: string;
 }
 
@@ -53,13 +63,12 @@ export interface AnalysisTriggerResult {
   readonly runId: string;
   readonly meetingId: string;
   readonly analysisLanguage: 'ar' | 'en';
-  readonly chunkIndexes: readonly number[] | null;
 }
 
 /**
- * Authenticated trigger for initial analysis, full reanalysis, and partial
- * chunk reanalysis (POST /meetings/:meetingId/analysis-runs), with per-run
- * MW-018 output language selection ('ar' | 'en').
+ * Authenticated trigger for initial analysis and full-snapshot reanalysis
+ * (POST /meetings/:meetingId/analysis-runs), with per-run MW-018 output
+ * language selection ('ar' | 'en') and durable actor-scoped idempotency.
  */
 export class PostgresAnalysisRunTriggerStore {
   private readonly authority = new PostgresReviewAuthorityStore();
@@ -100,25 +109,6 @@ export class PostgresAnalysisRunTriggerStore {
       command.analysisOutputLanguage ?? this.settings.defaultAnalysisLanguage;
     if (language !== 'ar' && language !== 'en') throw new Error(INVALID);
 
-    let normalizedChunks: readonly number[] | null = null;
-    if (command.chunkIndexes !== undefined) {
-      if (
-        !Array.isArray(command.chunkIndexes) ||
-        command.chunkIndexes.length < 1 ||
-        command.chunkIndexes.length > 128 ||
-        !command.chunkIndexes.every(
-          (idx) => Number.isSafeInteger(idx) && idx >= 0 && idx < 128,
-        )
-      )
-        throw new Error(INVALID);
-      const uniqueSorted = [...new Set(command.chunkIndexes)].sort(
-        (a, b) => a - b,
-      );
-      if (uniqueSorted.length !== command.chunkIndexes.length)
-        throw new Error(INVALID);
-      normalizedChunks = Object.freeze(uniqueSorted);
-    }
-
     if (command.sourceRunId !== undefined) {
       if (
         !UUID.test(command.sourceRunId) ||
@@ -137,17 +127,23 @@ export class PostgresAnalysisRunTriggerStore {
         command.expectedState,
         command.expectedVersion,
         language,
-        normalizedChunks,
         command.requestHash,
       );
     }
 
-    if (normalizedChunks !== null) {
-      // Partial chunk reanalysis requires a sourceRunId!
+    if (
+      command.expectedState !== undefined ||
+      command.expectedVersion !== undefined
+    ) {
       throw new Error(INVALID);
     }
 
-    return this.triggerInitial(actor, command.meetingId, language);
+    return this.triggerInitial(
+      actor,
+      command.meetingId,
+      language,
+      command.requestHash,
+    );
   }
 
   private async triggerReanalysis(
@@ -157,7 +153,6 @@ export class PostgresAnalysisRunTriggerStore {
     expectedState: 'VALIDATED' | 'NEEDS_REVIEW' | 'FAILED',
     expectedVersion: number,
     language: 'ar' | 'en',
-    chunkIndexes: readonly number[] | null,
     requestHash: string,
   ): Promise<AnalysisTriggerResult> {
     const requestDigest = digest([
@@ -167,17 +162,41 @@ export class PostgresAnalysisRunTriggerStore {
       expectedState,
       expectedVersion,
       language,
-      chunkIndexes,
     ]);
 
     const reanalysisStore = new PostgresAnalysisReanalysisStore(this.runner, {
-      authorize: async (read, cmd) =>
-        this.authorizeTrigger(read, {
+      authorize: async (read, cmd) => {
+        const allowed = await this.authorizeTrigger(read, {
           actorId: cmd.actorId,
           familyId: cmd.familyId,
           tokenVersion: cmd.tokenVersion,
           meetingId: cmd.meetingId,
-        }),
+        });
+        if (!allowed) return false;
+        // Reject cross-mode / cross-meeting reuse of an actor's Idempotency-Key.
+        const [initialCollision] = asRows<{ runId: string }>(
+          await read.$queryRaw`
+            SELECT run_id AS "runId"
+            FROM analysis_run_trigger_receipts
+            WHERE actor_id = ${cmd.actorId}::uuid
+              AND request_hash = ${cmd.requestHash}
+            LIMIT 1
+          `,
+        );
+        if (initialCollision) throw new Error(CONFLICT);
+        const [otherMeetingCollision] = asRows<{ meetingId: string }>(
+          await read.$queryRaw`
+            SELECT meeting_id AS "meetingId"
+            FROM analysis_reanalysis_requests
+            WHERE actor_id = ${cmd.actorId}::uuid
+              AND request_hash = ${cmd.requestHash}
+              AND meeting_id <> ${cmd.meetingId}::uuid
+            LIMIT 1
+          `,
+        );
+        if (otherMeetingCollision) throw new Error(CONFLICT);
+        return true;
+      },
       snapshot: async (read, cmd) => {
         const [head] = asRows<{
           id: string;
@@ -211,7 +230,6 @@ export class PostgresAnalysisRunTriggerStore {
             this.settings.promptVersion,
             this.settings.schemaVersion,
             language,
-            chunkIndexes,
           ]),
           templateVersion: this.settings.templateVersion,
           promptVersion: this.settings.promptVersion,
@@ -244,12 +262,17 @@ export class PostgresAnalysisRunTriggerStore {
         runId: result.runId,
         meetingId,
         analysisLanguage: language,
-        chunkIndexes,
       });
     } catch (error) {
+      if (isUniqueConflict(error)) throw new Error(CONFLICT);
       const msg = error instanceof Error ? error.message : '';
       if (msg === 'analysis-reanalysis-not-authorized') throw new Error(DENIED);
-      if (msg === 'analysis-reanalysis-conflict') throw new Error(CONFLICT);
+      if (
+        msg === 'analysis-reanalysis-conflict' ||
+        msg === 'analysis-reanalysis-idempotency-key-reused' ||
+        msg === CONFLICT
+      )
+        throw new Error(CONFLICT);
       throw error;
     }
   }
@@ -258,126 +281,170 @@ export class PostgresAnalysisRunTriggerStore {
     actor: AnalysisTriggerActor,
     meetingId: string,
     language: 'ar' | 'en',
+    requestHash: string,
   ): Promise<AnalysisTriggerResult> {
-    return this.runner.$transaction(async (tx) => {
-      const read: Read = { $queryRaw: (q, ...v) => tx.$queryRaw(q, ...v) };
-      const allowed = await this.authorizeTrigger(read, {
-        ...actor,
-        meetingId,
-      });
-      if (!allowed) throw new Error(DENIED);
-
-      const [head] = asRows<{
-        id: string;
-        revision: number;
-        snapshotHash: string;
-      }>(
-        await tx.$queryRaw`
-          SELECT id, revision, snapshot_hash AS "snapshotHash"
-          FROM transcripts
-          WHERE meeting_id = ${meetingId}::uuid
-            AND state = 'COMPLETE'
-            AND NOT is_partial
-          ORDER BY revision DESC
-          LIMIT 1
-          FOR SHARE
-        `,
-      );
-      if (!head) throw new Error(CONFLICT);
-
-      const inputFingerprint = digest([
-        'meetwise-analysis-input-v1',
-        head.id,
-        head.revision,
-        head.snapshotHash,
-        this.settings.modelId,
-        this.settings.templateVersion,
-        this.settings.promptVersion,
-        this.settings.schemaVersion,
-        language,
-        null,
-      ]);
-
-      const [existing] = asRows<{ id: string; analysisLanguage: 'ar' | 'en' }>(
-        await tx.$queryRaw`
-          SELECT id, analysis_language AS "analysisLanguage"
-          FROM analysis_runs
-          WHERE meeting_id = ${meetingId}::uuid
-            AND transcript_id = ${head.id}::uuid
-            AND input_fingerprint = ${inputFingerprint}
-            AND state IN ('QUEUED', 'RUNNING')
-          ORDER BY created_at DESC, id DESC
-          LIMIT 1
-        `,
-      );
-      if (existing) {
-        return Object.freeze({
-          kind: 'REPLAYED' as const,
-          runId: existing.id,
+    const requestDigest = digest([
+      'meetwise-analysis-initial-http-v1',
+      meetingId,
+      language,
+    ]);
+    return this.runner
+      .$transaction(async (tx) => {
+        const read: Read = { $queryRaw: (q, ...v) => tx.$queryRaw(q, ...v) };
+        const allowed = await this.authorizeTrigger(read, {
+          ...actor,
           meetingId,
-          analysisLanguage: existing.analysisLanguage,
-          chunkIndexes: null,
         });
-      }
+        if (!allowed) throw new Error(DENIED);
 
-      const runId = randomUUID();
-      await tx.$executeRaw`
-        INSERT INTO analysis_runs(
-          id, meeting_id, transcript_id, transcript_revision,
-          transcript_snapshot_hash, input_fingerprint,
-          template_version, prompt_version, schema_version,
-          model_id, analysis_language, state
-        )
-        VALUES(
-          ${runId}::uuid, ${meetingId}::uuid, ${head.id}::uuid,
-          ${head.revision}::integer, ${head.snapshotHash}, ${inputFingerprint},
-          ${this.settings.templateVersion}, ${this.settings.promptVersion},
-          ${this.settings.schemaVersion}, ${this.settings.modelId},
-          ${language}, 'QUEUED'
-        )
-      `;
-      await tx.$executeRaw`
-        INSERT INTO outbox_events(
-          id, type, aggregate_type, aggregate_id, aggregate_version,
-          event_version, payload
-        )
-        VALUES(
-          ${randomUUID()}::uuid, 'analysis.requested.v1', 'AnalysisRun',
-          ${runId}::uuid, 0, 1,
-          ${JSON.stringify({ runId })}::jsonb
-        )
-      `;
+        // Check durable actor-scoped idempotency receipt first (persists across run settlement).
+        const [receipt] = asRows<{
+          meetingId: string;
+          runId: string;
+          requestDigest: string;
+          analysisLanguage: 'ar' | 'en';
+        }>(
+          await tx.$queryRaw`
+            SELECT meeting_id AS "meetingId", run_id AS "runId",
+              request_digest AS "requestDigest",
+              analysis_language AS "analysisLanguage"
+            FROM analysis_run_trigger_receipts
+            WHERE actor_id = ${actor.actorId}::uuid
+              AND request_hash = ${requestHash}
+          `,
+        );
+        if (receipt) {
+          if (
+            receipt.meetingId !== meetingId ||
+            receipt.requestDigest !== requestDigest
+          )
+            throw new Error(CONFLICT);
+          return Object.freeze({
+            kind: 'REPLAYED' as const,
+            runId: receipt.runId,
+            meetingId,
+            analysisLanguage: receipt.analysisLanguage,
+          });
+        }
 
-      return Object.freeze({
-        kind: 'CREATED' as const,
-        runId,
-        meetingId,
-        analysisLanguage: language,
-        chunkIndexes: null,
+        // Prevent cross-mode reuse of a reanalysis Idempotency-Key.
+        const [reanalysisCollision] = asRows<{ newRunId: string }>(
+          await tx.$queryRaw`
+            SELECT new_run_id AS "newRunId"
+            FROM analysis_reanalysis_requests
+            WHERE actor_id = ${actor.actorId}::uuid
+              AND request_hash = ${requestHash}
+            LIMIT 1
+          `,
+        );
+        if (reanalysisCollision) throw new Error(CONFLICT);
+
+        const [head] = asRows<{
+          id: string;
+          revision: number;
+          snapshotHash: string;
+        }>(
+          await tx.$queryRaw`
+            SELECT id, revision, snapshot_hash AS "snapshotHash"
+            FROM transcripts
+            WHERE meeting_id = ${meetingId}::uuid
+              AND state = 'COMPLETE'
+              AND NOT is_partial
+            ORDER BY revision DESC
+            LIMIT 1
+            FOR SHARE
+          `,
+        );
+        if (!head) throw new Error(CONFLICT);
+
+        const inputFingerprint = digest([
+          'meetwise-analysis-input-v1',
+          head.id,
+          head.revision,
+          head.snapshotHash,
+          this.settings.modelId,
+          this.settings.templateVersion,
+          this.settings.promptVersion,
+          this.settings.schemaVersion,
+          language,
+        ]);
+
+        const [active] = asRows<{ id: string }>(
+          await tx.$queryRaw`
+            SELECT id
+            FROM analysis_runs
+            WHERE meeting_id = ${meetingId}::uuid
+              AND transcript_id = ${head.id}::uuid
+              AND input_fingerprint = ${inputFingerprint}
+              AND state IN ('QUEUED', 'RUNNING')
+            LIMIT 1
+          `,
+        );
+        if (active) {
+          // A distinct Idempotency-Key must not falsely replay an unrelated active run.
+          throw new Error(CONFLICT);
+        }
+
+        const runId = randomUUID();
+        await tx.$executeRaw`
+          INSERT INTO analysis_runs(
+            id, meeting_id, transcript_id, transcript_revision,
+            transcript_snapshot_hash, input_fingerprint,
+            template_version, prompt_version, schema_version,
+            model_id, analysis_language, state
+          )
+          VALUES(
+            ${runId}::uuid, ${meetingId}::uuid, ${head.id}::uuid,
+            ${head.revision}::integer, ${head.snapshotHash}, ${inputFingerprint},
+            ${this.settings.templateVersion}, ${this.settings.promptVersion},
+            ${this.settings.schemaVersion}, ${this.settings.modelId},
+            ${language}, 'QUEUED'
+          )
+        `;
+        await tx.$executeRaw`
+          INSERT INTO analysis_run_trigger_receipts(
+            actor_id, request_hash, request_digest, meeting_id, run_id,
+            analysis_language
+          )
+          VALUES(
+            ${actor.actorId}::uuid, ${requestHash}, ${requestDigest},
+            ${meetingId}::uuid, ${runId}::uuid, ${language}
+          )
+        `;
+        await tx.$executeRaw`
+          INSERT INTO outbox_events(
+            id, type, aggregate_type, aggregate_id, aggregate_version,
+            event_version, payload
+          )
+          VALUES(
+            ${randomUUID()}::uuid, 'analysis.requested.v1', 'AnalysisRun',
+            ${runId}::uuid, 0, 1,
+            ${JSON.stringify({ runId })}::jsonb
+          )
+        `;
+
+        return Object.freeze({
+          kind: 'CREATED' as const,
+          runId,
+          meetingId,
+          analysisLanguage: language,
+        });
+      })
+      .catch((error: unknown) => {
+        if (isUniqueConflict(error)) throw new Error(CONFLICT);
+        throw error;
       });
-    });
   }
 
   private async authorizeTrigger(
     read: Read,
     context: AnalysisTriggerActor & { readonly meetingId: string },
   ): Promise<boolean> {
-    const facts = await this.authority.lockFacts(read, context);
+    const facts = await this.authority.lockExtendedFacts(read, context);
     if (!facts?.canReadTranscript) return false;
-    const [meeting] = asRows<{ lifecycle: string }>(
-      await read.$queryRaw`
-        SELECT lifecycle FROM meetings WHERE id = ${context.meetingId}::uuid
-      `,
-    );
-    if (!meeting || meeting.lifecycle === 'CANCELLED') return false;
-    if (facts.departmentId !== null) {
-      const [dept] = asRows<{ status: string }>(
-        await read.$queryRaw`
-          SELECT status FROM departments
-          WHERE id = ${facts.departmentId}::uuid FOR SHARE
-        `,
-      );
-      if (!dept || dept.status !== 'ACTIVE') return false;
+    if (facts.meetingLifecycle === 'CANCELLED') return false;
+    if (facts.departmentId !== null && facts.departmentStatus !== 'ACTIVE') {
+      return false;
     }
     return true;
   }

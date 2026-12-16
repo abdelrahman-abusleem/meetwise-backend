@@ -41,6 +41,28 @@ function hasControlChar(value: string): boolean {
 const digest = (value: unknown): string =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+const JIRA_HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.atlassian\.net$/;
+const BLOCKED_HOST_SUFFIXES = [
+  '.localhost',
+  '.local',
+  '.internal',
+  '.home.arpa',
+  '.lan',
+  '.corp',
+  '.intranet',
+];
+
+function isUniqueConflict(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const obj = error as Record<string, unknown>;
+  if (obj.code === '23505' || obj.code === 'P2002') return true;
+  const meta = obj.meta as Record<string, unknown> | undefined;
+  if (meta?.code === '23505') return true;
+  const cause = meta?.driverAdapterError as
+    { cause?: { originalCode?: unknown } } | undefined;
+  return cause?.cause?.originalCode === '23505';
+}
+
 function validateSafeProviderUrl(raw: string, provider: string): string {
   if (!raw.startsWith('https://') || raw.length > 512 || hasControlChar(raw)) {
     throw new BadRequestException('Invalid provider baseUrl');
@@ -59,21 +81,23 @@ function validateSafeProviderUrl(raw: string, provider: string): string {
     url.username !== '' ||
     url.password !== '' ||
     url.port !== '' ||
+    (url.pathname !== '/' && url.pathname !== '') ||
     url.search !== '' ||
     url.hash !== '' ||
     isIP(bareHost) !== 0 ||
+    !bareHost.includes('.') ||
+    bareHost.endsWith('.') ||
+    bareHost.startsWith('.') ||
     bareHost === 'localhost' ||
-    bareHost.endsWith('.localhost') ||
-    bareHost.endsWith('.local') ||
-    bareHost.endsWith('.internal')
+    BLOCKED_HOST_SUFFIXES.some((suffix) => bareHost.endsWith(suffix))
   ) {
     throw new BadRequestException('SSRF-unsafe provider baseUrl rejected');
   }
   if (provider === 'GITHUB' && host !== 'api.github.com') {
     throw new BadRequestException('GITHUB baseUrl must use api.github.com');
   }
-  if (provider === 'JIRA' && !host.endsWith('.atlassian.net')) {
-    throw new BadRequestException('JIRA baseUrl must use *.atlassian.net');
+  if (provider === 'JIRA' && !JIRA_HOST.test(host)) {
+    throw new BadRequestException('JIRA baseUrl must use <site>.atlassian.net');
   }
   if (provider === 'GOOGLE_CALENDAR' && host !== 'www.googleapis.com') {
     throw new BadRequestException(
@@ -378,14 +402,7 @@ export class IntegrationsService {
         error instanceof UnprocessableEntityException
       )
         throw error;
-      if (
-        (error instanceof Prisma.PrismaClientKnownRequestError &&
-          error.code === 'P2002') ||
-        (error &&
-          typeof error === 'object' &&
-          'code' in error &&
-          (error as { code?: unknown }).code === '23505')
-      )
+      if (isUniqueConflict(error))
         throw new ConflictException('Idempotency key conflict');
       throw new ServiceUnavailableException('Integrations service unavailable');
     }

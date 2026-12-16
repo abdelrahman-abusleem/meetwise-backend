@@ -341,32 +341,110 @@ test('MW-031 Standalone SALES (zero CRM) + X4 operational routes (transcript rea
     );
     assert.equal(page2.nextCursor, null);
 
-    // 5. POST /meetings/:id/analysis-runs: initial 'ar' run + partial-chunk 'en' reanalysis!
+    // Review #7 P2-1: Global OWNER with explicit MW-025 grant (no department_memberships row)
+    // CAN read the SALES meeting transcript!
+    await transcriptAccess.grant(
+      owner,
+      salesMeetingId,
+      { userId: owner.id, reason: 'Owner explicit transcript opt-in' },
+      'sales-ta-owner-grant',
+    );
+    const ownerPage = await transcriptReader.readPage(owner, salesMeetingId, {
+      limit: '10',
+    });
+    assert.ok(ownerPage);
+    assert.equal(ownerPage.items.length, 2);
+
+    // 5. POST /meetings/:id/analysis-runs: initial 'ar' run, durable post-settlement replay,
+    //    conflict on key reuse, and full-snapshot 'en' reanalysis (Review #7 P1-1 & P1-2)!
+    const initialKeyHash = digest('trigger-initial-1');
     const initialRun = await analysisTrigger.trigger(salesRep, {
       meetingId: salesMeetingId,
       analysisOutputLanguage: 'ar',
-      requestHash: digest('trigger-initial-1'),
+      requestHash: initialKeyHash,
     });
     assert.equal(initialRun.kind, 'CREATED');
     assert.equal(initialRun.analysisLanguage, 'ar');
 
-    // Mark initial run VALIDATED so we can trigger partial-chunk reanalysis in 'en'!
+    // Review #7 P1-1: Distinct Idempotency-Key while active run exists MUST conflict (not false-replay)!
+    await assert.rejects(
+      analysisTrigger.trigger(salesRep, {
+        meetingId: salesMeetingId,
+        analysisOutputLanguage: 'ar',
+        requestHash: digest('trigger-initial-distinct-while-queued'),
+      }),
+      /analysis-trigger-conflict/,
+    );
+    // Reject expectedState/expectedVersion without sourceRunId (400)!
+    await assert.rejects(
+      analysisTrigger.trigger(salesRep, {
+        meetingId: salesMeetingId,
+        expectedState: 'VALIDATED',
+        requestHash: digest('trigger-invalid-orphan-state'),
+      }),
+      /analysis-trigger-invalid/,
+    );
+
+    // Mark initial run VALIDATED -> retrying SAME Idempotency-Key MUST replay (never create duplicate run)!
     await db.query(
       "UPDATE analysis_runs SET state = 'VALIDATED', version = 1 WHERE id = $1",
       [initialRun.runId],
     );
+    const initialReplayAfterSettle = await analysisTrigger.trigger(salesRep, {
+      meetingId: salesMeetingId,
+      analysisOutputLanguage: 'ar',
+      requestHash: initialKeyHash,
+    });
+    assert.equal(initialReplayAfterSettle.kind, 'REPLAYED');
+    assert.equal(initialReplayAfterSettle.runId, initialRun.runId);
+    // Reusing initial Idempotency-Key with different language ('en') MUST conflict (409)!
+    await assert.rejects(
+      analysisTrigger.trigger(salesRep, {
+        meetingId: salesMeetingId,
+        analysisOutputLanguage: 'en',
+        requestHash: initialKeyHash,
+      }),
+      /analysis-trigger-conflict/,
+    );
+
+    // Full-snapshot reanalysis in 'en' + conflict on reanalysis key reuse (409, never 503)!
+    const reRunKeyHash = digest('trigger-reanalysis-1');
     const reRun = await analysisTrigger.trigger(salesRep, {
       meetingId: salesMeetingId,
       analysisOutputLanguage: 'en',
       sourceRunId: initialRun.runId,
       expectedState: 'VALIDATED',
       expectedVersion: 1,
-      chunkIndexes: [0],
-      requestHash: digest('trigger-reanalysis-1'),
+      requestHash: reRunKeyHash,
     });
     assert.equal(reRun.kind, 'CREATED');
     assert.equal(reRun.analysisLanguage, 'en');
-    assert.deepEqual(reRun.chunkIndexes, [0]);
+    const reRunReplay = await analysisTrigger.trigger(salesRep, {
+      meetingId: salesMeetingId,
+      analysisOutputLanguage: 'en',
+      sourceRunId: initialRun.runId,
+      expectedState: 'VALIDATED',
+      expectedVersion: 1,
+      requestHash: reRunKeyHash,
+    });
+    assert.equal(reRunReplay.kind, 'REPLAYED');
+    assert.equal(reRunReplay.runId, reRun.runId);
+    await assert.rejects(
+      analysisTrigger.trigger(salesRep, {
+        meetingId: salesMeetingId,
+        analysisOutputLanguage: 'ar',
+        sourceRunId: initialRun.runId,
+        expectedState: 'VALIDATED',
+        expectedVersion: 1,
+        requestHash: reRunKeyHash,
+      }),
+      /analysis-trigger-conflict/,
+    );
+    // Receipts table is immutable!
+    await assert.rejects(
+      db.query('DELETE FROM analysis_run_trigger_receipts'),
+      /immutable/,
+    );
 
     // 6. MW-031 Standalone SALES: Unconfigured CRM adapter truthfully refuses without failing SALES!
     assert.equal(crmAdapter.configured, false);
@@ -414,6 +492,22 @@ test('MW-031 Standalone SALES (zero CRM) + X4 operational routes (transcript rea
     ).rows;
     assert.equal(activeSessionsAfter.length, 0);
 
+    // Review #7 P2-2: Demoting an already-inactive OWNER succeeds even when only 1 active OWNER remains!
+    const inactiveOwnerId = randomUUID();
+    await db.query(
+      "INSERT INTO users(id,email,name,role,password_hash,is_active,updated_at) VALUES($1,$2,'Former Owner','OWNER','unusable',false,now())",
+      [inactiveOwnerId, inactiveOwnerId + '@example.invalid'],
+    );
+    const demotedInactive = await usersDirectory.patch(owner, inactiveOwnerId, {
+      role: 'MEMBER',
+    });
+    assert.equal(demotedInactive.role, 'MEMBER');
+    // Self-rename keeps session active & checks live session!
+    const renamedOwner = await usersDirectory.patch(owner, owner.id, {
+      name: 'Owner Renamed',
+    });
+    assert.equal(renamedOwner.name, 'Owner Renamed');
+
     // 8. Redacted Audit Events Viewer: OWNER sees metadata-only events with zero transcript/reason leaks!
     const audits = await auditEvents.list(owner, {
       meetingId: salesMeetingId,
@@ -451,6 +545,27 @@ test('MW-031 Standalone SALES (zero CRM) + X4 operational routes (transcript rea
       ),
       (err) => err.getStatus && err.getStatus() === 400,
     );
+    // Review #7 P1-5: Reject single-label hosts, trailing-dot FQDNs, non-root paths, and multi-label Jira hosts!
+    for (const [idx, badCase] of [
+      { provider: 'VEXA', baseUrl: 'https://redis' },
+      { provider: 'VEXA', baseUrl: 'https://localhost.' },
+      { provider: 'VEXA', baseUrl: 'https://metadata.google.internal.' },
+      { provider: 'GITHUB', baseUrl: 'https://api.github.com/arbitrary/path' },
+      { provider: 'JIRA', baseUrl: 'https://a.b.atlassian.net' },
+    ].entries()) {
+      await assert.rejects(
+        integrations.create(
+          owner,
+          {
+            provider: badCase.provider,
+            displayName: 'SSRF Variant ' + idx,
+            baseUrl: badCase.baseUrl,
+          },
+          'int-ssrf-extra-' + idx,
+        ),
+        (err) => err.getStatus && err.getStatus() === 400,
+      );
+    }
     const createdConn = await integrations.create(
       owner,
       {

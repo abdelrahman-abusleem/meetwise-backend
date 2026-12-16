@@ -305,6 +305,7 @@ export class CaptureLifecycleService {
             actor,
             meetingId,
             'MANAGE',
+            parsed.action === 'REVOKE',
           );
 
           const [receipt] = await tx.$queryRaw<
@@ -580,6 +581,7 @@ export class CaptureLifecycleService {
             actor,
             meetingId,
             'MANAGE',
+            true,
           );
 
           // P0-2 / P1-2: Enforce immutable actor-scoped Idempotency-Key receipt
@@ -682,6 +684,7 @@ export class CaptureLifecycleService {
     actor: AuthenticatedUser,
     meetingId: string,
     purpose: 'VIEW_METADATA' | 'MANAGE',
+    allowDisabledDepartment = false,
   ): Promise<Readonly<{ meeting: MeetingScopeRow; role: SystemRole }>> {
     await this.authority.assertActiveSystemActor(tx, actor, ROLES);
     const user = await tx.user.findUniqueOrThrow({
@@ -747,6 +750,7 @@ export class CaptureLifecycleService {
         ? undefined
         : access;
 
+    const isDeptAdmin = memberships.some((m) => m.role === 'ADMIN');
     const decision = this.visibility.evaluate(
       {
         systemRole: user.role,
@@ -777,10 +781,16 @@ export class CaptureLifecycleService {
       },
       'VIEW_METADATA',
     );
-    if (!decision.allowed) throw new NotFoundException();
+    // P1-7: For REVOKE and requestStop (allowDisabledDepartment=true), an active
+    // department ADMIN without an explicit meeting_access row must still be able
+    // to stop active capture or revoke consent even after the department is DISABLED.
+    if (
+      !decision.allowed &&
+      !(allowDisabledDepartment && meeting.kind !== 'GENERAL' && isDeptAdmin)
+    )
+      throw new NotFoundException();
 
     if (purpose === 'MANAGE') {
-      const isDeptAdmin = memberships.some((m) => m.role === 'ADMIN');
       const isActiveMember =
         meeting.departmentId === null || memberships.length > 0;
       const canManage =

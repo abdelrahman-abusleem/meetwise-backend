@@ -256,11 +256,31 @@ export class UsersDirectoryService {
     const parsed = this.parsePatchBody(body);
 
     try {
+      const needsAuthMutation =
+        parsed.isActive === false || parsed.role !== undefined;
+
       return await this.db.$transaction(
         async (tx) => {
-          if (parsed.isActive === false || parsed.role !== undefined) {
+          if (needsAuthMutation) {
             await tx.$queryRaw`SELECT pg_advisory_xact_lock(70421001)`;
           }
+          // P1-4: Canonical lock order: auth_sessions (ORDER BY id ASC) BEFORE users!
+          // Pre-lock target's active sessions before assertActiveSystemActor locks users,
+          // avoiding any users -> auth_sessions AB-BA deadlock with concurrent target requests.
+          const lockedTargetSessionIds: string[] = needsAuthMutation
+            ? (
+                await tx.$queryRaw<{ id: string; userId: string }[]>`
+                  SELECT id, user_id AS "userId"
+                  FROM auth_sessions
+                  WHERE (id = ${actor.familyId}::uuid AND user_id = ${actor.id}::uuid)
+                     OR (user_id = ${targetId}::uuid AND revoked_at IS NULL)
+                  ORDER BY id ASC
+                  FOR UPDATE
+                `
+              )
+                .filter((row) => row.userId === targetId)
+                .map((row) => row.id)
+            : [];
           await this.authority.assertActiveSystemActor(
             tx,
             actor,
@@ -311,18 +331,18 @@ export class UsersDirectoryService {
           const nextActive = parsed.isActive ?? target.isActive;
           const nextRole = parsed.role ?? target.role;
 
-          // Atomic last-OWNER guard: lock all active OWNERs in deterministic UUID order.
+          // Atomic last-OWNER guard (P1-4 / P2-2): serialized by pg_advisory_xact_lock(70421001),
+          // so no extra FOR NO KEY UPDATE on other OWNER users rows is needed (zero AB-BA deadlock).
           if (
             target.role === SystemRole.OWNER &&
+            target.isActive === true &&
             (!nextActive || nextRole !== SystemRole.OWNER)
           ) {
-            const owners = await tx.$queryRaw<{ id: string }[]>`
-              SELECT id FROM users
+            const [ownerCount] = await tx.$queryRaw<{ count: number }[]>`
+              SELECT COUNT(*)::integer AS count FROM users
               WHERE role = 'OWNER' AND is_active = true
-              ORDER BY id ASC
-              FOR NO KEY UPDATE
             `;
-            if (owners.length <= 1) {
+            if ((ownerCount?.count ?? 0) <= 1) {
               throw new ConflictException(
                 'Cannot deactivate or demote the last active OWNER',
               );
@@ -358,15 +378,16 @@ export class UsersDirectoryService {
           `;
           if (!updated) throw new NotFoundException();
 
-          if (revokeSessions) {
+          if (revokeSessions && lockedTargetSessionIds.length > 0) {
             await tx.$executeRaw`
               UPDATE auth_sessions
               SET revoked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-              WHERE user_id = ${targetId}::uuid AND revoked_at IS NULL
+              WHERE id = ANY(${lockedTargetSessionIds}::uuid[])
+                AND revoked_at IS NULL
             `;
           }
 
-          if (targetId !== actor.id) {
+          if (!revokeSessions || targetId !== actor.id) {
             await this.assertSessionLive(tx, actor);
           }
 

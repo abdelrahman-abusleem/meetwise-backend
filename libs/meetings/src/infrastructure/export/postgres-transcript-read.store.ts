@@ -136,12 +136,13 @@ export class PostgresTranscriptReadStore {
 
       const [user] = asRows<{
         id: string;
+        role: string;
         tokenVersion: number;
         active: boolean;
         mustChange: boolean;
       }>(
         await tx.$queryRaw`
-          SELECT id, token_version AS "tokenVersion",
+          SELECT id, role::text AS role, token_version AS "tokenVersion",
             is_active AS "active", must_change_password AS "mustChange"
           FROM users WHERE id = ${actor.id}::uuid FOR NO KEY UPDATE
         `,
@@ -180,16 +181,18 @@ export class PostgresTranscriptReadStore {
           `,
         );
         if (!dept) return null;
-        const [member] = asRows<{ id: string }>(
-          await tx.$queryRaw`
-            SELECT id FROM department_memberships
-            WHERE department_id = ${meeting.departmentId}::uuid
-              AND user_id = ${actor.id}::uuid
-              AND revoked_at IS NULL
-            FOR SHARE
-          `,
-        );
-        if (!member) return null;
+        if (user.role !== 'OWNER' && user.role !== 'MANAGER') {
+          const [member] = asRows<{ id: string }>(
+            await tx.$queryRaw`
+              SELECT id FROM department_memberships
+              WHERE department_id = ${meeting.departmentId}::uuid
+                AND user_id = ${actor.id}::uuid
+                AND revoked_at IS NULL
+              FOR SHARE
+            `,
+          );
+          if (!member) return null;
+        }
       } else if (meeting.kind !== 'GENERAL') {
         return null;
       }

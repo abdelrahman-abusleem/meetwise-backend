@@ -8,6 +8,7 @@ import {
   Headers,
   HttpCode,
   Inject,
+  Injectable,
   Module,
   NotFoundException,
   Param,
@@ -151,42 +152,16 @@ const context = (
 const hash = (value: string) =>
   createHash('sha256').update(value).digest('hex');
 
-@Controller('meetings/:meetingId/analysis/items/:itemId')
-@UseGuards(AccessTokenGuard, AuthOriginGuard)
-export class ProtectedAnalysisReviewController {
-  constructor(@Inject(TOKEN) private readonly binding: Binding) {}
+@Injectable()
+export class ProtectedAnalysisReviewHandler {
+  constructor(@Inject(TOKEN) readonly binding: Binding) {}
 
-  @Get()
-  @Header('Cache-Control', 'no-store')
-  async detail(
-    @CurrentUser() actor: AuthenticatedUser,
-    @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
-    @Param('itemId', new ParseUUIDPipe()) itemId: string,
-  ) {
+  async detail(actor: AuthenticatedUser, meetingId: string, itemId: string) {
     const item = await this.safe(() =>
       this.binding.review.read(context(actor, meetingId, itemId)),
     );
     if (!item) throw new NotFoundException();
     return item;
-  }
-
-  @Post('approve')
-  @HttpCode(200)
-  @Header('Cache-Control', 'no-store')
-  async approve(
-    @CurrentUser() actor: AuthenticatedUser,
-    @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
-    @Param('itemId', new ParseUUIDPipe()) itemId: string,
-    @Body() body: unknown,
-    @Headers('idempotency-key') key: unknown,
-  ) {
-    return this.approveResolved(
-      actor,
-      () => Promise.resolve(meetingId),
-      itemId,
-      body,
-      key,
-    );
   }
 
   async approveResolved(
@@ -317,23 +292,6 @@ export class ProtectedAnalysisReviewController {
     });
   }
 
-  @Post('edit')
-  @HttpCode(200)
-  @Header('Cache-Control', 'no-store')
-  async edit(
-    @CurrentUser() actor: AuthenticatedUser,
-    @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
-    @Param('itemId', new ParseUUIDPipe()) itemId: string,
-    @Body() body: unknown,
-  ) {
-    return this.editResolved(
-      actor,
-      () => Promise.resolve(meetingId),
-      itemId,
-      body,
-    );
-  }
-
   async editResolved(
     actor: AuthenticatedUser,
     resolveMeetingId: () => Promise<string>,
@@ -371,23 +329,6 @@ export class ProtectedAnalysisReviewController {
         body: text,
       });
     });
-  }
-
-  @Post('reject')
-  @HttpCode(200)
-  @Header('Cache-Control', 'no-store')
-  async reject(
-    @CurrentUser() actor: AuthenticatedUser,
-    @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
-    @Param('itemId', new ParseUUIDPipe()) itemId: string,
-    @Body() body: unknown,
-  ) {
-    return this.rejectResolved(
-      actor,
-      () => Promise.resolve(meetingId),
-      itemId,
-      body,
-    );
   }
 
   async rejectResolved(
@@ -467,6 +408,75 @@ export class ProtectedAnalysisReviewController {
         throw new ConflictException('Approval unavailable');
       throw new ServiceUnavailableException('Review service unavailable');
     }
+  }
+}
+
+@Controller('meetings/:meetingId/analysis/items/:itemId')
+@UseGuards(AccessTokenGuard, AuthOriginGuard)
+export class ProtectedAnalysisReviewController {
+  constructor(private readonly handler: ProtectedAnalysisReviewHandler) {}
+
+  @Get()
+  @Header('Cache-Control', 'no-store')
+  detail(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
+    @Param('itemId', new ParseUUIDPipe()) itemId: string,
+  ) {
+    return this.handler.detail(actor, meetingId, itemId);
+  }
+
+  @Post('approve')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  approve(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
+    @Param('itemId', new ParseUUIDPipe()) itemId: string,
+    @Body() body: unknown,
+    @Headers('idempotency-key') key: unknown,
+  ) {
+    return this.handler.approveResolved(
+      actor,
+      () => Promise.resolve(meetingId),
+      itemId,
+      body,
+      key,
+    );
+  }
+
+  @Post('edit')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  edit(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
+    @Param('itemId', new ParseUUIDPipe()) itemId: string,
+    @Body() body: unknown,
+  ) {
+    return this.handler.editResolved(
+      actor,
+      () => Promise.resolve(meetingId),
+      itemId,
+      body,
+    );
+  }
+
+  @Post('reject')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  reject(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('meetingId', new ParseUUIDPipe()) meetingId: string,
+    @Param('itemId', new ParseUUIDPipe()) itemId: string,
+    @Body() body: unknown,
+  ) {
+    return this.handler.rejectResolved(
+      actor,
+      () => Promise.resolve(meetingId),
+      itemId,
+      body,
+    );
   }
 }
 
@@ -591,11 +601,7 @@ export class ProtectedBulkApprovalController {
 @Controller('analysis-items/:itemId')
 @UseGuards(AccessTokenGuard, AuthOriginGuard)
 export class CanonicalAnalysisItemReviewController {
-  private readonly delegate: ProtectedAnalysisReviewController;
-
-  constructor(@Inject(TOKEN) private readonly binding: Binding) {
-    this.delegate = new ProtectedAnalysisReviewController(binding);
-  }
+  constructor(private readonly handler: ProtectedAnalysisReviewHandler) {}
 
   @Patch()
   @HttpCode(200)
@@ -605,7 +611,7 @@ export class CanonicalAnalysisItemReviewController {
     @Param('itemId', new ParseUUIDPipe()) itemId: string,
     @Body() body: unknown,
   ) {
-    return this.delegate.editResolved(
+    return this.handler.editResolved(
       actor,
       () => this.resolveMeetingId(itemId),
       itemId,
@@ -622,7 +628,7 @@ export class CanonicalAnalysisItemReviewController {
     @Body() body: unknown,
     @Headers('idempotency-key') key: unknown,
   ) {
-    return this.delegate.approveResolved(
+    return this.handler.approveResolved(
       actor,
       () => this.resolveMeetingId(itemId),
       itemId,
@@ -639,7 +645,7 @@ export class CanonicalAnalysisItemReviewController {
     @Param('itemId', new ParseUUIDPipe()) itemId: string,
     @Body() body: unknown,
   ) {
-    return this.delegate.rejectResolved(
+    return this.handler.rejectResolved(
       actor,
       () => this.resolveMeetingId(itemId),
       itemId,
@@ -648,7 +654,7 @@ export class CanonicalAnalysisItemReviewController {
   }
 
   private async resolveMeetingId(itemId: string): Promise<string> {
-    const rows = (await this.binding.runner.$queryRaw`
+    const rows = (await this.handler.binding.runner.$queryRaw`
       SELECT meeting_id AS "meetingId"
       FROM analysis_items WHERE id = ${itemId}::uuid
     `) as { meetingId?: string }[];
@@ -681,6 +687,7 @@ export class ProtectedAnalysisReviewModule {
           inject: options.inject ?? [],
         },
         { provide: TOKEN, inject: [configToken], useFactory: bind },
+        ProtectedAnalysisReviewHandler,
         {
           provide: ProtectedAnalysisInventory,
           inject: [configToken, TOKEN],
