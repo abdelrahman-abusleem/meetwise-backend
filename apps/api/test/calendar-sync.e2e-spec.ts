@@ -10,7 +10,7 @@ import { CalendarModule } from '../src/modules/calendar/calendar.module';
 import { CalendarWorkerModule } from '../../worker/src/calendar/calendar-worker.module';
 import { PasswordHasherService } from '../src/modules/auth/services/password-hasher.service';
 import {
-  prepareSessionDatabase,
+  createIsolatedSessionDatabase,
   SESSION_SETUP_TIMEOUT_MS,
 } from '../../../test/fixtures/auth-session-database';
 import { CalendarOccurrenceSync } from '../../../libs/meetings/src/application/calendar/calendar-occurrence-sync';
@@ -22,7 +22,9 @@ describe('Google Calendar API and durable worker with synthetic Google transport
   it(
     'binds an authorized occurrence, applies the moved time, and preserves it after disconnect',
     async () => {
-      await prepareSessionDatabase();
+      const isolated = await createIsolatedSessionDatabase();
+      const priorUrl = process.env.DATABASE_URL;
+      process.env.DATABASE_URL = isolated.connectionString;
       const config = {
         clientId: 'synthetic-test-client',
         clientSecret: 'synthetic-test-secret',
@@ -109,6 +111,7 @@ describe('Google Calendar API and durable worker with synthetic Google transport
 
       let app: INestApplication | undefined;
       let worker: INestApplicationContext | undefined;
+      let pending: ReturnType<CalendarOccurrenceSync['sync']> | undefined;
       try {
         const module = await Test.createTestingModule({
           imports: [ApiModule, CalendarModule.register(config)],
@@ -256,7 +259,7 @@ describe('Google Calendar API and durable worker with synthetic Google transport
         expect(changed.scheduleVersion).toBe(2);
         expect(changed.scheduledAt).toEqual(moved);
         const repo = new PostgresCalendarSyncRepository(
-          db,
+          worker.get(PrismaService),
           new GoogleCalendarSecretCipher(config.keyring),
         );
         const raceSync = new CalendarOccurrenceSync(repo, {
@@ -278,7 +281,6 @@ describe('Google Calendar API and durable worker with synthetic Google transport
               ],
             }),
         });
-        let pending: ReturnType<CalendarOccurrenceSync['sync']> | undefined;
         await db.$transaction(
           async (tx) => {
             await tx.$queryRaw`SELECT id FROM meetings WHERE id=${meetingId}::uuid FOR UPDATE`;
@@ -287,12 +289,14 @@ describe('Google Calendar API and durable worker with synthetic Google transport
             let waiting = false;
             while (Date.now() < deadline) {
               const [status] = await tx.$queryRaw<{ waiting: boolean }[]>`
-              SELECT EXISTS (
-                SELECT 1 FROM pg_stat_activity
-                WHERE wait_event_type='Lock'
-                  AND query LIKE '%%SELECT m.id FROM meetings m JOIN calendar_bindings b%%'
-              ) AS waiting
-            `;
+                SELECT EXISTS (
+                  SELECT 1 FROM pg_stat_activity a
+                  JOIN pg_locks l ON l.pid = a.pid AND NOT l.granted
+                  WHERE a.pid <> pg_backend_pid()
+                    AND a.datname = current_database()
+                    AND a.wait_event_type = 'Lock'
+                ) AS waiting
+              `;
               if (status?.waiting) {
                 waiting = true;
                 break;
@@ -322,9 +326,12 @@ describe('Google Calendar API and durable worker with synthetic Google transport
             .scheduledAt,
         ).toEqual(moved);
       } finally {
+        await pending?.catch(() => undefined);
         await worker?.close();
         await app?.close();
         oauthMock.mockRestore();
+        process.env.DATABASE_URL = priorUrl;
+        isolated.dispose();
       }
     },
     SESSION_SETUP_TIMEOUT_MS,

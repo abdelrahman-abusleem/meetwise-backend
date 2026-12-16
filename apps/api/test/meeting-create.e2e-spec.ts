@@ -381,7 +381,7 @@ describe('Atomic meeting draft creation (owned PostgreSQL/Redis/HTTP)', () => {
     ).toEqual([{ status: 'APPROVED', version: 1 }]);
     expect(
       await db.$queryRaw`SELECT lifecycle,version FROM meetings WHERE id=${meeting.id}::uuid`,
-    ).toEqual([{ lifecycle: 'CANCELLED', version: 1 }]);
+    ).toEqual([{ lifecycle: 'ENDED', version: 1 }]);
   });
   it('cancellation decision validates authentication, Origin, UUID, If-Match and body', async () => {
     await request(server)

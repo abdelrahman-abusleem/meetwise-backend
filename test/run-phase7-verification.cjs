@@ -58,6 +58,7 @@ function buildPlan(scripts, infrastructureFiles) {
       'test/embedded/vexa-capture-lifecycle.test.cjs',
       'test/embedded/transcript-access-authority.test.cjs',
       'test/embedded/sales-standalone-and-x4.test.cjs',
+      'test/embedded/failure-injection-matrix.test.cjs',
       'test/domain/analysis-redrive.test.cjs',
       'libs/meetings/test/domain/duplicate-detection.policy.test.cjs',
       'libs/meetings/test/application/calendar/calendar-occurrence-sync.test.cjs',

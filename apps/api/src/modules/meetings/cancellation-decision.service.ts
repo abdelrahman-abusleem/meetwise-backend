@@ -382,14 +382,16 @@ export class CancellationDecisionService {
     tx: Prisma.TransactionClient,
     actor: AuthenticatedUser,
   ) {
-    const live = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM auth_sessions
+    const live = await tx.$queryRaw<{ id: string; expiresAt: Date }[]>`
+      SELECT id, expires_at AS "expiresAt" FROM auth_sessions
       WHERE id = ${actor.familyId}::uuid
         AND user_id = ${actor.id}::uuid
         AND token_version = ${actor.tokenVersion}
         AND revoked_at IS NULL
         AND expires_at > clock_timestamp()
     `;
-    if (live.length !== 1) throw new UnauthorizedException('Invalid session');
+    if (live.length !== 1 || live[0].expiresAt.getTime() <= Date.now()) {
+      throw new UnauthorizedException('Invalid session');
+    }
   }
 }

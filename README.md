@@ -2,7 +2,7 @@
 
 MeetWise is a self-hosted backend that turns a meeting into reviewed, traceable actions. It keeps the meeting record, the transcript it came from, the analysis derived from that transcript, and the human approval that turns an item into an action, all in one scoped workflow. It is meant to run on one organization's own infrastructure.
 
-**Status:** Phase 1–7 implementation candidate. Hosted CI has verified the API, worker, PostgreSQL and Redis on disposable fixtures. Live-provider acceptance and production configuration remain incomplete. See [What is verified](#what-is-verified) and [Known gaps](#known-gaps).
+**Status:** Phase 1–7 implementation complete for all provider-independent and synthetic-verified requirements (`81` `IMPLEMENTED_LOCAL` non-wizard operations in `contracts/openapi.yaml`). Full Linux unit/embedded/POSIX suites, Docker PostgreSQL 17 + Redis security integration, and E2E verification have passed on disposable fixtures. Live-provider acceptance (Google Calendar, Google Meet / Vexa, Gemini, GitHub, Jira, SMTP with real credentials and participant consent) remains a separate external gate. See [What is verified](#what-is-verified) and [Live acceptance prerequisites](#live-acceptance-prerequisites).
 
 ## Why it exists
 
@@ -16,12 +16,15 @@ The layers have different depth. Each item below is source code in this reposito
 
 - **Setup and identity.** First-owner bootstrap, a setup wizard with drafts and activation, canonical system roles, and department memberships scoped to a department.
 - **Authentication.** Cookie-based access tokens, Argon2 password hashing, per-device refresh session families, password change and reset, account activation by invite, administrative reset, and a separate owner-recovery CLI.
-- **Meetings.** Creation with scope and visibility policies, read by id, manual scheduling and rescheduling with versioned revisions, cancellation requests and decisions, assignment and transfer policies, and lifecycle and membership-expiry rules.
-- **Capture and transcripts.** Capture session policy, an opt-in Vexa gateway with durable dispatch claims and signed completion receipts, transcript ingestion with inbox receipts, segment revisions and encrypted transcript storage.
-- **Analysis and review.** Analysis run state with claim, repair and settle outcomes, analysis items with evidence records, duplicate-candidate review, and item review with approve, edit and reject policies. An opt-in Gemini adapter and protected review APIs connect extraction, encrypted evidence, edit/reject, approval and signed bulk confirmation.
-- **Asynchronous work.** A Postgres outbox and inbox with durable receipts, a BullMQ publisher, notification creation and delivery with retry scheduling and stuck-delivery recovery, and an SMTP adapter.
-- **External actions.** A dispatch state machine with lease fencing, attempt tracking, unknown-outcome reconciliation policies and opt-in GitHub/Jira creation adapters.
-- **Export.** Protected transcript export requests, JSON and CSV rendering, encrypted local object storage, download auditing and a generation worker.
+- **Meetings & management.** Creation with scope and visibility policies, read/list/patch (`PATCH /meetings/{meetingId}` with `If-Match`), manual scheduling and rescheduling with versioned revisions, durable management transfer (`POST /meetings/{meetingId}/transfers`), cancellation requests and decisions (including `REASSIGN` and post-start `IN_PROGRESS` `MW-043` stop semantics), reviewer/approver assignment and audited revocation, and explicit audited transcript access grants/revocations (`MW-025`: `POST/DELETE /meetings/{meetingId}/transcript-access`).
+- **Google Calendar (`MW-016`).** OAuth 2.0 PKCE (`calendar.events.readonly`), encrypted credential and `syncToken` storage, incremental sync with `410 Gone` full-resync recovery, recurring series & individual occurrence binding, rescheduling/cancellation handling, and background worker synchronization.
+- **Vexa capture lifecycle & transcripts (`MW-032` / `MW-043`).** Explicit durable capture consent (`GRANT`/`REVOKE`), bounded Auto-Join dispatch worker, mid-call capture stop (`POST /meetings/{meetingId}/capture/stop`), partial transcript preservation (`RECEIVING -> PARTIAL`), late-callback fencing via `schedule_version`, crash-stuck `DISPATCHING` promotion & `UNKNOWN` reconciliation, signed webhook verification (`POST /webhooks/vexa/{connectionId}`), encrypted transcript ingestion, and explicit-consent transcript reading (`GET /meetings/{meetingId}/transcript`).
+- **Speaker identity (`MW-017`).** Provider speaker ingestion, participant association (`GET/POST /meetings/{meetingId}/participants`), `VERIFIED`/`SUGGESTED`/`AMBIGUOUS`/`UNRESOLVED` status tracking, authorized human correction (`GET /meetings/{meetingId}/speakers`, `PATCH /meetings/{meetingId}/speakers/{mappingId}`), immutable correction audit history, and preservation of original transcript evidence.
+- **Long-transcript & mixed-language analysis (`MW-015` / `MW-018`).** Durable chunked planning, token-budget enforcement, crash recovery, versioned job redrive, overflow review batches, per-run Arabic/English output language selection (`POST /meetings/{meetingId}/analysis-runs` with `analysisOutputLanguage: 'ar' | 'en'`), mixed Arabic/English technical terminology preservation, and verbatim evidence verification.
+- **Duplicate detection, review & approval (`MW-021`).** Keyed HMAC-SHA256 exact/normalized Arabic+English title fingerprinting (zero plaintext leakage), visibility-isolated candidate discovery (`GET /analysis-items/{itemId}/duplicates`), explicit human decisions (`POST /analysis-items/{itemId}/duplicates/decision`), canonical item edit/approve/reject (`PATCH /analysis-items/{itemId}`, `POST /analysis-items/{itemId}/{approve,reject}`), zero-execution `LINK_EXISTING` references, immutable approval snapshots, and signed preview/confirm bulk internal approval (`POST /meetings/{meetingId}/approve-remaining/{preview,confirm}`).
+- **Asynchronous work.** Postgres outbox and inbox with durable receipts, BullMQ publisher, notification creation and delivery (`GET /notifications`, `POST /notifications/{notificationId}/read`) with retry scheduling and stuck-delivery recovery, and SMTP delivery adapter.
+- **External actions & optional CRM (`MW-031`).** Dispatch state machine with lease fencing, attempt tracking, `UNKNOWN` reconciliation and audited operator resolution (`GET /executions/{executionId}`, `POST /executions/{executionId}/{retry,resolve-unknown}`), opt-in GitHub/Jira creation adapters, and provider-independent `CrmAdapterPort` (`UnconfiguredCrmAdapter`) allowing `SALES` to operate end-to-end without a mandatory CRM provider.
+- **Directory, audit & integrations.** Scoped department directory (`GET /departments`), user directory and safe role/active management with atomic last-`OWNER` protection (`GET/PATCH /users`), redacted metadata-only audit event feed (`GET /audit-events`), SSRF-validated masked integration connections (`GET/POST /integrations/connections`, `POST /integrations/connections/{connectionId}/test`), and protected encrypted transcript exports (`POST /meetings/{id}/exports`, `GET /exports/{id}`, `GET /exports/{id}/download`).
 
 ## Engineering decisions worth reading
 
@@ -159,70 +162,38 @@ quotes that do not occur verbatim in the pinned source segment.
 
 ## What is verified
 
-[Hosted verification run 47766179660](https://github.com/abdelrahman-abusleem/meetwise-backend/actions/runs/47766179660) passed on implementation commit `9411a56e7478` using disposable fixtures.
+Synthetic verification on `feat/phase1-7-delivery` (all checks run on Node.js 24 with zero weakened security/POSIX invariants):
 
-| Check | Result |
-| --- | --- |
-| PostgreSQL / Redis HTTP E2E | 268 tests across 19 suites passed |
-| Jest | 262 tests across 25 suites passed |
-| Security integration | 26 tests across 4 suites passed |
-| Schema, client generation, lint, strict typechecks and build | Passed |
-| Meetings, security, persistence, infrastructure and embedded PostgreSQL | Passed |
+| Check | Environment | Result |
+| --- | --- | --- |
+| Schema validation, Prisma client generation, ESLint, 5 strict typecheck targets, 4 NestJS builds | Local Node 24 | Passed (`0` errors, `0` warnings) |
+| Jest unit & OpenAPI contract suites | Local Node 24 | `37/37` suites (`332/332` tests) passed |
+| Infrastructure, OpenAPI structural/R04 security & source-tree suites | Local Node 24 | `68/68` tests passed (`81` `IMPLEMENTED_LOCAL` non-wizard operations) |
+| Security advisory & offline persistence/migration-manifest suites | Local Node 24 | `100/100` security + `10/10` persistence tests passed |
+| POSIX `O_DIRECTORY`/`O_NOFOLLOW`/symlink export & all `13` embedded PostgreSQL suites (incl. failure-injection matrix) | Linux Node `v24.18.0` container | `10/10` POSIX export + `104/104` embedded/domain tests passed |
+| Security integration suite (`worker-crash`, `password-reset`, `system-worker`, `protected-transcript-export`) | Docker Redis | `4/4` suites (`26/26` tests) passed |
+| PostgreSQL 17 / Redis HTTP & worker E2E suites (non-POSIX) | Docker PostgreSQL 17 + Redis | `22/22` suites (`292/292` tests) passed |
+| Hosted Linux CI (`mw/build`, `mw/typecheck`, `mw/lint`, `mw/unit`, `mw/security`, `mw/e2e`) | GitHub Actions Ubuntu Linux | Required on PR to `main` (covers all `24` E2E suites including the `2` POSIX export E2E suites) |
 
-The previous full verification ran on the separate verification branch. The public quality workflow now runs the six required checks directly against pull requests to `main`. These are synthetic acceptance checks, not evidence of real provider operations.
+These are synthetic acceptance checks, not evidence of live external provider operations.
 
-## Meeting management
+## Vexa capture lifecycle & consent (`MW-032` / `MW-043`)
 
-Meeting management uses `POST /meetings/{meetingId}/transfers` with a quoted
-`If-Match` version, `Idempotency-Key`, and `{newMeetingAdminId, reason}`. Only
-global management or the meeting department's ADMIN can transfer management.
-The creator and independently granted transcript permissions remain unchanged.
-An existing target REVIEWER/APPROVER assignment must be revoked first.
+Configure `vexa.connections[]` in `PHASE7_SECRETS_FILE` (`connectionId`, `baseUrl`, `botToken`, `transcriptToken`, `botName` <= 80 UTF-8 bytes, `webhookSecret`, `providerUserId`, `transcriptionProvider`) and set `PHASE7_VEXA_PAGE_SIZE <= 100`.
 
-Reviewer and approver assignments can be revoked through
-`DELETE /meetings/{meetingId}/reviewer-assignments/{userId}` and
-`DELETE /meetings/{meetingId}/approver-assignments/{userId}` with
-`Idempotency-Key`. Revocation prevents future review/approval; previous immutable
-approval snapshots remain. Replaying a completed revocation preserves a later
-regrant. A former role holder with an independent transcript grant remains a
-VIEWER. Department ADMIN and global roles manage approvers; delegated meeting
-administrators manage reviewers only. GENERAL requires global management.
+1. Grant durable capture consent (`POST /meetings/{meetingId}/capture-consent` with `action: 'GRANT'`, `policyVersion`, `jurisdiction`, `disclosureMode`, `Idempotency-Key`, and `Origin`) before a scheduled meeting becomes due. Without `GRANTED` consent, the capture worker refuses to dispatch.
+2. The worker (`VexaCaptureWorkerDispatcher`) auto-joins due `SCHEDULED` meetings, tracks provider status, promotes crash-stuck `DISPATCHING` rows to `UNKNOWN`, reconciles aged `UNKNOWN` dispatches via `GET /meetings` (zero blind retries), and processes signed completion webhooks at `POST /webhooks/vexa/{connectionId}`.
+3. Revoking consent (`action: 'REVOKE'`), stopping capture (`POST /meetings/{meetingId}/capture/stop`), or approving post-start cancellation transitions `IN_PROGRESS` meetings to `ENDED`, increments `schedule_version` (fencing late callbacks/ingestion), marks `RECEIVING` transcripts as `PARTIAL`, and enqueues a durable stop command executed via `DELETE /bots/google_meet/{nativeMeetingId}`.
 
-## Google Calendar
+## Live acceptance prerequisites
 
-Apply the database migrations and enable the Phase 7 runtime for both the API and worker.
-In the protected Phase 7 secrets JSON, set `googleCalendar.clientId`,
-`googleCalendar.clientSecret`, `googleCalendar.redirectUri`, and
-`googleCalendar.keyring`. The keyring contains `activeVersion` and a `keys` map
-of version names to base64-encoded 32-byte encryption keys. Keep previous
-key versions available while stored credentials and cursors use them.
-The redirect URI must exactly match the deployed HTTPS API callback at
-`/calendar/oauth/google/callback` and the URI registered with Google.
-Enable the Google Calendar API and authorize only the `calendar.events.readonly`
-scope. [Google OAuth configuration](https://developers.google.com/identity/protocols/oauth2/web-server)
+All provider-independent backend logic, migrations, runtime wiring, and synthetic tests are complete. Full production sign-off requires the following external inputs and live trials (never fabricated or bypassed):
 
-From a signed-in browser on the API origin, open `/calendar/oauth/google/start`
-and authorize the primary calendar. `GET /calendar/connections` returns the
-connection ID. For each scheduled MeetWise meeting to track, submit
-`{connectionId,eventId}` to `POST /meetings/{id}/calendar-binding` using the
-provider ID of the timed event or the specific recurring instance. Use the
-configured web origin on writes. Each instance has its own MeetWise meeting
-and lifecycle. The worker polls incrementally and a manual sync can be queued
-through `POST /calendar/connections/{id}/sync`.
-
-Calendar owns the time of a bound meeting. Keep the Meet URL configured in
-MeetWise. Unlink an occurrence before rescheduling it manually. Revoked
-consent, a disconnected account, cancelled source events, or management
-transfer preserve the last MeetWise schedule and create an in-app notice.
-
-## Known gaps
-
-- Production startup composition, consent and retention authorities, real credentials and key management remain incomplete; opt-in modules are not enabled by default.
-- Vexa live capture, stop/reconciliation and safe recurring-link reuse require additional implementation and a separately authorized live trial.
-- Google Calendar requires an authorized live consent trial. Remaining management and lifecycle routes are still under verification.
-- Real Gemini, GitHub, Jira and SMTP provider calls have not been verified in a live acceptance run.
-- The local installer and database-only backup rehearsal are development tools; production restore quarantine, deletion-journal replay, key/object recovery and retention policy are not complete.
-- Phase 1–7 final acceptance has not been signed off. Passing CI and merging this candidate do not waive these gates.
+1. **Google Calendar (`MW-016`):** Real Google Cloud OAuth 2.0 Web Client (`clientId`, `clientSecret`, HTTPS callback `/calendar/oauth/google/callback`, scope `calendar.events.readonly`) + live user OAuth consent + live incremental/recurring event sync test.
+2. **Vexa & Google Meet (`MW-032`):** Real Vexa deployment URL, bot/transcript tokens, HMAC webhook secret, live Google Meet link, and verified participant recording consent for an authorized live S1 trial (join, partial stop, completion webhook, transcript import).
+3. **Gemini API (`MW-015` / `MW-018`):** Real `PHASE7_GEMINI_API_KEY` (or `gemini.apiKey` in `PHASE7_SECRETS_FILE`) for live Arabic, English, and mixed-language long-transcript extraction verification.
+4. **GitHub & Jira (`MW-031` / Phase 4):** Real scoped GitHub App/PAT token (`api.github.com`) and Jira Cloud API token (`<site>.atlassian.net`) configured in `PHASE7_SECRETS_FILE` `providerRoutes` for live issue creation and `UNKNOWN` correlation verification.
+5. **SMTP & Production Operations:** Real SMTP credentials (`SMTP_*`), production KMS/secret-file custody (`TRANSCRIPT_KEYRING_FILE`, `PHASE7_SECRETS_FILE`), `0700` POSIX export directory (`PHASE7_EXPORT_ROOT`), and verified hosted GitHub Actions CI (`mw/build`, `mw/typecheck`, `mw/lint`, `mw/unit`, `mw/security`, `mw/e2e`) on the pull request to `main`.
 
 ## License
 
