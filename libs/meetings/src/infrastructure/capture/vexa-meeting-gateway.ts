@@ -30,6 +30,11 @@ export interface VexaCaptureAdmission {
     session: VexaBoundSession,
     purpose: 'STATUS' | 'TRANSCRIPT',
   ): Promise<boolean>;
+  // Revalidate that a durable stop command exists on this connection before
+  // issuing DELETE /bots/google_meet/:id.
+  authorizeStop?(
+    target: Readonly<{ nativeMeetingId: string }>,
+  ): Promise<boolean>;
 }
 type Observation =
   | 'JOINING'
@@ -60,6 +65,18 @@ export type VexaTranscriptCandidate =
       segments: readonly VexaSegmentCandidate[];
     }>
   | Readonly<{ kind: 'UNAVAILABLE' }>;
+
+export type VexaStopResult =
+  | Readonly<{ kind: 'STOPPED' | 'ALREADY_ABSENT' | 'UNKNOWN' }>
+  | Readonly<{ kind: 'FAILED'; code: string }>;
+
+export type VexaReconcileResult =
+  | Readonly<{
+      kind: 'FOUND_BOUND';
+      providerMeetingId: number;
+      observation: Observation;
+    }>
+  | Readonly<{ kind: 'CONFIRMED_ABSENT' | 'UNCERTAIN' }>;
 
 const INVALID = 'vexa-gateway-invalid';
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -199,13 +216,19 @@ export class VexaMeetingGateway {
     path: string,
     scope: 'BOT' | 'TRANSCRIPT',
     body?: string,
-  ): Promise<{ status: number; row: Record<string, unknown> | null }> {
+    methodOverride?: 'GET' | 'POST' | 'DELETE',
+  ): Promise<{
+    status: number;
+    row: Record<string, unknown> | null;
+    raw?: unknown;
+  }> {
     const signal = AbortSignal.timeout(this.config.timeoutMs);
+    const method = methodOverride ?? (body === undefined ? 'GET' : 'POST');
     const response = await this.transport(this.origin + path, {
-      method: body === undefined ? 'GET' : 'POST',
+      method,
       headers: {
         accept: 'application/json',
-        'content-type': 'application/json',
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         'x-api-key':
           scope === 'BOT' ? this.config.botToken : this.config.transcriptToken,
       },
@@ -217,8 +240,15 @@ export class VexaMeetingGateway {
       await response.body?.cancel();
       return { status: response.status, row: null };
     }
+    if (response.status === 204) {
+      await response.body?.cancel();
+      return { status: 204, row: null };
+    }
     const reader = response.body?.getReader();
-    if (!reader) throw new Error(INVALID);
+    if (!reader) {
+      if (method === 'DELETE') return { status: response.status, row: null };
+      throw new Error(INVALID);
+    }
     let bytes = 0;
     const chunks: Buffer[] = [];
     try {
@@ -231,8 +261,11 @@ export class VexaMeetingGateway {
         chunks.push(Buffer.from(chunk.value));
       }
       signal.throwIfAborted();
+      if (bytes === 0 && method === 'DELETE') {
+        return { status: response.status, row: null };
+      }
       const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      return { status: response.status, row: object(value) };
+      return { status: response.status, row: object(value), raw: value };
     } catch {
       await reader.cancel().catch(() => undefined);
       throw new Error(INVALID);
@@ -400,6 +433,141 @@ export class VexaMeetingGateway {
       });
     } catch {
       return UNAVAILABLE;
+    }
+  }
+
+  /**
+   * Issues verified Vexa stop endpoint: DELETE /bots/google_meet/{native_meeting_id}.
+   * Never fabricates a stop outcome on network/5xx errors (returns UNKNOWN).
+   */
+  async stop(
+    target: Readonly<{ nativeMeetingId: string }>,
+  ): Promise<VexaStopResult> {
+    if (!target || !NATIVE.test(target.nativeMeetingId)) {
+      return Object.freeze({ kind: 'FAILED' as const, code: 'INVALID_TARGET' });
+    }
+    if (
+      typeof this.admission.authorizeStop !== 'function' ||
+      (await this.admission.authorizeStop({
+        nativeMeetingId: target.nativeMeetingId,
+      })) !== true
+    ) {
+      return Object.freeze({
+        kind: 'FAILED' as const,
+        code: 'STOP_NOT_AUTHORIZED',
+      });
+    }
+    try {
+      const response = await this.request(
+        '/bots/google_meet/' + target.nativeMeetingId,
+        'BOT',
+        undefined,
+        'DELETE',
+      );
+      if (
+        response.status === 200 ||
+        response.status === 202 ||
+        response.status === 204
+      )
+        return Object.freeze({ kind: 'STOPPED' as const });
+      if (response.status === 404)
+        return Object.freeze({ kind: 'ALREADY_ABSENT' as const });
+      // P0-5: 401/403 may be temporary credential rotation; return UNKNOWN so
+      // the stop command remains retryable instead of permanently abandoned.
+      if (response.status === 400 || response.status === 422)
+        return Object.freeze({
+          kind: 'FAILED' as const,
+          code: 'HTTP_' + response.status,
+        });
+      return UNKNOWN;
+    } catch {
+      return UNKNOWN;
+    }
+  }
+
+  /**
+   * Read-only reconciliation for UNKNOWN start dispatches via GET /meetings.
+   * Guards against reused meeting links and truncated/paginated responses:
+   * fails closed to UNCERTAIN on any pagination indicator or malformed
+   * matching entry (missing/invalid id, timestamp, or status).
+   */
+  async reconcileUnknown(
+    target: Readonly<{ nativeMeetingId: string; claimedAt: Date }>,
+  ): Promise<VexaReconcileResult> {
+    if (
+      !target ||
+      !NATIVE.test(target.nativeMeetingId) ||
+      !(target.claimedAt instanceof Date) ||
+      !Number.isFinite(target.claimedAt.getTime())
+    ) {
+      return Object.freeze({ kind: 'UNCERTAIN' as const });
+    }
+    try {
+      const response = await this.request('/meetings', 'TRANSCRIPT');
+      if (response.status !== 200)
+        return Object.freeze({ kind: 'UNCERTAIN' as const });
+      if (
+        response.row &&
+        (Boolean(response.row.next_cursor) ||
+          Boolean(response.row.nextCursor) ||
+          Boolean(response.row.has_more) ||
+          Boolean(response.row.hasMore) ||
+          Boolean(response.row.next) ||
+          Boolean(response.row.next_page) ||
+          Boolean(response.row.cursor))
+      ) {
+        return Object.freeze({ kind: 'UNCERTAIN' as const });
+      }
+      const rawList = Array.isArray(response.raw)
+        ? response.raw
+        : Array.isArray(response.row?.meetings)
+          ? (response.row.meetings as unknown[])
+          : null;
+      if (!rawList) return Object.freeze({ kind: 'UNCERTAIN' as const });
+      const floorMs = target.claimedAt.getTime() - 60_000;
+      const matches: { id: number; state: Observation }[] = [];
+      for (const item of rawList) {
+        const entry = object(item);
+        if (!entry) return Object.freeze({ kind: 'UNCERTAIN' as const });
+        if (
+          entry.platform !== 'google_meet' ||
+          entry.native_meeting_id !== target.nativeMeetingId
+        )
+          continue;
+        // P0-4: Any matching google_meet + native_meeting_id entry MUST have a
+        // valid positive id, valid ISO timestamp, and valid status; otherwise
+        // fail closed to UNCERTAIN instead of bypassing the reuse guard.
+        if (!positive(entry.id, Number.MAX_SAFE_INTEGER))
+          return Object.freeze({ kind: 'UNCERTAIN' as const });
+        const tsRaw =
+          typeof entry.created_at === 'string'
+            ? entry.created_at
+            : typeof entry.start_time === 'string'
+              ? entry.start_time
+              : null;
+        if (tsRaw === null)
+          return Object.freeze({ kind: 'UNCERTAIN' as const });
+        const parsedMs = Date.parse(tsRaw);
+        if (!Number.isFinite(parsedMs))
+          return Object.freeze({ kind: 'UNCERTAIN' as const });
+        if (parsedMs < floorMs) continue;
+        const state = observation(entry.status);
+        if (!state) return Object.freeze({ kind: 'UNCERTAIN' as const });
+        matches.push({ id: entry.id, state });
+      }
+      if (matches.length === 0)
+        return Object.freeze({ kind: 'CONFIRMED_ABSENT' as const });
+      const [unique] = matches;
+      if (matches.length === 1 && unique) {
+        return Object.freeze({
+          kind: 'FOUND_BOUND' as const,
+          providerMeetingId: unique.id,
+          observation: unique.state,
+        });
+      }
+      return Object.freeze({ kind: 'UNCERTAIN' as const });
+    } catch {
+      return Object.freeze({ kind: 'UNCERTAIN' as const });
     }
   }
 }

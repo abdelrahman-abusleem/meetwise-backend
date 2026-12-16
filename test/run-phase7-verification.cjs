@@ -52,6 +52,16 @@ function buildPlan(scripts, infrastructureFiles) {
       'test/embedded/analysis-success-settlement.test.cjs',
       'test/embedded/meeting-transfers.test.cjs',
       'test/embedded/chunked-analysis.test.cjs',
+      'test/embedded/calendar-sync.test.cjs',
+      'test/embedded/speaker-identity.test.cjs',
+      'test/embedded/duplicate-review.test.cjs',
+      'test/embedded/vexa-capture-lifecycle.test.cjs',
+      'test/embedded/transcript-access-authority.test.cjs',
+      'test/embedded/sales-standalone-and-x4.test.cjs',
+      'test/embedded/failure-injection-matrix.test.cjs',
+      'test/domain/analysis-redrive.test.cjs',
+      'libs/meetings/test/domain/duplicate-detection.policy.test.cjs',
+      'libs/meetings/test/application/calendar/calendar-occurrence-sync.test.cjs',
     ], ['prisma-client']),
     npm('security-integration', 'test:integration:security', ['prisma-client'], [], true),
     npm('postgres-redis-e2e', 'test:e2e', ['prisma-client'], [], true),
@@ -199,3 +209,4 @@ if (require.main === module) {
   });
 }
 module.exports = { buildPlan, runPlan, qualityPlan };
+

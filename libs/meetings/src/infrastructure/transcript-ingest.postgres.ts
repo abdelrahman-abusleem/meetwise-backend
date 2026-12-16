@@ -13,6 +13,7 @@ import type {
   TranscriptIngestRepository,
 } from '../application/transcript-ingest.repository';
 import type { TranscriptEnvelope } from './transcript-envelope';
+import { PostgresSpeakerIdentityRepository } from './speaker/postgres-speaker-identity.repository';
 
 export type TranscriptSqlTransaction = Pick<
   Prisma.TransactionClient,
@@ -125,6 +126,7 @@ export class PostgresTranscriptConsumer {
 
 class TransactionTranscriptRepository implements TranscriptIngestRepository {
   private head: TranscriptHeadRecord | null = null;
+  private readonly speakers = new PostgresSpeakerIdentityRepository();
   constructor(
     private readonly tx: TranscriptSqlTransaction,
     private readonly inbox: Inbox,
@@ -199,6 +201,15 @@ class TransactionTranscriptRepository implements TranscriptIngestRepository {
           .$executeRaw`INSERT INTO transcript_segments(id,meeting_id,bot_session_id,event_id,ordinal,start_ms,end_ms,content_hash,dedupe_hash) VALUES(${segmentRecordId}::uuid,${request.meetingId}::uuid,${request.botSessionId}::uuid,${this.inbox.id}::uuid,${segment.ordinal},${segment.startMs},${segment.endMs},${encryptedContentHash},${dedupe({ ...segment, botSessionId: request.botSessionId })})`;
         await this.tx
           .$executeRaw`INSERT INTO transcript_revision_segments(transcript_id,meeting_id,segment_id,ordinal) VALUES(${id}::uuid,${request.meetingId}::uuid,${segmentRecordId}::uuid,${segment.ordinal})`;
+        await this.speakers.recordObservedSegmentSpeaker(
+          this.tx,
+          request.meetingId,
+          segmentRecordId,
+          {
+            speakerExternalId: segment.speakerExternalId ?? null,
+            speakerLabel: segment.speakerText ?? null,
+          },
+        );
       }
       const members = await this.tx.$queryRaw<
         {

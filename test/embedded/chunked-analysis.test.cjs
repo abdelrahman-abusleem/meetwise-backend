@@ -39,6 +39,9 @@ const {
   ProtectedReviewContent,
   ProtectedReviewService,
 } = require('../../libs/meetings/src/infrastructure/analysis/protected-review-content.ts');
+const {
+  PostgresDuplicateIndexStore,
+} = require('../../libs/meetings/src/infrastructure/analysis/postgres-duplicate-index.store.ts');
 const hash = (value) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function sqlClient(db) {
@@ -217,6 +220,7 @@ async function fixture(options = {}) {
       maxRunInputTokens: 10000,
       maxRunOutputTokens: options.outputBudget ?? 640,
     };
+    const chunkEnvelope = options.chunkEnvelope ?? envelope;
     const bindings = {
       runner,
       leaseSeconds: 10,
@@ -226,15 +230,21 @@ async function fixture(options = {}) {
       model,
       output,
       failureEnvelope,
+      ...(options.onItemSettled
+        ? {
+            onItemSettled: (tx, settled) =>
+              options.onItemSettled(tx, settled, content),
+          }
+        : {}),
     };
     const runtime = new ChunkedAnalysisRuntime(
       bindings,
       model,
       output,
-      envelope,
+      chunkEnvelope,
       limits,
       64,
-      10,
+      options.maxBatchItems ?? 10,
       async () => authorized,
     );
     const bound = new AnalysisExecutionRuntime({
@@ -644,6 +654,65 @@ test('lost claimed chunk recovers with a fresh fence; completed chunks are not r
         ])
       ).rows[0].repair_count,
       1,
+    );
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('overflow child batch sealed with a distinct chunkEnvelope still decrypts and indexes duplicate fingerprints', async () => {
+  const chunkKey = Buffer.alloc(32, 0x77);
+  const distinctChunkEnvelope = new AnalysisContentEnvelope(
+    {
+      activeVersion: () => 'chunk-v1',
+      keyFor: (v) => (v === 'chunk-v1' ? chunkKey : undefined),
+    },
+    100000,
+  );
+  const duplicateIndex = new PostgresDuplicateIndexStore(
+    Buffer.alloc(32, 0x55),
+  );
+  const f = await fixture({
+    chunkEnvelope: distinctChunkEnvelope,
+    maxBatchItems: 1,
+    onItemSettled: async (tx, settled, rootContent) => {
+      const title =
+        settled.title ??
+        (await rootContent.open(tx, {
+          runId: settled.runId,
+          attemptId: settled.attemptId,
+          expectedVersion: settled.expectedVersion,
+          contentRef: settled.titleRef,
+          purpose: 'TITLE',
+        }));
+      assert.ok(title, 'Title must open using the matching envelope');
+      await duplicateIndex.indexAndScanItem(tx, {
+        itemId: settled.itemId,
+        meetingId: settled.meetingId,
+        departmentId: null,
+        kind: settled.kind,
+        itemVersion: settled.itemVersion,
+        title,
+      });
+    },
+  });
+  try {
+    assert.equal(await f.finish(), 'VALIDATED');
+    const items = (await f.db.query('SELECT id FROM analysis_items')).rows;
+    const fingerprints = (
+      await f.db.query('SELECT item_id FROM analysis_item_title_fingerprints')
+    ).rows;
+    const childBatches = (
+      await f.db.query('SELECT child_run_id FROM analysis_chunk_review_batches')
+    ).rows;
+    assert.ok(
+      childBatches.length >= 1,
+      'Must materialize at least one overflow review batch',
+    );
+    assert.equal(
+      fingerprints.length,
+      items.length,
+      'Both root and distinct-envelope overflow batch items must be indexed',
     );
   } finally {
     await f.db.close();

@@ -9,6 +9,8 @@ import { DatabaseModule } from '@meetwise/infrastructure/database';
 
 import { SystemSettingsController } from './system-settings.controller';
 import { SystemSettingsService } from './system-settings.service';
+import { AuditEventsController } from './audit-events.controller';
+import { AuditEventsService } from './audit-events.service';
 
 @Module({
   imports: [DatabaseModule, AuthModule],
@@ -16,11 +18,13 @@ import { SystemSettingsService } from './system-settings.service';
     SystemSettingsController,
     BotDisplayController,
     DepartmentModulesController,
+    AuditEventsController,
   ],
   providers: [
     SystemSettingsService,
     BotDisplayService,
     DepartmentModulesService,
+    AuditEventsService,
   ],
   exports: [SystemSettingsService],
 })

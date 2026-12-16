@@ -22,8 +22,36 @@ const baselineMigrations = [
 ];
 
 const historicalMigrationDigests: Record<string, string> = {
+  '20261212100000_analysis_trigger_receipts':
+    '59382d048e23bf4aa52c68fce6fb70a93227d5366af3429b367cee78a2c6f8d9',
+  '20261212090000_integration_connections':
+    'cc5083492ef6cb8e976f163f73c80ff3bed40e8d0565567df506e0d78c80d876',
+  '20261212080000_vexa_capture_hardening':
+    '28cba24ae143a40426560230d6718fe79f2b4c6caa1b2ae9fec0378ce2be6428',
+  '20261212070000_duplicate_review_final_hardening':
+    'e94cda1d573ecf94706121feb5c7252b62fa023fbcad6a8a5dca3939d55180c9',
+  '20261212060000_transcript_access_audit':
+    '0b8a19ecc8c1bb79fcd17cc0111948e2cfe5566f635230e2400cdc232fc437c7',
+  '20261212050000_duplicate_review_hardening':
+    '42990209f308a78a49c2fbc8300617976041f3bab4dadb40a916c2c8b1b0766c',
+  '20261212040000_vexa_capture_lifecycle':
+    'd380b7b81685fa6705a8e6e4c2da58c97c691c23fb028c91551eb6b9ca9cb7b9',
+  '20261212030000_duplicate_review':
+    'f8deef84bb699ce0dc74d2c0285befdf6f535abf85dab0a81e17ae5767d271d5',
+  '20261212025000_speaker_identity_hardening':
+    'd8f8ff50ed3102c7d93c463c94ccc90998fc0295dc8c7ac5d07c83d10f679604',
+  '20261212020000_calendar_hardening':
+    '74390864c062497fccab079f65f71de96cf665b7c0d2a6616f5f9244dce11797',
+  '20261212010000_speaker_identity':
+    '4bb8d33c28e8d9c56adba28411b65705046dc69a6cb6fcfe0e6447dbbdaddfca',
+  '20261211100000_execution_hardening':
+    'e6f0e360125efc60dc9a4e9a4a2e7ddb5e2699a2ec8e9184b58aaa9954f87ee6',
+  '20261211020000_execution_operator_commands':
+    '5497d6afd3b3832776f7bfd0993def84a1a7de8c88a8db7cae10c05da8342e34',
   '20261210030000_analysis_chunks':
     'e149cfc86215408c43b95b65b7c673ef67250db2e4d589e1c726e84a79d24615',
+  '20261211090000_calendar_sync':
+    'cf55f07364469a264276b45dff4196bde7fdd764e2293eb9b5fc947733dd2886',
   '20261210010000_management_transfers':
     '358ee57e39ba2d038780b34c1e700ca6f51e46ba53878c21204f2b9840dd9b81',
   '20261210020000_assignment_revocations':
@@ -826,3 +854,4 @@ export async function rehearseCancellationUpgrade(
     );
   }
 }
+

@@ -6,6 +6,7 @@ import {
   Headers,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -18,6 +19,7 @@ import { CreateMeetingDto } from './create-meeting.dto';
 import { MeetingCreateService } from './meeting-create.service';
 import { MeetingReadService } from './meeting-read.service';
 import { MeetingListService } from './meeting-list.service';
+import { MeetingUpdateService } from './meeting-update.service';
 import { CancellationRequestDto } from './cancellation-request.dto';
 import { CancellationRequestService } from './cancellation-request.service';
 
@@ -28,6 +30,7 @@ export class MeetingsController {
     private readonly meetings: MeetingCreateService,
     private readonly reads: MeetingReadService,
     private readonly listings: MeetingListService,
+    private readonly updates: MeetingUpdateService,
     private readonly cancellations: CancellationRequestService,
   ) {}
   @Get()
@@ -65,6 +68,16 @@ export class MeetingsController {
     @Param('meetingId', new ParseUUIDPipe()) id: string,
   ) {
     return this.reads.metadata(actor, id);
+  }
+  @Patch(':meetingId')
+  @Header('Cache-Control', 'no-store')
+  patch(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('meetingId', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+    @Headers('if-match') ifMatch: unknown,
+  ) {
+    return this.updates.patch(actor, id, body, ifMatch);
   }
   @Post()
   @Header('Cache-Control', 'no-store')

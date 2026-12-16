@@ -15,6 +15,7 @@ import {
 import type { InternalApprovalAdmission } from './postgres-internal-approval.store';
 import type { ExternalCreateApprovalAdmission } from './postgres-external-create-approval.store';
 import type { ReviewRevisionEnvelope } from './review-revision-envelope';
+import { PostgresSpeakerIdentityRepository } from '../speaker/postgres-speaker-identity.repository';
 
 type Read = Pick<AnalysisRunSqlClient, '$queryRaw'>;
 export interface ReviewItemContext extends ReviewAuthorityContext {
@@ -280,6 +281,7 @@ export class ProtectedReviewContent {
 
 export class ProtectedReviewService {
   private readonly authority = new PostgresReviewAuthorityStore();
+  private readonly speakers = new PostgresSpeakerIdentityRepository();
 
   constructor(
     private readonly runner: AnalysisRunSqlRunner,
@@ -319,7 +321,26 @@ export class ProtectedReviewService {
         context.meetingId,
         context.itemId,
       );
-      if (!item || !(await this.allowed(read, context, 'READ'))) return null;
+      if (!item) return null;
+      const speakerMap = await this.speakers.loadEvidenceSpeakers(
+        read,
+        context.meetingId,
+        item.evidence.map((entry) => entry.segmentId),
+      );
+      if (!(await this.allowed(read, context, 'READ'))) return null;
+      const evidence = item.evidence.map(({ segmentId, quote }) => ({
+        segmentId,
+        quote,
+        speaker: speakerMap.get(segmentId) ?? null,
+      }));
+      const externalSpeakerOnly =
+        evidence.length > 0 &&
+        evidence.every(
+          (entry) =>
+            entry.speaker !== null &&
+            entry.speaker.identityStatus === 'VERIFIED' &&
+            entry.speaker.speakerTrust === 'EXTERNAL',
+        );
       return {
         id: item.itemId,
         version: item.version,
@@ -327,10 +348,8 @@ export class ProtectedReviewService {
         status: item.status,
         title: item.title,
         body: item.body,
-        evidence: item.evidence.map(({ segmentId, quote }) => ({
-          segmentId,
-          quote,
-        })),
+        externalSpeakerOnly,
+        evidence,
       };
     });
   }

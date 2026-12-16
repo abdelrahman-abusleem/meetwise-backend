@@ -22,6 +22,7 @@ import {
   ChunkedAnalysisRuntime,
   type ChunkedAnalysisConfig,
 } from './chunked-analysis-runtime';
+import { PostgresDuplicateIndexStore } from './postgres-duplicate-index.store';
 
 type Read = Pick<AnalysisRunSqlClient, '$queryRaw'>;
 export interface AnalysisSourceAuthority {
@@ -45,6 +46,7 @@ export interface GeminiAnalysisRuntimeConfig {
   readonly analysisLanguage: string;
   readonly maxTextBytes: number;
   readonly leaseSeconds: number;
+  readonly commitmentKey?: Uint8Array;
 }
 
 const INVALID = 'gemini-analysis-runtime-config-invalid';
@@ -144,18 +146,55 @@ export function composeGeminiAnalysisRuntime(
     readSource: (read, identity) =>
       readSource(read, pinFor(identity), 'SETTLE'),
   });
+  const duplicateIndex = config.commitmentKey
+    ? new PostgresDuplicateIndexStore(config.commitmentKey)
+    : null;
   const analysisExecution: AnalysisExecutionBindings = {
     runner: config.runner,
     leaseSeconds: config.leaseSeconds,
     failureEnvelope: config.failureEnvelope,
+    ...(duplicateIndex
+      ? {
+          onItemSettled: async (tx, settled) => {
+            const title =
+              settled.title ??
+              (await content.open(tx, {
+                runId: settled.runId,
+                attemptId: settled.attemptId,
+                expectedVersion: settled.expectedVersion,
+                contentRef: settled.titleRef,
+                purpose: 'TITLE',
+              }));
+            if (!title)
+              throw new Error('analysis-settlement-duplicate-index-failed');
+            const rows = (await tx.$queryRaw`
+              SELECT department_id AS "departmentId"
+              FROM meetings WHERE id = ${settled.meetingId}::uuid
+            `) as { departmentId: string | null }[];
+            if (rows.length !== 1)
+              throw new Error('analysis-settlement-duplicate-index-failed');
+            const departmentId = rows[0].departmentId;
+            await duplicateIndex.indexAndScanItem(tx, {
+              itemId: settled.itemId,
+              meetingId: settled.meetingId,
+              departmentId,
+              kind: settled.kind,
+              itemVersion: settled.itemVersion,
+              title,
+            });
+          },
+        }
+      : {}),
     admission: {
       async prepare(read, identity) {
         if (
           identity.modelId !== settings.modelId ||
           identity.templateVersion !== settings.templateVersion ||
-          identity.promptVersion !== settings.promptVersion ||
+          !model.supportsPromptVersion(identity.promptVersion) ||
           identity.schemaVersion !== settings.schemaVersion ||
-          identity.analysisLanguage !== settings.analysisLanguage
+          (identity.analysisLanguage !== 'ar' &&
+            identity.analysisLanguage !== 'en' &&
+            identity.analysisLanguage !== settings.analysisLanguage)
         )
           return null;
         const source = await readSource(read, pinFor(identity), 'MODEL');

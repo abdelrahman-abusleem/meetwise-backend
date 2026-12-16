@@ -68,6 +68,16 @@ function one(rows: readonly unknown[]): Record<string, unknown> | null {
 function written(count: number): void {
   if (count !== 1) throw new Error(CORRUPT);
 }
+function isUniqueConflict(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const obj = error as Record<string, unknown>;
+  if (obj.code === '23505' || obj.code === 'P2002') return true;
+  const meta = obj.meta as Record<string, unknown> | undefined;
+  if (meta?.code === '23505') return true;
+  const cause = meta?.driverAdapterError as
+    { cause?: { originalCode?: unknown } } | undefined;
+  return cause?.cause?.originalCode === '23505';
+}
 
 // Candidate adapter for an explicitly internal approval only. Not an HTTP
 // handler, permission implementation, external execution or bulk approval.
@@ -113,128 +123,145 @@ export class PostgresInternalApprovalStore {
       requestDigest: input.requestDigest,
       choice: input.choice,
     });
-    return this.runner.$transaction(async (tx) => {
-      const read = {
-        $queryRaw: (q: TemplateStringsArray, ...v: readonly unknown[]) =>
-          tx.$queryRaw(q, ...v),
-      };
-      if ((await this.admission.authorize(read, command)) !== true)
-        throw new Error(DENIED);
-      const current = one(
-        await tx.$queryRaw`
+    return this.runner
+      .$transaction(async (tx) => {
+        const read = {
+          $queryRaw: (q: TemplateStringsArray, ...v: readonly unknown[]) =>
+            tx.$queryRaw(q, ...v),
+        };
+        if ((await this.admission.authorize(read, command)) !== true)
+          throw new Error(DENIED);
+        const current = one(
+          await tx.$queryRaw`
         SELECT id, meeting_id AS "meetingId", run_id AS "runId", item_version AS "version",
           status, title_encrypted_ref AS "titleRef", body_encrypted_ref AS "bodyRef", schema_fields_validated AS "validated"
         FROM analysis_items WHERE id=${command.itemId}::uuid AND meeting_id=${command.meetingId}::uuid FOR UPDATE
       `,
-      );
-      if (!current) throw new Error(DENIED);
-      if (
-        current.id !== command.itemId ||
-        current.meetingId !== command.meetingId ||
-        !id(current.runId) ||
-        !version(current.version) ||
-        !id(current.titleRef) ||
-        !id(current.bodyRef) ||
-        typeof current.validated !== 'boolean'
-      )
-        throw new Error(CORRUPT);
-      const replay = one(
-        await tx.$queryRaw`
+        );
+        if (!current) throw new Error(DENIED);
+        if (
+          current.id !== command.itemId ||
+          current.meetingId !== command.meetingId ||
+          !id(current.runId) ||
+          !version(current.version) ||
+          !id(current.titleRef) ||
+          !id(current.bodyRef) ||
+          typeof current.validated !== 'boolean'
+        )
+          throw new Error(CORRUPT);
+        const replay = one(
+          await tx.$queryRaw`
         SELECT a.id AS "approvalId", s.id AS "snapshotId", a.approved_item_version AS "version", a.request_digest AS "digest", a.duplicate_decision AS "choice"
         FROM approval_decisions a LEFT JOIN approved_payload_snapshots s ON s.approval_decision_id=a.id
         WHERE a.item_id=${command.itemId}::uuid AND a.approver_id=${command.actorId}::uuid AND a.request_hash=${command.requestHash}
       `,
-      );
-      if (replay) {
+        );
+        if (replay) {
+          if (
+            !id(replay.approvalId) ||
+            !id(replay.snapshotId) ||
+            current.status !== 'APPROVED'
+          )
+            throw new Error(CORRUPT);
+          if (
+            replay.choice !== 'KEEP_INTERNAL' ||
+            replay.version !== command.expectedVersion ||
+            replay.digest !== command.requestDigest
+          )
+            throw new Error(CONFLICT);
+          return Object.freeze({
+            kind: 'REPLAYED',
+            approvalId: replay.approvalId,
+            snapshotId: replay.snapshotId,
+          });
+        }
+        const actorCollision = one(
+          await tx.$queryRaw`
+          SELECT item_id AS "itemId" FROM approval_decisions
+          WHERE approver_id=${command.actorId}::uuid AND request_hash=${command.requestHash}
+          LIMIT 1
+        `,
+        );
+        if (actorCollision) throw new Error(CONFLICT);
         if (
-          !id(replay.approvalId) ||
-          !id(replay.snapshotId) ||
-          current.status !== 'APPROVED'
-        )
-          throw new Error(CORRUPT);
-        if (
-          replay.choice !== 'KEEP_INTERNAL' ||
-          replay.version !== command.expectedVersion ||
-          replay.digest !== command.requestDigest
+          current.status !== 'PENDING' ||
+          current.version !== command.expectedVersion ||
+          current.validated !== true
         )
           throw new Error(CONFLICT);
-        return Object.freeze({
-          kind: 'REPLAYED',
-          approvalId: replay.approvalId,
-          snapshotId: replay.snapshotId,
-        });
-      }
-      if (
-        current.status !== 'PENDING' ||
-        current.version !== command.expectedVersion ||
-        current.validated !== true
-      )
-        throw new Error(CONFLICT);
-      const evidence = await tx.$queryRaw`
+        const evidence = await tx.$queryRaw`
         SELECT id, verification_status AS "status" FROM item_evidence
         WHERE item_id=${command.itemId}::uuid ORDER BY id FOR UPDATE
       `;
-      if (
-        !Array.isArray(evidence) ||
-        evidence.length === 0 ||
-        !evidence.every((value) => {
-          const entry = one([value]);
-          return entry !== null && id(entry.id) && entry.status === 'VERIFIED';
-        })
-      )
-        throw new Error('internal-approval-evidence-invalid');
-      const item = Object.freeze({
-        itemId: command.itemId,
-        meetingId: command.meetingId,
-        runId: current.runId,
-        version: current.version,
-        titleRef: current.titleRef,
-        bodyRef: current.bodyRef,
-      });
-      const snapshot = await this.admission.snapshot(read, command, item);
-      if (!snapshot || !id(snapshot.bodyRef) || !digest(snapshot.fingerprint))
-        throw new Error('internal-approval-snapshot-unverified');
-      const decision = this.policy.evaluate({
-        command: 'APPROVE_ITEM',
-        itemStatus: 'PENDING',
-        approverAuthorizedAtWriteTime: true,
-        currentItemVersion: current.version,
-        expectedItemVersion: command.expectedVersion,
-        schemaFieldsValidated: true,
-        evidenceValid: true,
-        duplicateDecision:
-          snapshot.duplicateDecisionComplete === true ? 'COMPLETED' : 'PENDING',
-        generateExecution: false,
-      });
-      if (!decision.ok) throw new Error('internal-approval-policy-refused');
-      let reviewerId: string | null = null;
-      if (current.version > 0) {
-        const revision = one(
-          await tx.$queryRaw`SELECT editor_id AS "editorId" FROM review_revisions WHERE item_id=${command.itemId}::uuid AND version=${current.version}`,
-        );
-        if (!id(revision?.editorId)) throw new Error(CORRUPT);
-        reviewerId = revision.editorId;
-      }
-      const approvalId = randomUUID(),
-        snapshotId = randomUUID();
-      written(
-        await tx.$executeRaw`
+        if (
+          !Array.isArray(evidence) ||
+          evidence.length === 0 ||
+          !evidence.every((value) => {
+            const entry = one([value]);
+            return (
+              entry !== null && id(entry.id) && entry.status === 'VERIFIED'
+            );
+          })
+        )
+          throw new Error('internal-approval-evidence-invalid');
+        const item = Object.freeze({
+          itemId: command.itemId,
+          meetingId: command.meetingId,
+          runId: current.runId,
+          version: current.version,
+          titleRef: current.titleRef,
+          bodyRef: current.bodyRef,
+        });
+        const snapshot = await this.admission.snapshot(read, command, item);
+        if (!snapshot || !id(snapshot.bodyRef) || !digest(snapshot.fingerprint))
+          throw new Error('internal-approval-snapshot-unverified');
+        const decision = this.policy.evaluate({
+          command: 'APPROVE_ITEM',
+          itemStatus: 'PENDING',
+          approverAuthorizedAtWriteTime: true,
+          currentItemVersion: current.version,
+          expectedItemVersion: command.expectedVersion,
+          schemaFieldsValidated: true,
+          evidenceValid: true,
+          duplicateDecision:
+            snapshot.duplicateDecisionComplete === true
+              ? 'COMPLETED'
+              : 'PENDING',
+          generateExecution: false,
+        });
+        if (!decision.ok) throw new Error('internal-approval-policy-refused');
+        let reviewerId: string | null = null;
+        if (current.version > 0) {
+          const revision = one(
+            await tx.$queryRaw`SELECT editor_id AS "editorId" FROM review_revisions WHERE item_id=${command.itemId}::uuid AND version=${current.version}`,
+          );
+          if (!id(revision?.editorId)) throw new Error(CORRUPT);
+          reviewerId = revision.editorId;
+        }
+        const approvalId = randomUUID(),
+          snapshotId = randomUUID();
+        written(
+          await tx.$executeRaw`
         INSERT INTO approval_decisions(id,item_id,approved_item_version,reviewer_id,approver_id,decision,duplicate_decision,request_hash,request_digest)
         VALUES(${approvalId}::uuid,${command.itemId}::uuid,${current.version},${reviewerId}::uuid,${command.actorId}::uuid,'APPROVED','KEEP_INTERNAL',${command.requestHash},${command.requestDigest})
       `,
-      );
-      written(
-        await tx.$executeRaw`
+        );
+        written(
+          await tx.$executeRaw`
         INSERT INTO approved_payload_snapshots(id,approval_decision_id,item_id,approved_revision,body_encrypted_ref,fingerprint)
         VALUES(${snapshotId}::uuid,${approvalId}::uuid,${command.itemId}::uuid,${current.version},${snapshot.bodyRef}::uuid,${snapshot.fingerprint})
       `,
-      );
-      written(
-        await tx.$executeRaw`
+        );
+        written(
+          await tx.$executeRaw`
         UPDATE analysis_items SET status='APPROVED' WHERE id=${command.itemId}::uuid AND meeting_id=${command.meetingId}::uuid AND item_version=${current.version} AND status='PENDING' AND schema_fields_validated
       `,
-      );
-      return Object.freeze({ kind: 'APPROVED', approvalId, snapshotId });
-    });
+        );
+        return Object.freeze({ kind: 'APPROVED', approvalId, snapshotId });
+      })
+      .catch((error: unknown) => {
+        if (isUniqueConflict(error)) throw new Error(CONFLICT);
+        throw error;
+      });
   }
 }

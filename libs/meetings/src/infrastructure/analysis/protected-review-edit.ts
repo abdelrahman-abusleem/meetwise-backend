@@ -36,6 +36,17 @@ const id = (value: unknown): value is string =>
 
 // The submitted text never becomes a client-controlled reference. Each edit
 // has a new authenticated snapshot and both old and new history remain intact.
+export type ProtectedEditRevisedHook = (
+  tx: AnalysisRunSqlClient,
+  revised: Readonly<{
+    itemId: string;
+    meetingId: string;
+    kind: string;
+    itemVersion: number;
+    title: string;
+  }>,
+) => Promise<void>;
+
 export class ProtectedReviewEdit {
   private readonly authority = new PostgresReviewAuthorityStore();
 
@@ -46,6 +57,7 @@ export class ProtectedReviewEdit {
     private readonly policy: ReviewContentPolicy,
     private readonly validation: ProtectedEditValidation,
     private readonly maxTextBytes: number,
+    private readonly onRevised?: ProtectedEditRevisedHook,
   ) {
     if (
       typeof runner?.$transaction !== 'function' ||
@@ -163,6 +175,15 @@ export class ProtectedReviewEdit {
         VALUES(${result.revisionId}::uuid,${JSON.stringify(ciphertext)}::jsonb)
       `;
       if (written !== 1) throw new Error(INVALID);
+      if (this.onRevised) {
+        await this.onRevised(tx, {
+          itemId: command.itemId,
+          meetingId: command.meetingId,
+          kind: original.kind,
+          itemVersion: binding.version,
+          title: proposed.title,
+        });
+      }
       if (!(await allowed())) throw new Error(DENIED);
       return result;
     });

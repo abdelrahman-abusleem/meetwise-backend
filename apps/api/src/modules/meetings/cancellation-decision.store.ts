@@ -1,6 +1,10 @@
+import { assertNoVexaDispatch } from './vexa-dispatch-guard';
+import { unlinkMeetingCalendarBinding } from '../../../../../libs/meetings/src/infrastructure/calendar/postgres-calendar-sync.repository';
 import { ConflictException, Injectable } from '@nestjs/common';
 import { Prisma } from '@meetwise/infrastructure/database';
 import { randomUUID } from 'node:crypto';
+import { enqueueCaptureStopAndPreservePartial } from './capture-stop-mutation';
+import { applyMeetingTransfer } from './meeting-transfer-mutation';
 
 export interface CurrentCancellation {
   id: string;
@@ -54,13 +58,44 @@ export class CancellationDecisionStore {
     reason: string,
     identity: { keyHash: string; payloadHash: string },
     meeting: { version: number; scheduleVersion: number; lifecycle: string },
+    appliesMw43StopSemantics = false,
+    targetLifecycle: 'CANCELLED' | 'ENDED' = appliesMw43StopSemantics
+      ? 'ENDED'
+      : 'CANCELLED',
   ) {
+    let stopEnqueue: Readonly<{
+      botSessionId: string;
+      stopCommandId: string;
+    }> | null = null;
+
     if (status === 'APPROVED') {
+      if (!appliesMw43StopSemantics) {
+        await assertNoVexaDispatch(tx, request.meetingId);
+      }
       const updated = await tx.$executeRaw`
-        UPDATE meetings SET lifecycle='CANCELLED',version=version+1,schedule_version=schedule_version+1
+        UPDATE meetings SET lifecycle=${targetLifecycle},version=version+1,schedule_version=schedule_version+1
         WHERE id=${request.meetingId}::uuid AND version=${meeting.version} AND schedule_version=${meeting.scheduleVersion} AND lifecycle=${meeting.lifecycle}`;
       if (updated !== 1) throw new ConflictException('Meeting version changed');
+      await unlinkMeetingCalendarBinding(tx, request.meetingId);
+
+      if (appliesMw43StopSemantics) {
+        const stopRes = await enqueueCaptureStopAndPreservePartial(tx, {
+          meetingId: request.meetingId,
+          scheduleVersion: meeting.scheduleVersion,
+          outboxAggregateVersion: meeting.version + 1,
+          actorId,
+          reason,
+          emitOutbox: false,
+        });
+        if (stopRes?.newlyCreated) {
+          stopEnqueue = {
+            botSessionId: stopRes.botSessionId,
+            stopCommandId: stopRes.stopCommandId,
+          };
+        }
+      }
     }
+
     const updated = await tx.$executeRaw`
       UPDATE cancellation_requests SET status=${status},version=version+1,decided_by_id=${actorId}::uuid,
       decision_at=CURRENT_TIMESTAMP,decision_reason=${reason}
@@ -74,6 +109,7 @@ export class CancellationDecisionStore {
       request.meetingId,
       meeting.version + (status === 'APPROVED' ? 1 : 0),
       status === 'APPROVED' ? meeting.scheduleVersion + 1 : undefined,
+      stopEnqueue,
     );
     const response: CancellationDecisionView = {
       id: request.id,
@@ -87,6 +123,69 @@ export class CancellationDecisionStore {
       VALUES(${actorId}::uuid,${identity.keyHash},${identity.payloadHash},${request.id}::uuid,${JSON.stringify(response)}::jsonb)`;
     return response;
   }
+
+  async persistReassign(
+    tx: Prisma.TransactionClient,
+    request: CurrentCancellation,
+    actorId: string,
+    newMeetingAdminId: string,
+    reason: string,
+    identity: { keyHash: string; payloadHash: string },
+    transferKeyHash: string,
+    meeting: {
+      id: string;
+      meetingAdminId: string;
+      version: number;
+      scheduleVersion: number;
+      lifecycle: string;
+    },
+  ): Promise<CancellationDecisionView> {
+    const transfer = await applyMeetingTransfer(tx, {
+      meetingId: meeting.id,
+      actorId,
+      oldMeetingAdminId: meeting.meetingAdminId,
+      newMeetingAdminId,
+      expectedVersion: meeting.version,
+      reason,
+      keyHash: transferKeyHash,
+      payloadHash: identity.payloadHash,
+    });
+    const nextMeetingVersion = transfer.version;
+
+    const updated = await tx.$executeRaw`
+      UPDATE cancellation_requests
+      SET status = 'REJECTED', version = version + 1,
+        decided_by_id = ${actorId}::uuid,
+        decision_at = CURRENT_TIMESTAMP,
+        decision_reason = ${reason}
+      WHERE id = ${request.id}::uuid AND version = ${request.version} AND status = 'REQUESTED'
+    `;
+    if (updated !== 1)
+      throw new ConflictException('Cancellation request changed');
+    await tx.$executeRaw`
+      INSERT INTO cancellation_request_audit(id, request_id, actor_id, action)
+      VALUES(${randomUUID()}::uuid, ${request.id}::uuid, ${actorId}::uuid, 'cancellation.reassigned.v1')
+    `;
+    await this.appendOutbox(
+      tx,
+      request.id,
+      request.meetingId,
+      nextMeetingVersion,
+    );
+    const response: CancellationDecisionView = {
+      id: request.id,
+      meetingId: request.meetingId,
+      requestedById: request.requestedById,
+      status: 'REJECTED',
+      version: request.version + 1,
+    };
+    await tx.$executeRaw`
+      INSERT INTO cancellation_decisions(actor_id, key_hash, payload_hash, request_id, response)
+      VALUES(${actorId}::uuid, ${identity.keyHash}, ${identity.payloadHash}, ${request.id}::uuid, ${JSON.stringify(response)}::jsonb)
+    `;
+    return response;
+  }
+
   async appendAudit(
     tx: Prisma.TransactionClient,
     requestId: string,
@@ -106,12 +205,20 @@ export class CancellationDecisionStore {
     meetingId: string,
     version: number,
     cancelledScheduleVersion?: number,
+    stopEnqueue?: Readonly<{
+      botSessionId: string;
+      stopCommandId: string;
+    }> | null,
   ) {
     await tx.$executeRaw`INSERT INTO outbox_events(id,type,aggregate_id,aggregate_version,payload)
       VALUES(${randomUUID()}::uuid,'cancellation.decided.v1',${meetingId}::uuid,${version},${JSON.stringify({ meetingId, requestId })}::jsonb)`;
     if (cancelledScheduleVersion !== undefined) {
       await tx.$executeRaw`INSERT INTO outbox_events(id,type,aggregate_id,aggregate_version,payload)
         VALUES(${randomUUID()}::uuid,'meeting.cancelled.v1',${meetingId}::uuid,${version},${JSON.stringify({ meetingId, scheduleVersion: cancelledScheduleVersion })}::jsonb)`;
+    }
+    if (stopEnqueue) {
+      await tx.$executeRaw`INSERT INTO outbox_events(id,type,aggregate_type,aggregate_id,aggregate_version,event_version,payload)
+        VALUES(${randomUUID()}::uuid,'capture.stop_requested.v1','Meeting',${meetingId}::uuid,${version},1,${JSON.stringify({ meetingId, botSessionId: stopEnqueue.botSessionId, stopCommandId: stopEnqueue.stopCommandId })}::jsonb)`;
     }
   }
 }

@@ -4,6 +4,7 @@ import {
   PostgresReviewAuthorityStore,
   type ReviewAuthorityContext,
 } from '../analysis/postgres-review-authority.store';
+import { isDuplicateGateSatisfied } from '../analysis/postgres-duplicate-index.store';
 import type {
   ProtectedReviewItem,
   ReviewContentPolicy,
@@ -77,7 +78,7 @@ async function activeActor(
   )
     throw new Error(CORRUPT);
   const user = one(
-    await read.$queryRaw`SELECT id,token_version AS "tokenVersion",is_active AS "active",must_change_password AS "mustChange" FROM users WHERE id=${actor.id}::uuid FOR UPDATE`,
+    await read.$queryRaw`SELECT id,token_version AS "tokenVersion",is_active AS "active",must_change_password AS "mustChange" FROM users WHERE id=${actor.id}::uuid FOR NO KEY UPDATE`,
   );
   if (!user) return false;
   if (
@@ -191,9 +192,8 @@ export class PostgresTranscriptPurposeAuthority implements TranscriptPurposeAuth
 }
 
 // Review roles are independent of system role. Editorial changes are made by
-// the assigned REVIEWER; APPROVER may read and decide. Exact duplicate
-// execution is prevented by the canonical execution key; the fuzzy duplicate
-// window remains MW-021 OPEN and therefore never fabricates an approval block.
+// the assigned REVIEWER; APPROVER may read and decide. Duplicate review
+// decisions (MW-021) are enforced before approval via isDuplicateGateSatisfied.
 export class PostgresReviewContentPolicy implements ReviewContentPolicy {
   private readonly authority = new PostgresReviewAuthorityStore();
 
@@ -202,8 +202,17 @@ export class PostgresReviewContentPolicy implements ReviewContentPolicy {
     context: ReviewAuthorityContext & { readonly itemId?: string },
     purpose: 'READ' | 'APPROVE' | 'REJECT' | 'EDIT',
   ): Promise<boolean> {
-    const facts = await this.authority.lockFacts(read, context);
+    const facts = await this.authority.lockExtendedFacts(read, context);
     if (!facts?.canReadTranscript) return false;
+    if (purpose !== 'READ' && facts.meetingLifecycle === 'CANCELLED') {
+      return false;
+    }
+    if (facts.departmentId !== null) {
+      if (facts.departmentStatus !== 'ACTIVE') return false;
+      if (purpose === 'APPROVE' && facts.canApproveMeetings !== true) {
+        return false;
+      }
+    }
     if (purpose === 'APPROVE') return facts.role === 'APPROVER';
     if (purpose === 'EDIT') return facts.role === 'REVIEWER';
     if (purpose === 'READ' || purpose === 'REJECT')
@@ -211,13 +220,29 @@ export class PostgresReviewContentPolicy implements ReviewContentPolicy {
     return false;
   }
 
-  duplicateComplete(read: Read, command: unknown): Promise<boolean> {
-    void read;
-    void command;
-    // The canonical execution identity is the exact-duplicate gate. Candidate
-    // discovery thresholds are not approved (MW-021), so no item is silently
-    // marked as a duplicate here.
-    return Promise.resolve(true);
+  async duplicateComplete(read: Read, command: unknown): Promise<boolean> {
+    if (!command || typeof command !== 'object') return false;
+    const record = command as Record<string, unknown>;
+    const itemId = record.itemId;
+    const expectedVersion = record.expectedVersion;
+    const actorId = record.actorId;
+    const choice = record.choice;
+    if (
+      typeof itemId !== 'string' ||
+      typeof actorId !== 'string' ||
+      typeof expectedVersion !== 'number' ||
+      !Number.isSafeInteger(expectedVersion) ||
+      expectedVersion < 0 ||
+      (choice !== 'KEEP_INTERNAL' && choice !== 'CREATE_NEW')
+    )
+      return false;
+    return isDuplicateGateSatisfied(
+      read,
+      itemId,
+      expectedVersion,
+      { actorId },
+      choice,
+    );
   }
 }
 
@@ -283,20 +308,31 @@ export class PostgresBulkReviewScope implements BulkReviewScope {
   private readonly authority = new PostgresReviewAuthorityStore();
 
   async authorize(read: Read, actor: ReviewAuthorityContext): Promise<boolean> {
-    const facts = await this.authority.lockFacts(read, actor);
-    return facts?.role === 'APPROVER' && facts.canReadTranscript === true;
+    const facts = await this.authority.lockExtendedFacts(read, actor);
+    if (!facts || facts.role !== 'APPROVER' || facts.canReadTranscript !== true)
+      return false;
+    if (facts.meetingLifecycle === 'CANCELLED') return false;
+    if (facts.departmentId !== null) {
+      if (facts.departmentStatus !== 'ACTIVE') return false;
+      if (facts.canApproveMeetings !== true) return false;
+    }
+    return true;
   }
 
-  duplicateReady(
+  async duplicateReady(
     read: Read,
     item: ReviewAuthorityContext & {
       readonly itemId: string;
       readonly expectedVersion: number;
     },
   ): Promise<boolean> {
-    void read;
-    void item;
-    return Promise.resolve(true);
+    return isDuplicateGateSatisfied(
+      read,
+      item.itemId,
+      item.expectedVersion,
+      { actorId: item.actorId },
+      'KEEP_INTERNAL',
+    );
   }
 }
 

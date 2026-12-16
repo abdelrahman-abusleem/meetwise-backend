@@ -3528,7 +3528,14 @@ test('analysis output admission rejects fabricated evidence and preserves only v
 test('external CREATE approval atomically commits a scoped immutable execution and ID-only outbox event', async () => {
   const db = new PGlite();
   try {
-    for (const name of versions) await db.exec(sql(name));
+    const operatorCommandsMigration = '20261211020000_execution_operator_commands';
+    const executionHardeningMigration = '20261211100000_execution_hardening';
+    for (const name of versions.filter(
+      (version) =>
+        version !== operatorCommandsMigration &&
+        version !== executionHardeningMigration,
+    ))
+      await db.exec(sql(name));
     const f = await seed(db);
     assert.equal((await settlement(db,f).store.settleRun(await claim(db,f))).settled,true);
     const [{id:itemId}] = await rows(db,'SELECT id FROM analysis_items WHERE run_id=$1',[f.runId]);
@@ -3537,6 +3544,7 @@ test('external CREATE approval atomically commits a scoped immutable execution a
     await db.query("INSERT INTO auth_sessions(id,user_id,refresh_hash,token_version,expires_at,updated_at) VALUES($1,$2,$1::uuid::text,0,clock_timestamp()+INTERVAL '1 hour',clock_timestamp())",[familyId,actorId]);
     await db.query("INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES($1,$2,'APPROVER',true)",[f.meetingId,actorId]);
     await db.query("INSERT INTO departments(id,kind,status) VALUES($1,'TECH','ACTIVE')",[departmentId]);
+    await db.query("INSERT INTO department_memberships(id,department_id,user_id,role,can_approve_meetings) VALUES($1,$2,$3,'MEMBER',true)",[randomUUID(),departmentId,actorId]);
     await db.query("INSERT INTO external_execution_routes(id,department_id,connection_id,destination,target_key) VALUES($1,$2,$3,'github','fixture/repo')",[routeId,departmentId,connectionId]);
     const {PostgresExternalCreateApprovalStore}=require('../../libs/meetings/src/infrastructure/analysis/postgres-external-create-approval.store.ts');
     let allowed=true, duplicateComplete=true;
@@ -3597,6 +3605,25 @@ test('external CREATE approval atomically commits a scoped immutable execution a
     assert.equal((await dispatch.resolveUnknown({...ctx,expectedAttemptCount:0,command:'RESOLVE_UNKNOWN_FOUND',externalRef:'42'}).catch(()=>null)),null);
     assert.equal((await dispatch.resolveUnknown({...ctx,expectedAttemptCount:2,command:'RESOLVE_UNKNOWN_FOUND',externalRef:'42'})).settled,false);
     assert.equal((await dispatch.resolveUnknown({...ctx,expectedAttemptCount:1,command:'RESOLVE_UNKNOWN_NOT_EXECUTED',reason:'fixture-proven-no-effect'})).settled,true);
+    await db.exec(sql(operatorCommandsMigration));
+    await db.exec(sql(executionHardeningMigration));
+    assert.deepEqual(await rows(db,'SELECT operator_actor_id,operator_key_hash FROM execution_reconciliations'),[
+      {operator_actor_id:null,operator_key_hash:null},
+    ]);
+    const retryVersion = (await rows(db,'SELECT version FROM executions WHERE id=$1',[created.executionId]))[0].version;
+    const retryRequest = "INSERT INTO execution_retry_requests(execution_id,attempt_number,expected_version,actor_id,request_key_hash) VALUES($1,1,$2,$3,$4)";
+    await assert.rejects(db.query(retryRequest,[created.executionId,retryVersion-1,actorId,'d'.repeat(64)]),/binding invalid/);
+    await db.query(retryRequest,[created.executionId,retryVersion,actorId,'d'.repeat(64)]);
+    await assert.rejects(db.query('DELETE FROM execution_retry_requests WHERE execution_id=$1',[created.executionId]),/immutable/);
+    await db.query('UPDATE users SET is_active=false WHERE id=$1',[actorId]);
+    assert.equal((await dispatch.claimExecution(ctx,{status:'RETRYABLE_FAILED',attemptCount:1})).refusal,'CLAIM_RACE_LOST');
+    await db.query('UPDATE users SET is_active=true WHERE id=$1',[actorId]);
+    await db.query('UPDATE department_memberships SET can_approve_meetings=false WHERE user_id=$1',[actorId]);
+    assert.equal((await dispatch.claimExecution(ctx,{status:'RETRYABLE_FAILED',attemptCount:1})).refusal,'CLAIM_RACE_LOST');
+    await db.query('UPDATE department_memberships SET can_approve_meetings=true WHERE user_id=$1',[actorId]);
+    await db.query('UPDATE external_execution_routes SET enabled=false WHERE id=$1',[routeId]);
+    assert.equal((await rows(db,'SELECT execution_id FROM dispatchable_execution_retries WHERE execution_id=$1',[created.executionId])).length,0);
+    await db.query('UPDATE external_execution_routes SET enabled=true WHERE id=$1',[routeId]);
     const {ExternalExecutionRuntime}=require('../../libs/external-actions/src/infrastructure/external-execution-runtime.ts');
     const {BoundIssueProviderRegistry}=require('../../libs/external-actions/src/infrastructure/bound-issue-provider.ts');
     let providerCalls=0,lookupCalls=0,issueBody=null,allowLookup=false,revokeDuringLookup=false;

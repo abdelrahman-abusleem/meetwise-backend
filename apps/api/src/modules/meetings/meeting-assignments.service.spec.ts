@@ -21,6 +21,7 @@ type Row = Record<string, unknown>;
 
 interface Script {
   readonly meeting?: Row | Row[];
+  readonly departmentStatus?: string;
   readonly actorMembership?: Row | null;
   readonly actorAccess?: Row | null;
   readonly targetUser?: Row | null;
@@ -50,6 +51,10 @@ function fakeDb(script: Script) {
                   ? [script.meeting]
                   : [],
             );
+          if (sql.includes('FROM departments'))
+            return Promise.resolve([
+              { status: script.departmentStatus ?? 'ACTIVE' },
+            ]);
           if (sql.includes('FROM department_memberships'))
             return Promise.resolve(
               values.includes(TARGET_ID)
@@ -231,7 +236,7 @@ describe('meeting reviewer/approver assignment', () => {
     await expect(
       service.assign(ACTOR, MEETING_ID, 'REVIEWER', { userId: TARGET_ID }),
     ).rejects.toBeInstanceOf(NotFoundException);
-    expect(queries).toHaveLength(3);
+    expect(queries).toHaveLength(4);
   });
 
   it('refuses a visible member without assignment authority', async () => {

@@ -11,6 +11,9 @@ import { QueueModule } from '@meetwise/infrastructure/queue';
 import { RedisModule } from '@meetwise/infrastructure/redis';
 import { SecurityModule } from '@meetwise/security';
 
+import { CalendarWorkerModule } from './calendar/calendar-worker.module';
+import { VexaCaptureWorkerModule } from '../../../libs/meetings/src/infrastructure/nest/vexa-capture-worker.module';
+import { VexaCompletedCaptureModule } from '../../../libs/meetings/src/infrastructure/nest/vexa-completed-capture.module';
 import { AuthProcessor } from './processors/auth.processor';
 import { SystemProcessor } from './processors/system.processor';
 import {
@@ -21,7 +24,10 @@ import { TranscriptWorkerModule } from './transcript-worker.module';
 import { TranscriptFileKeys } from '../../../libs/meetings/src/infrastructure/transcript-file-keys';
 import { TranscriptEnvelope } from '../../../libs/meetings/src/infrastructure/transcript-envelope';
 import type { Phase7RuntimeConfig } from '../../../libs/meetings/src/infrastructure/nest/phase7-runtime-config';
-import { buildWorkerPhase7Factories } from './phase7/worker-phase7.composition';
+import {
+  buildWorkerPhase7Factories,
+  buildWorkerVexaFactories,
+} from './phase7/worker-phase7.composition';
 
 @Module({
   imports: [
@@ -44,12 +50,26 @@ export class WorkerModule {
   }
 
   // Production composition. Loading and validation happen before Nest starts;
-  // live capture stays unbound until the owner decision MW-032 is resolved.
+  // Google Calendar and Vexa capture workers mount conditionally when configured.
   static registerProduction(config: Phase7RuntimeConfig): DynamicModule {
+    const vexaFactories = buildWorkerVexaFactories(config);
     return {
       module: WorkerModule,
       imports: [
         Phase7RuntimeModule.register(buildWorkerPhase7Factories(config)),
+        ...(config.secrets.googleCalendar
+          ? [CalendarWorkerModule.register(config.secrets.googleCalendar)]
+          : []),
+        ...(vexaFactories
+          ? [
+              VexaCaptureWorkerModule.registerAsync(
+                vexaFactories.captureLifecycle,
+              ),
+              VexaCompletedCaptureModule.registerAsync(
+                vexaFactories.completedImport,
+              ),
+            ]
+          : []),
       ],
     };
   }

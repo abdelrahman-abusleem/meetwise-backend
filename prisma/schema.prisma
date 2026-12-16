@@ -91,6 +91,8 @@ model License {
 }
 
 model User {
+  calendarConnection CalendarConnection?
+  calendarOauthStates CalendarOAuthState[]
  assignmentRevocationsActed MeetingAssignmentRevocation[] @relation("RevocationActor")
  assignmentRevocationsTargeted MeetingAssignmentRevocation[] @relation("RevocationTarget")
  transfersActed MeetingManagementTransfer[] @relation("TransferActor")
@@ -144,6 +146,27 @@ model User {
   meetingAssignmentAuditActed MeetingAssignmentAudit[] @relation("MeetingAssignmentAuditActor")
   meetingAssignmentAuditTargeted MeetingAssignmentAudit[] @relation("MeetingAssignmentAuditTarget")
   meetingScheduleRevisions MeetingScheduleRevision[]
+  executionReconciliations ExecutionReconciliation[]
+  executionRetryRequests ExecutionRetryRequest[]
+  executionKeepUnknownAudits ExecutionKeepUnknownAudit[]
+  meetingParticipants MeetingParticipant[] @relation("ParticipantUser")
+  createdParticipants MeetingParticipant[] @relation("ParticipantCreator")
+  speakerMappings SpeakerIdentityMapping[] @relation("SpeakerMappingUser")
+  verifiedSpeakerMappings SpeakerIdentityMapping[] @relation("SpeakerMappingVerifier")
+  speakerCorrectionAudits SpeakerIdentityCorrectionAudit[]
+  participantRequests MeetingParticipantRequest[]
+  duplicateDecisions DuplicateDecision[]
+  externalReferences ExternalReference[]
+  captureConsentsAttested MeetingCaptureConsent[] @relation("CaptureConsentAttester")
+  captureConsentsRevoked MeetingCaptureConsent[] @relation("CaptureConsentRevoker")
+  captureConsentEvents MeetingCaptureConsentEvent[]
+  captureStopCommandsRequested VexaCaptureStopCommand[]
+  captureStopReceipts VexaCaptureStopReceipt[]
+  captureReconciliations VexaCaptureReconciliation[]
+  transcriptAccessAuditsActed MeetingTranscriptAccessAudit[] @relation("TranscriptAccessActor")
+  transcriptAccessAuditsTargeted MeetingTranscriptAccessAudit[] @relation("TranscriptAccessTarget")
+  integrationConnectionsCreated IntegrationConnection[]
+  analysisTriggerReceipts AnalysisRunTriggerReceipt[]
   cancellationRequests CancellationRequest[]
   cancellationSubmissions CancellationSubmission[]
   cancellationRequestAudit CancellationRequestAudit[]
@@ -165,6 +188,7 @@ model AuthSession {
   createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
   user            User      @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  calendarOauthStates CalendarOAuthState[]
 
   @@index([userId])
   @@map("auth_sessions")
@@ -204,6 +228,8 @@ model Department {
   membershipEvents MembershipEvent[]
   meetings Meeting[]
   externalExecutionRoutes ExternalExecutionRoute[]
+  itemTitleFingerprints AnalysisItemTitleFingerprint[]
+  integrationConnections IntegrationConnection[]
 
   @@map("departments")
 }
@@ -411,6 +437,8 @@ model SetupOutbox {
 }
 
 model Meeting {
+  calendarBinding CalendarBinding?
+  calendarSyncNotices CalendarSyncNotice[]
  assignmentRevocations MeetingAssignmentRevocation[]
  managementTransfers MeetingManagementTransfer[]
  bulkApprovals BulkApprovalReceipt[]
@@ -444,6 +472,18 @@ model Meeting {
   transcriptInbox TranscriptInbox[]
   transcripts Transcript[]
   transcriptSegments TranscriptSegment[]
+  participants MeetingParticipant[]
+  participantRequests MeetingParticipantRequest[]
+  speakerIdentityMappings SpeakerIdentityMapping[]
+  segmentSpeakerLinks TranscriptSegmentSpeaker[]
+  speakerCorrectionAudits SpeakerIdentityCorrectionAudit[]
+  itemTitleFingerprints AnalysisItemTitleFingerprint[]
+  duplicateCandidatesAsSource DuplicateCandidate[] @relation("DuplicateCandidateMeeting")
+  captureConsents MeetingCaptureConsent[]
+  captureConsentEvents MeetingCaptureConsentEvent[]
+  captureStopReceipts VexaCaptureStopReceipt[]
+  transcriptAccessAudits MeetingTranscriptAccessAudit[]
+  analysisTriggerReceipts AnalysisRunTriggerReceipt[]
   @@index([departmentId,createdAt,id])
   @@index([meetingAdminId,lifecycle])
   @@map("meetings")
@@ -733,6 +773,8 @@ model TranscriptSegment {
  meeting Meeting @relation(fields:[meetingId],references:[id],onDelete:Restrict,onUpdate:NoAction)
  event TranscriptInbox @relation(fields:[eventId,meetingId,botSessionId],references:[id,meetingId,botSessionId],onDelete:Restrict,onUpdate:NoAction)
  memberships TranscriptRevisionSegment[]
+ segmentSpeakerLink TranscriptSegmentSpeaker?
+ @@unique([id,meetingId])
  @@unique([meetingId,ordinal])
  @@unique([botSessionId,dedupeHash])
  @@unique([id,meetingId,ordinal])
@@ -780,6 +822,7 @@ model AnalysisRun {
  outputContents AnalysisOutputContent[]
  reanalysisSources AnalysisReanalysisRequest[] @relation("ReanalysisSource")
  reanalysisResult AnalysisReanalysisRequest? @relation("ReanalysisResult")
+ triggerReceipts AnalysisRunTriggerReceipt[]
  @@unique([id,meetingId],map:"analysis_runs_meeting_key")
  items AnalysisItem[]
  @@unique([id,meetingId,transcriptId],map:"analysis_runs_item_context_key")
@@ -913,6 +956,12 @@ model AnalysisItem {
  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
  run AnalysisRun @relation(fields:[runId,meetingId,transcriptId],references:[id,meetingId,transcriptId],onDelete:Restrict,onUpdate:NoAction,map:"analysis_items_run_context_fkey")
  evidence ItemEvidence[]
+ titleFingerprint AnalysisItemTitleFingerprint?
+ duplicateCandidates DuplicateCandidate[] @relation("DuplicateCandidateItem")
+ duplicateCandidatesTarget DuplicateCandidate[] @relation("DuplicateCandidateTarget")
+ duplicateDecisions DuplicateDecision[]
+ externalReferences ExternalReference[]
+ @@unique([id,meetingId])
  @@unique([id,meetingId,transcriptId])
  @@index([runId,status],map:"analysis_items_run_status_idx")
  @@index([meetingId,createdAt,id],map:"analysis_items_meeting_page_idx")
@@ -962,8 +1011,10 @@ model ApprovalDecision {
  approver User @relation("ApprovalApprover",fields:[approverId],references:[id],onDelete:Restrict,onUpdate:NoAction)
  revision ReviewRevision? @relation(fields:[itemId,approvedItemVersion,reviewerId],references:[itemId,version,editorId],onDelete:Restrict,onUpdate:NoAction,map:"approval_decisions_review_fkey")
  snapshot ApprovedPayloadSnapshot?
+ duplicateDecisions DuplicateDecision[]
  @@unique([itemId,approvedItemVersion])
  @@unique([itemId,approverId,requestHash])
+ @@unique([approverId,requestHash],map:"approval_decisions_approver_request_hash_unique")
  @@unique([id,itemId,approvedItemVersion])
  @@map("approval_decisions")
 }
@@ -1139,6 +1190,8 @@ model ExecutionAttempt {
  @@unique([executionId,attemptNumber],map:"execution_attempt_number_key")
  @@unique([executionId,id,attemptNumber,leaseToken],map:"execution_attempt_fence_key")
  reconciliation ExecutionReconciliation?
+ retryRequests ExecutionRetryRequest[]
+ keepUnknownAudits ExecutionKeepUnknownAudit[]
  @@map("execution_attempts")
 }
 
@@ -1176,6 +1229,8 @@ model VexaCaptureDispatch {
  @@unique([connectionId,nativeMeetingId],map:"vexa_capture_native_claim_key")
  @@unique([connectionId,providerMeetingId],map:"vexa_capture_provider_record_key")
  completion VexaCompletionAttestation?
+ stopCommand VexaCaptureStopCommand?
+ reconciliation VexaCaptureReconciliation?
  @@map("vexa_capture_dispatches")
 }
 
@@ -1221,8 +1276,457 @@ model ExecutionReconciliation {
  externalId String? @map("external_id")
  externalUrl String? @map("external_url")
  reasonCode String @map("reason_code")
+ operatorActorId String? @map("operator_actor_id") @db.Uuid
+ operatorKeyHash String? @map("operator_key_hash") @db.VarChar(64)
+ operatorCommandHash String? @map("operator_command_hash") @db.VarChar(64)
  resolvedAt DateTime @default(now()) @map("resolved_at") @db.Timestamptz(3)
  attempt ExecutionAttempt @relation(fields:[executionId,attemptNumber],references:[executionId,attemptNumber],onDelete:Restrict,onUpdate:NoAction,map:"execution_reconciliation_attempt_fkey")
+ operatorActor User? @relation(fields:[operatorActorId],references:[id],onDelete:Restrict,onUpdate:NoAction)
  @@id([executionId,attemptNumber])
+ @@unique([executionId,operatorActorId,operatorKeyHash],map:"execution_reconciliation_operator_key")
  @@map("execution_reconciliations")
+}
+
+model ExecutionRetryRequest {
+ executionId String @map("execution_id") @db.Uuid
+ attemptNumber Int @map("attempt_number")
+ expectedVersion Int @map("expected_version")
+ actorId String @map("actor_id") @db.Uuid
+ requestKeyHash String @map("request_key_hash") @db.VarChar(64)
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ attempt ExecutionAttempt @relation(fields:[executionId,attemptNumber],references:[executionId,attemptNumber],onDelete:Restrict,onUpdate:NoAction,map:"execution_retry_request_attempt_fkey")
+ actor User @relation(fields:[actorId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ @@id([executionId,actorId,requestKeyHash])
+ @@index([executionId,attemptNumber,expectedVersion],map:"execution_retry_request_fence_idx")
+ @@map("execution_retry_requests")
+}
+
+model ExecutionKeepUnknownAudit {
+ executionId String @map("execution_id") @db.Uuid
+ attemptNumber Int @map("attempt_number")
+ actorId String @map("actor_id") @db.Uuid
+ operatorKeyHash String @map("operator_key_hash") @db.VarChar(64)
+ operatorCommandHash String @map("operator_command_hash") @db.VarChar(64)
+ reason String @db.VarChar(256)
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ attempt ExecutionAttempt @relation(fields:[executionId,attemptNumber],references:[executionId,attemptNumber],onDelete:Restrict,onUpdate:NoAction,map:"execution_keep_unknown_attempt_fkey")
+ actor User @relation(fields:[actorId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ @@id([executionId,actorId,operatorKeyHash])
+ @@map("execution_keep_unknown_audits")
+}
+
+model CalendarConnection {
+  id String @id @db.Uuid
+  ownerId String @unique @map("owner_id") @db.Uuid
+  owner User @relation(fields:[ownerId], references:[id], onDelete:Restrict)
+  version Int @default(0)
+  refreshTokenCiphertext String? @map("refresh_token_ciphertext")
+  syncTokenCiphertext String? @map("sync_token_ciphertext")
+  nextSyncAt DateTime @default(now()) @map("next_sync_at") @db.Timestamptz(3)
+  syncLeasedUntil DateTime? @map("sync_leased_until") @db.Timestamptz(3)
+  bindings CalendarBinding[]
+  series CalendarSeries[]
+  notices CalendarSyncNotice[]
+  lastSyncedAt DateTime? @map("last_synced_at") @db.Timestamptz(3)
+  @@map("calendar_connections")
+}
+
+model CalendarOAuthState {
+  stateHash String @id @map("state_hash") @db.Char(64)
+  ownerId String @map("owner_id") @db.Uuid
+  owner User @relation(fields:[ownerId], references:[id], onDelete:Cascade)
+  sessionId String @map("session_id") @db.Uuid
+  session AuthSession @relation(fields:[sessionId], references:[id], onDelete:Cascade)
+  pkceCiphertext String @map("pkce_ciphertext")
+  consumedAt DateTime? @map("consumed_at") @db.Timestamptz(3)
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+  @@unique([ownerId, sessionId], map:"calendar_oauth_states_owner_session_key")
+  @@index([expiresAt], map:"calendar_oauth_states_expiry_idx")
+  @@map("calendar_oauth_states")
+}
+
+model CalendarSeries {
+  connectionId String @map("connection_id") @db.Uuid
+  connection CalendarConnection @relation(fields:[connectionId], references:[id], onDelete:Restrict)
+  providerEventId String @map("provider_event_id") @db.VarChar(1024)
+  recurrence Json
+  timeZone String @map("time_zone") @db.VarChar(80)
+  @@id([connectionId, providerEventId])
+  @@map("calendar_series")
+}
+
+model CalendarBinding {
+  meetingId String @id @map("meeting_id") @db.Uuid
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
+  connectionId String @map("connection_id") @db.Uuid
+  connection CalendarConnection @relation(fields:[connectionId], references:[id], onDelete:Restrict)
+  providerEventId String @map("provider_event_id") @db.VarChar(1024)
+  eventId String @map("event_id") @db.VarChar(1024)
+  originalStartAt DateTime? @map("original_start_at") @db.Timestamptz(3)
+  sourceRevision String @map("source_revision") @db.VarChar(1024)
+  boundScheduleVersion Int @map("bound_schedule_version")
+  @@unique([connectionId, providerEventId])
+  @@map("calendar_bindings")
+}
+
+model CalendarSyncNotice {
+  id String @id @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
+  connectionId String @map("connection_id") @db.Uuid
+  connection CalendarConnection @relation(fields:[connectionId], references:[id], onDelete:Restrict)
+  sourceRevision String @map("source_revision") @db.VarChar(1024)
+  reason String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  @@index([connectionId, createdAt(sort: Desc), id], map:"calendar_sync_notices_connection_idx")
+  @@map("calendar_sync_notices")
+}
+
+model MeetingParticipant {
+  id String @id @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  userId String? @map("user_id") @db.Uuid
+  internal Boolean
+  displayName String @map("display_name") @db.VarChar(200)
+  email String? @db.VarChar(320)
+  providerParticipantId String? @map("provider_participant_id") @db.VarChar(256)
+  speakerTrust String @map("speaker_trust") @db.VarChar(16)
+  createdById String @map("created_by_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
+  user User? @relation("ParticipantUser", fields:[userId], references:[id], onDelete:Restrict)
+  creator User @relation("ParticipantCreator", fields:[createdById], references:[id], onDelete:Restrict)
+  speakerMappings SpeakerIdentityMapping[]
+  participantRequests MeetingParticipantRequest[]
+  @@unique([id, meetingId])
+  @@index([meetingId, createdAt, id], map:"meeting_participants_meeting_idx")
+  @@map("meeting_participants")
+}
+
+model MeetingParticipantRequest {
+  id String @id @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  participantId String @map("participant_id") @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  keyHash String @map("key_hash") @db.Char(64)
+  payloadHash String @map("payload_hash") @db.Char(64)
+  response Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
+  participant MeetingParticipant @relation(fields:[participantId, meetingId], references:[id, meetingId], onDelete:Restrict, map:"meeting_participant_requests_participant_meeting_fkey")
+  actor User @relation(fields:[actorId], references:[id], onDelete:Restrict)
+  @@unique([actorId, keyHash], map:"meeting_participant_requests_actor_key_ux")
+  @@index([meetingId, createdAt(sort: Desc), id], map:"meeting_participant_requests_meeting_idx")
+  @@map("meeting_participant_requests")
+}
+
+model SpeakerIdentityMapping {
+  id String @id @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  speakerExternalId String @map("speaker_external_id") @db.VarChar(256)
+  speakerKeyKind String @default("PROVIDER") @map("speaker_key_kind") @db.VarChar(16)
+  speakerLabel String? @map("speaker_label") @db.VarChar(256)
+  participantId String? @map("participant_id") @db.Uuid
+  userId String? @map("user_id") @db.Uuid
+  identityStatus String @map("identity_status") @db.VarChar(24)
+  resolutionMethod String @map("resolution_method") @db.VarChar(32)
+  humanOverride Boolean @default(false) @map("human_override")
+  confidence Float @default(0)
+  evidence Json @default("{}")
+  verifiedById String? @map("verified_by_id") @db.Uuid
+  verifiedAt DateTime? @map("verified_at") @db.Timestamptz(3)
+  version Int @default(0)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
+  participant MeetingParticipant? @relation(fields:[participantId, meetingId], references:[id, meetingId], onDelete:Restrict, map:"speaker_identity_mappings_participant_meeting_fkey")
+  user User? @relation("SpeakerMappingUser", fields:[userId], references:[id], onDelete:Restrict)
+  verifiedBy User? @relation("SpeakerMappingVerifier", fields:[verifiedById], references:[id], onDelete:Restrict)
+  segmentLinks TranscriptSegmentSpeaker[]
+  corrections SpeakerIdentityCorrectionAudit[]
+  @@unique([id, meetingId])
+  @@unique([meetingId, speakerExternalId])
+  @@index([meetingId, createdAt, id], map:"speaker_identity_mappings_meeting_idx")
+  @@map("speaker_identity_mappings")
+}
+
+model TranscriptSegmentSpeaker {
+  segmentId String @id @map("segment_id") @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  mappingId String @map("mapping_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  segment TranscriptSegment @relation(fields:[segmentId, meetingId], references:[id, meetingId], onDelete:Restrict, map:"transcript_segment_speakers_segment_meeting_fkey")
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
+  mapping SpeakerIdentityMapping @relation(fields:[mappingId, meetingId], references:[id, meetingId], onDelete:Restrict, map:"transcript_segment_speakers_mapping_meeting_fkey")
+  @@unique([segmentId, meetingId], map:"transcript_segment_speakers_segment_meeting_key")
+  @@index([meetingId, mappingId], map:"transcript_segment_speakers_meeting_idx")
+  @@map("transcript_segment_speakers")
+}
+
+model SpeakerIdentityCorrectionAudit {
+  id String @id @db.Uuid
+  mappingId String @map("mapping_id") @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  keyHash String @map("key_hash") @db.Char(64)
+  payloadHash String @map("payload_hash") @db.Char(64)
+  versionBefore Int @map("version_before")
+  versionAfter Int @map("version_after")
+  previousState Json @map("previous_state")
+  nextState Json @map("next_state")
+  response Json @default("{}")
+  reason String? @db.VarChar(256)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  mapping SpeakerIdentityMapping @relation(fields:[mappingId, meetingId], references:[id, meetingId], onDelete:Restrict, map:"speaker_identity_correction_audit_mapping_meeting_fkey")
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
+  actor User @relation(fields:[actorId], references:[id], onDelete:Restrict)
+  @@unique([actorId, keyHash], map:"speaker_identity_correction_audit_actor_key_ux")
+  @@index([meetingId, createdAt(sort: Desc), id], map:"speaker_identity_correction_audit_meeting_idx")
+  @@map("speaker_identity_correction_audit")
+}
+
+model AnalysisItemTitleFingerprint {
+  itemId String @id @map("item_id") @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  departmentId String? @map("department_id") @db.Uuid
+  kind String @db.VarChar(64)
+  itemVersion Int @map("item_version")
+  exactFingerprint String @map("exact_fingerprint") @db.Char(64)
+  normalizedFingerprint String @map("normalized_fingerprint") @db.Char(64)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+  item AnalysisItem @relation(fields:[itemId, meetingId], references:[id, meetingId], onDelete:Restrict, map:"analysis_item_title_fingerprints_item_meeting_fkey")
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
+  department Department? @relation(fields:[departmentId], references:[id], onDelete:Restrict)
+  @@unique([itemId, meetingId], map:"analysis_item_title_fingerprints_item_meeting_key")
+  @@index([departmentId, kind, normalizedFingerprint], map:"analysis_item_fp_dept_norm_idx")
+  @@index([departmentId, kind, exactFingerprint], map:"analysis_item_fp_dept_exact_idx")
+  @@map("analysis_item_title_fingerprints")
+}
+
+model DuplicateCandidate {
+  id String @id @db.Uuid
+  itemId String @map("item_id") @db.Uuid
+  itemVersion Int @map("item_version")
+  source String @db.VarChar(32)
+  matchKind String @map("match_kind") @db.VarChar(32)
+  candidateRef String @map("candidate_ref") @db.VarChar(512)
+  candidateItemId String? @map("candidate_item_id") @db.Uuid
+  candidateMeetingId String? @map("candidate_meeting_id") @db.Uuid
+  score Float
+  safePreview String @map("safe_preview") @db.VarChar(240)
+  computedAt DateTime @default(now()) @map("computed_at") @db.Timestamptz(3)
+  item AnalysisItem @relation("DuplicateCandidateItem", fields:[itemId], references:[id], onDelete:Restrict)
+  candidateItem AnalysisItem? @relation("DuplicateCandidateTarget", fields:[candidateItemId, candidateMeetingId], references:[id, meetingId], onDelete:Restrict, map:"duplicate_candidates_candidate_item_meeting_fkey")
+  candidateMeeting Meeting? @relation("DuplicateCandidateMeeting", fields:[candidateMeetingId], references:[id], onDelete:Restrict)
+  @@unique([itemId, itemVersion, source, candidateRef])
+  @@index([itemId, itemVersion, computedAt, id], map:"duplicate_candidates_item_version_idx")
+  @@map("duplicate_candidates")
+}
+
+model DuplicateDecision {
+  id String @id @db.Uuid
+  itemId String @map("item_id") @db.Uuid
+  itemVersion Int @map("item_version")
+  approvalDecisionId String? @map("approval_decision_id") @db.Uuid
+  choice String @db.VarChar(32)
+  source String @default("INTERNAL") @db.VarChar(32)
+  candidateRef String? @map("candidate_ref") @db.VarChar(512)
+  externalUrl String? @map("external_url") @db.VarChar(2048)
+  decidedById String @map("decided_by_id") @db.Uuid
+  keyHash String @map("key_hash") @db.Char(64)
+  payloadHash String @map("payload_hash") @db.Char(64)
+  reason String? @db.VarChar(256)
+  decidedAt DateTime @default(now()) @map("decided_at") @db.Timestamptz(3)
+  item AnalysisItem @relation(fields:[itemId], references:[id], onDelete:Restrict)
+  approval ApprovalDecision? @relation(fields:[approvalDecisionId, itemId, itemVersion], references:[id, itemId, approvedItemVersion], onDelete:Restrict, map:"duplicate_decisions_approval_context_fkey")
+  decidedBy User @relation(fields:[decidedById], references:[id], onDelete:Restrict)
+  externalReferences ExternalReference[]
+  @@unique([id, itemId, itemVersion], map:"duplicate_decisions_context_key")
+  @@unique([itemId, itemVersion])
+  @@unique([decidedById, keyHash], map:"duplicate_decisions_actor_key_ux")
+  @@map("duplicate_decisions")
+}
+
+model ExternalReference {
+  id String @id @db.Uuid
+  analysisItemId String @map("analysis_item_id") @db.Uuid
+  approvedRevision Int @map("approved_revision")
+  duplicateDecisionId String @map("duplicate_decision_id") @db.Uuid
+  source String @db.VarChar(32)
+  externalRef String @map("external_ref") @db.VarChar(512)
+  externalUrl String? @map("external_url") @db.VarChar(2048)
+  linkedById String @map("linked_by_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  item AnalysisItem @relation(fields:[analysisItemId], references:[id], onDelete:Restrict)
+  duplicateDecision DuplicateDecision @relation(fields:[duplicateDecisionId, analysisItemId, approvedRevision], references:[id, itemId, itemVersion], onDelete:Restrict, map:"external_references_decision_context_fkey")
+  linkedBy User @relation(fields:[linkedById], references:[id], onDelete:Restrict)
+  @@unique([analysisItemId, approvedRevision, source, externalRef])
+  @@index([analysisItemId, approvedRevision], map:"external_references_item_idx")
+  @@map("external_references")
+}
+
+model MeetingCaptureConsent {
+  id String @id @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  scheduleVersion Int @map("schedule_version")
+  policyVersion String @map("policy_version") @db.VarChar(64)
+  jurisdiction String @db.VarChar(64)
+  disclosureMode String @map("disclosure_mode") @db.VarChar(48)
+  status String @db.VarChar(16)
+  version Int @default(0)
+  attestedById String @map("attested_by_id") @db.Uuid
+  attestedAt DateTime @default(now()) @map("attested_at") @db.Timestamptz(3)
+  revokedById String? @map("revoked_by_id") @db.Uuid
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
+  attestedBy User @relation("CaptureConsentAttester", fields:[attestedById], references:[id], onDelete:Restrict)
+  revokedBy User? @relation("CaptureConsentRevoker", fields:[revokedById], references:[id], onDelete:Restrict)
+  events MeetingCaptureConsentEvent[]
+  @@unique([meetingId, scheduleVersion])
+  @@unique([id, meetingId, scheduleVersion], map:"meeting_capture_consents_identity_key")
+  @@index([meetingId, scheduleVersion(sort: Desc)], map:"meeting_capture_consents_meeting_idx")
+  @@map("meeting_capture_consents")
+}
+
+model MeetingCaptureConsentEvent {
+  id String @id @db.Uuid
+  consentId String @map("consent_id") @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  scheduleVersion Int @map("schedule_version")
+  action String @db.VarChar(16)
+  actorId String @map("actor_id") @db.Uuid
+  keyHash String @map("key_hash") @db.Char(64)
+  payloadHash String @map("payload_hash") @db.Char(64)
+  policyVersion String @map("policy_version") @db.VarChar(64)
+  jurisdiction String @db.VarChar(64)
+  disclosureMode String @map("disclosure_mode") @db.VarChar(48)
+  reason String? @db.VarChar(500)
+  response Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  consent MeetingCaptureConsent @relation(fields:[consentId, meetingId, scheduleVersion], references:[id, meetingId, scheduleVersion], onDelete:Restrict, onUpdate:NoAction, map:"meeting_capture_consent_events_consent_identity_fkey")
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
+  actor User @relation(fields:[actorId], references:[id], onDelete:Restrict)
+  @@unique([actorId, keyHash], map:"meeting_capture_consent_events_actor_key_ux")
+  @@index([meetingId, createdAt(sort: Desc), id], map:"meeting_capture_consent_events_meeting_idx")
+  @@map("meeting_capture_consent_events")
+}
+
+model VexaCaptureStopCommand {
+  id String @id @db.Uuid
+  botSessionId String @unique @map("bot_session_id") @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  connectionId String @map("connection_id") @db.Uuid
+  nativeMeetingId String @map("native_meeting_id")
+  providerMeetingId BigInt? @map("provider_meeting_id")
+  requestedById String @map("requested_by_id") @db.Uuid
+  reason String @db.VarChar(1000)
+  state String @default("REQUESTED") @db.VarChar(16)
+  attemptCount Int @default(0) @map("attempt_count")
+  lastErrorCode String? @map("last_error_code") @db.VarChar(128)
+  requestedAt DateTime @default(now()) @map("requested_at") @db.Timestamptz(3)
+  settledAt DateTime? @map("settled_at") @db.Timestamptz(3)
+  nextRetryAt DateTime? @map("next_retry_at") @db.Timestamptz(3)
+  leasedUntil DateTime? @map("leased_until") @db.Timestamptz(3)
+  dispatch VexaCaptureDispatch @relation(fields:[botSessionId, meetingId], references:[botSessionId, meetingId], onDelete:Restrict, onUpdate:NoAction, map:"vexa_capture_stop_dispatch_fkey")
+  requestedBy User @relation(fields:[requestedById], references:[id], onDelete:Restrict)
+  receipts VexaCaptureStopReceipt[]
+  @@unique([botSessionId, meetingId])
+  @@index([state, requestedAt, id], map:"vexa_capture_stop_commands_state_idx")
+  @@index([state, nextRetryAt, leasedUntil, requestedAt, id], map:"vexa_capture_stop_commands_dispatch_idx")
+  @@map("vexa_capture_stop_commands")
+}
+
+model VexaCaptureStopReceipt {
+  actorId String @map("actor_id") @db.Uuid
+  keyHash String @map("key_hash") @db.Char(64)
+  payloadHash String @map("payload_hash") @db.Char(64)
+  meetingId String @map("meeting_id") @db.Uuid
+  stopCommandId String @map("stop_command_id") @db.Uuid
+  response Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  actor User @relation(fields:[actorId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  stopCommand VexaCaptureStopCommand @relation(fields:[stopCommandId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  @@id([actorId, keyHash])
+  @@index([meetingId, createdAt(sort: Desc)], map:"vexa_capture_stop_receipts_meeting_idx")
+  @@map("vexa_capture_stop_receipts")
+}
+
+model VexaCaptureReconciliation {
+  id String @id @db.Uuid
+  botSessionId String @unique @map("bot_session_id") @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  connectionId String @map("connection_id") @db.Uuid
+  nativeMeetingId String @map("native_meeting_id")
+  outcome String @db.VarChar(24)
+  providerMeetingId BigInt? @map("provider_meeting_id")
+  reconciledBy String @map("reconciled_by") @db.VarChar(16)
+  actorId String? @map("actor_id") @db.Uuid
+  note String? @db.VarChar(500)
+  reconciledAt DateTime @default(now()) @map("reconciled_at") @db.Timestamptz(3)
+  dispatch VexaCaptureDispatch @relation(fields:[botSessionId, meetingId], references:[botSessionId, meetingId], onDelete:Restrict, onUpdate:NoAction, map:"vexa_capture_reconciliations_dispatch_fkey")
+  actor User? @relation(fields:[actorId], references:[id], onDelete:Restrict)
+  @@unique([botSessionId, meetingId])
+  @@index([meetingId, reconciledAt(sort: Desc)], map:"vexa_capture_reconciliations_meeting_idx")
+  @@map("vexa_capture_reconciliations")
+}
+
+model MeetingTranscriptAccessAudit {
+  id String @id @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  targetUserId String @map("target_user_id") @db.Uuid
+  action String
+  reason String?
+  keyHash String @map("key_hash")
+  payloadHash String @map("payload_hash")
+  response Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  actor User @relation("TranscriptAccessActor", fields:[actorId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  targetUser User @relation("TranscriptAccessTarget", fields:[targetUserId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  @@unique([actorId, keyHash], map:"meeting_transcript_access_audit_actor_key_unique")
+  @@index([meetingId, createdAt(sort: Desc), id(sort: Desc)], map:"meeting_transcript_access_audit_meeting_created_idx")
+  @@map("meeting_transcript_access_audit")
+}
+
+model IntegrationConnection {
+  id String @id @db.Uuid
+  provider String
+  departmentId String? @map("department_id") @db.Uuid
+  displayName String @map("display_name") @db.VarChar(120)
+  baseUrl String @map("base_url") @db.VarChar(512)
+  targetKey String? @map("target_key") @db.VarChar(200)
+  credentialAlias String? @map("credential_alias") @db.VarChar(120)
+  status String @default("ACTIVE")
+  createdById String @map("created_by_id") @db.Uuid
+  keyHash String @map("key_hash") @db.Char(64)
+  payloadHash String @map("payload_hash") @db.Char(64)
+  lastTestedAt DateTime? @map("last_tested_at") @db.Timestamptz(3)
+  lastTestStatus String? @map("last_test_status")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+  department Department? @relation(fields:[departmentId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  createdBy User @relation(fields:[createdById], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  @@unique([createdById, keyHash], map:"integration_connections_actor_key_unique")
+  @@index([createdAt(sort: Desc), id(sort: Desc)], map:"integration_connections_created_idx")
+  @@index([provider, status], map:"integration_connections_provider_idx")
+  @@map("integration_connections")
+}
+
+model AnalysisRunTriggerReceipt {
+  actorId String @map("actor_id") @db.Uuid
+  requestHash String @map("request_hash") @db.Char(64)
+  requestDigest String @map("request_digest") @db.Char(64)
+  meetingId String @map("meeting_id") @db.Uuid
+  runId String @map("run_id") @db.Uuid
+  analysisLanguage String @map("analysis_language")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  actor User @relation(fields:[actorId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  run AnalysisRun @relation(fields:[runId, meetingId], references:[id, meetingId], onDelete:Restrict, onUpdate:NoAction, map:"analysis_run_trigger_receipts_run_fkey")
+  @@id([actorId, requestHash])
+  @@index([meetingId, createdAt(sort: Desc)], map:"analysis_run_trigger_receipts_meeting_idx")
+  @@map("analysis_run_trigger_receipts")
 }

@@ -681,68 +681,33 @@ paths:
         - Departments
       summary: List visible departments
       operationId: get_departments
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
+      description: >-
+        Returns active/visible departments for the authenticated actor. OWNER/MANAGER see all
+        departments; MEMBER sees departments where they hold an active membership. Responses use
+        Cache-Control no-store.
       responses:
         '200':
           description: Success
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/DepartmentPage'
-        '400':
-          description: Bad request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeDepartmentList'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version mismatch
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
   /departments/{departmentId}/members:
@@ -1516,80 +1481,86 @@ paths:
     patch:
       tags:
         - Meetings
-      summary: Update meeting schedule/visibility
+      summary: Update meeting title or visibility
       operationId: patch_meetings_meetingId
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
+      description: >-
+        Updates mutable meeting metadata (title and/or visibility) with optimistic concurrency via
+        quoted If-Match version, write-time management authorization, active department guard, and
+        kind-specific visibility validation. Responses use Cache-Control no-store.
       responses:
         '200':
           description: Success
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Meeting'
+                $ref: '#/components/schemas/RuntimeMeetingPatchResult'
         '400':
           description: Bad request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version mismatch
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/MeetingUpdate'
+              $ref: '#/components/schemas/RuntimeMeetingPatchRequest'
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
         - name: meetingId
           in: path
           required: true
@@ -1813,6 +1784,526 @@ paths:
             type: string
             minLength: 1
             maxLength: 128
+  /meetings/{meetingId}/participants:
+    get:
+      tags:
+        - Meetings
+      summary: List registered meeting participants
+      operationId: get_meetings_meetingId_participants
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      security:
+        - cookieAccess: []
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      parameters:
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            maxLength: 256
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeetingParticipantList'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+    post:
+      tags:
+        - Meetings
+      summary: Register internal user or external guest participant
+      operationId: post_meetings_meetingId_participants
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      security:
+        - cookieAccess: []
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMeetingParticipantRequest'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeetingParticipantView'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '422':
+          description: Ineligible target participant or mismatched internal email
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+  /meetings/{meetingId}/speakers:
+    get:
+      tags:
+        - Meetings
+      summary: List observed speaker identity mappings (explicit transcript read authority required)
+      operationId: get_meetings_meetingId_speakers
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      security:
+        - cookieAccess: []
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      parameters:
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            maxLength: 256
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpeakerIdentityMappingList'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+  /meetings/{meetingId}/speakers/{mappingId}:
+    patch:
+      tags:
+        - Meetings
+      summary: Human verification or correction of a speaker identity mapping
+      operationId: patch_meetings_meetingId_speakers_mappingId
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      security:
+        - cookieAccess: []
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: mappingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpeakerCorrectionRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpeakerIdentityMappingView'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '412':
+          description: Precondition failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+  /meetings/{meetingId}/capture:
+    get:
+      tags:
+        - Capture
+      summary: Read operational capture consent, dispatch, stop, and reconciliation status
+      operationId: get_meetings_meetingId_capture
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      security:
+        - cookieAccess: []
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      parameters:
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaptureStatusView'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+  /meetings/{meetingId}/capture-consent:
+    post:
+      tags:
+        - Capture
+      summary: Grant or revoke durable meeting capture consent attestation for the current schedule generation
+      operationId: post_meetings_meetingId_capture_consent
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      security:
+        - cookieAccess: []
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^[!-~]{1,128}$'
+            minLength: 1
+            maxLength: 128
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaptureConsentRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaptureConsentView'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+  /meetings/{meetingId}/capture/stop:
+    post:
+      tags:
+        - Capture
+      summary: Request durable stop of active Vexa capture and preserve partial transcript
+      operationId: post_meetings_meetingId_capture_stop
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      security:
+        - cookieAccess: []
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^[!-~]{1,128}$'
+            minLength: 1
+            maxLength: 128
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaptureStopRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaptureStopResultView'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
   /cancellation-requests/{requestId}/decide:
     post:
       tags:
@@ -1820,7 +2311,7 @@ paths:
       summary: Decide cancellation by authorized Admin
       operationId: post_cancellation_requests_requestId_decide
       x-meetwise-status: IMPLEMENTED_LOCAL
-      description: Current scoped administrator decisions only. APPROVE cancels DRAFT or SCHEDULED atomically and invalidates the schedule generation. REJECT leaves the meeting unchanged. IN_PROGRESS approval returns409 until capture-stop coordination is implemented. REASSIGN returns422. Exact authorized idempotent replays return the original response. No provider stop or notification delivery is claimed.
+      description: Current scoped administrator decisions only. APPROVE cancels DRAFT or SCHEDULED atomically (failing closed with 409 if an active pre-start capture dispatch exists) and applies MW-043 stop semantics for IN_PROGRESS meetings (ending the meeting via MeetingLifecyclePolicy ADMIN_CANCEL, bumping schedule_version, preserving partial transcripts, and enqueuing a durable provider stop command). REJECT leaves the meeting unchanged. REASSIGN atomically transfers meeting management to an eligible newMeetingAdminId and resolves the request. Exact authorized idempotent replays return the original response.
       responses:
         '200':
           description: Success
@@ -1931,68 +2422,46 @@ paths:
         - Transcript
       summary: Read protected transcript
       operationId: get_meetings_meetingId_transcript
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
+      description: >-
+        Cursor-paginated protected transcript reader enforcing active session, non-cancelled
+        meeting, active department + membership for TECH/SALES, and explicit MW-025 opt-in
+        meeting_access.can_read_transcript = true. Supports COMPLETE and MW-043 preserved PARTIAL
+        transcripts. Never leaks unverified speakerTrust. Responses use Cache-Control no-store.
       responses:
         '200':
           description: Success
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TranscriptPage'
+                $ref: '#/components/schemas/RuntimeTranscriptPage'
         '400':
           description: Bad request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version mismatch
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
       parameters:
@@ -2002,84 +2471,88 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          schema:
+            type: string
   /meetings/{meetingId}/analysis-runs:
     post:
       tags:
         - Analysis
-      summary: Queue analysis run against transcript snapshot
+      summary: Queue analysis run or full-snapshot reanalysis against transcript snapshot
       operationId: post_meetings_meetingId_analysis_runs
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
+      description: >-
+        Queues initial analysis or full-snapshot reanalysis pinned to the meeting's COMPLETE
+        transcript snapshot with optional MW-018 per-run output language (ar | en). Durable
+        actor-scoped Idempotency-Key required. Responses use Cache-Control no-store.
       responses:
         '202':
-          description: Success
+          description: Accepted
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AnalysisRunRecord'
+                $ref: '#/components/schemas/RuntimeAnalysisTriggerResult'
         '400':
           description: Bad request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version mismatch
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AnalysisTrigger'
+              $ref: '#/components/schemas/RuntimeAnalysisTriggerRequest'
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
         - name: meetingId
           in: path
           required: true
@@ -2091,6 +2564,7 @@ paths:
           required: true
           schema:
             type: string
+            pattern: '^[!-~]{1,128}$'
             minLength: 1
             maxLength: 128
   /analysis-runs/{runId}:
@@ -2281,90 +2755,79 @@ paths:
         - Review
       summary: Create reviewed item revision
       operationId: patch_analysis_items_itemId
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
+      description: >-
+        Canonical analysis item edit endpoint delegating to ProtectedReviewEdit with optimistic
+        concurrency (expectedVersion), write-time reviewer/approver + explicit transcript access
+        recheck, encrypted revision persistence, and duplicate re-indexing. Responses use
+        Cache-Control no-store.
       responses:
         '200':
           description: Success
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AnalysisItemRecord'
+                $ref: '#/components/schemas/RuntimeReviewEditResult'
         '400':
           description: Bad request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version mismatch
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AnalysisItemPatch'
+              $ref: '#/components/schemas/RuntimeReviewEditRequest'
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
         - name: itemId
           in: path
           required: true
           schema:
             type: string
             format: uuid
-        - name: If-Match
-          in: header
-          required: true
-          schema:
-            type: string
-          description: Quoted current resource version
     get:
       tags:
         - Analysis
@@ -2450,7 +2913,10 @@ paths:
         - Review
       summary: Fetch visibility-filtered duplicate candidates
       operationId: get_analysis_items_itemId_duplicates
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       responses:
         '200':
           description: Success
@@ -2463,55 +2929,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version mismatch
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
       parameters:
@@ -2521,84 +2957,37 @@ paths:
           schema:
             type: string
             format: uuid
-  /analysis-items/{itemId}/approve:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            maxLength: 256
+  /analysis-items/{itemId}/duplicates/decision:
     post:
       tags:
         - Review
-      summary: Approve exact item version and routes
-      operationId: post_analysis_items_itemId_approve
-      x-meetwise-status: PROPOSED
-      responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApprovalResult'
-        '400':
-          description: Bad request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version mismatch
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+      summary: Record explicit human duplicate review decision for an item version
+      operationId: post_analysis_items_itemId_duplicates_decision
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       security:
         - cookieAccess: []
-          csrfHeader: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ApprovalRequest'
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
         - name: itemId
           in: path
           required: true
@@ -2610,7 +2999,6 @@ paths:
           required: true
           schema:
             type: string
-          description: Quoted current resource version
         - name: Idempotency-Key
           in: header
           required: true
@@ -2618,78 +3006,298 @@ paths:
             type: string
             minLength: 1
             maxLength: 128
-  /meetings/{meetingId}/approve-remaining/preview:
-    post:
-      tags:
-        - Review
-      summary: Preview eligible/incomplete/approved items
-      operationId: post_meetings_meetingId_approve_remaining_preview
-      x-meetwise-status: PROPOSED
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DuplicateDecisionRequest'
       responses:
         '200':
           description: Success
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApprovePreview'
+                $ref: '#/components/schemas/DuplicateDecisionResult'
         '400':
           description: Bad request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
-          description: Version mismatch
+          description: Precondition failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
+  /analysis-items/{itemId}/approve:
+    post:
+      tags:
+        - Review
+      summary: Approve exact item version (KEEP_INTERNAL, CREATE_NEW, or LINK_EXISTING)
+      operationId: post_analysis_items_itemId_approve
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
+      description: >-
+        Canonical analysis item approval route supporting KEEP_INTERNAL, CREATE_NEW (TECH only),
+        and zero-execution LINK_EXISTING. Enforces write-time approver authority, verified evidence,
+        duplicate gate, immutable snapshot creation, and actor-scoped Idempotency-Key. Responses use
+        Cache-Control no-store.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeItemApprovalResult'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '412':
+          description: Version mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuntimeItemApprovalRequest'
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^[!-~]{1,128}$'
+            minLength: 1
+            maxLength: 128
+  /analysis-items/{itemId}/reject:
+    post:
+      tags:
+        - Review
+      summary: Reject exact item version with encrypted audit reason
+      operationId: post_analysis_items_itemId_reject
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
+      description: >-
+        Canonical analysis item rejection route enforcing write-time approver authority,
+        optimistic version match, and encrypted rejection reason persistence. Responses use
+        Cache-Control no-store.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeReviewRejectionResult'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+      security:
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuntimeReviewRejectionRequest'
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+  /meetings/{meetingId}/approve-remaining/preview:
+    post:
+      tags:
+        - Review
+      summary: Preview eligible/incomplete/approved items for bulk internal approval
+      operationId: post_meetings_meetingId_approve_remaining_preview
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
+      description: >-
+        Generates a signed, time-bounded bulk-approval preview token over currently ready items
+        for an explicitly assigned approver with transcript access. Responses use Cache-Control
+        no-store.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeBulkPreviewResult'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+      security:
+        - cookieAccess: []
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
         - name: meetingId
           in: path
           required: true
@@ -2700,80 +3308,74 @@ paths:
     post:
       tags:
         - Review
-      summary: Commit confirmed partial approval
+      summary: Commit confirmed partial bulk internal approval
       operationId: post_meetings_meetingId_approve_remaining_confirm
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
+      description: >-
+        Commits a previously previewed bulk KEEP_INTERNAL approval after verifying the signed
+        preview token, accepted item IDs, confirmPartial flag, write-time approver authority, and
+        actor-scoped Idempotency-Key. Responses use Cache-Control no-store.
       responses:
         '200':
           description: Success
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApproveBatchResult'
+                $ref: '#/components/schemas/RuntimeBulkConfirmResult'
         '400':
           description: Bad request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version mismatch
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ApproveConfirm'
+              $ref: '#/components/schemas/RuntimeBulkConfirmRequest'
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
         - name: meetingId
           in: path
           required: true
@@ -2785,6 +3387,7 @@ paths:
           required: true
           schema:
             type: string
+            pattern: '^[!-~]{1,128}$'
             minLength: 1
             maxLength: 128
   /meetings/{meetingId}/approver-assignments/{userId}:
@@ -3191,232 +3794,387 @@ paths:
           schema:
             type: string
             format: uuid
-  /integrations/connections:
-    get:
+  /meetings/{meetingId}/transcript-access:
+    post:
       tags:
-        - Integrations
-      summary: Get masked integration connections
-      operationId: get_integrations_connections
-      x-meetwise-status: PROPOSED
+        - Access
+      summary: Explicitly grant audited transcript read access (MW-025)
+      operationId: post_meetings_meetingId_transcript_access
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
+      description: >-
+        Explicit MW-025 transcript read opt-in grant. Never implied by system role, department
+        administration, meeting administration, reviewer, or approver assignment. GLOBAL scope
+        (OWNER/MANAGER) for any meeting; current active department ADMIN for TECH/SALES meetings.
+        Actor-scoped idempotency via Idempotency-Key with immutable audit recording.
+      security:
+        - cookieAccess: []
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^[!-~]{1,128}$'
+            minLength: 1
+            maxLength: 128
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TranscriptAccessGrantRequest'
       responses:
         '200':
           description: Success
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/IntegrationPage'
+                $ref: '#/components/schemas/TranscriptAccessDecision'
         '400':
           description: Bad request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version mismatch
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
-          description: Invalid domain request
+          description: Unprocessable entity
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-      security:
-        - cookieAccess: []
-    post:
+                $ref: '#/components/schemas/RuntimeHttpError'
+  /meetings/{meetingId}/transcript-access/{userId}:
+    delete:
       tags:
-        - Integrations
-      summary: Create provider connection (credentials write-only)
-      operationId: post_integrations_connections
-      x-meetwise-status: PROPOSED
-      responses:
-        '201':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/IntegrationConnectionRecord'
-        '400':
-          description: Bad request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version mismatch
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+        - Access
+      summary: Explicitly revoke audited transcript read access (MW-025)
+      operationId: delete_meetings_meetingId_transcript_access_userId
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
+      description: >-
+        Explicit MW-025 transcript read revocation. Clears can_read_transcript while preserving
+        non-VIEWER meeting roles, or removes a VIEWER-only grant. Actor-scoped idempotency via
+        Idempotency-Key with immutable audit recording.
       security:
         - cookieAccess: []
-          csrfHeader: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/IntegrationCreate'
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
         - name: Idempotency-Key
           in: header
           required: true
           schema:
             type: string
+            pattern: '^[!-~]{1,128}$'
+            minLength: 1
+            maxLength: 128
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TranscriptAccessDecision'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '422':
+          description: Target user does not exist
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+  /integrations/connections:
+    get:
+      tags:
+        - Integrations
+      summary: Get masked integration connections
+      operationId: get_integrations_connections
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
+      description: >-
+        OWNER/MANAGER-scoped cursor-paginated listing of masked integration connections. Never
+        returns raw tokens, credentials, or secrets. Responses use Cache-Control no-store.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeIntegrationPage'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+      security:
+        - cookieAccess: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          schema:
+            type: string
+    post:
+      tags:
+        - Integrations
+      summary: Register masked provider connection (SSRF-validated, no raw secrets stored)
+      operationId: post_integrations_connections
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
+      description: >-
+        Registers a masked integration connection (JIRA, GITHUB, VEXA, GOOGLE_CALENDAR) with
+        strict HTTPS + SSRF host allowlist validation and actor-scoped Idempotency-Key. Credentials
+        are referenced only via opaque credentialAlias. Responses use Cache-Control no-store.
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeMaskedIntegrationConnection'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '422':
+          description: Department not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+      security:
+        - cookieAccess: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuntimeIntegrationCreateRequest'
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^[!-~]{1,128}$'
             minLength: 1
             maxLength: 128
   /integrations/connections/{connectionId}/test:
     post:
       tags:
         - Integrations
-      summary: Check provider connection asynchronously
+      summary: Verify provider connection configuration readiness
       operationId: post_integrations_connections_connectionId_test
-      x-meetwise-status: PROPOSED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
+      description: >-
+        Truthfully checks connection active status and credential configuration readiness without
+        fabricating live provider responses. Persists last_tested_at and last_test_status.
+        Responses use Cache-Control no-store.
       responses:
-        '202':
+        '200':
           description: Success
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationAccepted'
+                $ref: '#/components/schemas/RuntimeIntegrationTestResult'
         '400':
           description: Bad request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version mismatch
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
         - name: connectionId
           in: path
           required: true
@@ -3429,11 +4187,14 @@ paths:
         - Executions
       summary: Get per-destination result
       operationId: get_executions_executionId
-      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       description: >-
         Metadata-only execution facts for a record the caller may view under meeting visibility
-        rules. Errors return sanitized bodies and use Cache-Control no-store; the external URL is
-        never a content preview channel.
+        rules. Successful responses use Cache-Control no-store; the external URL is
+        never a content preview channel. Quote the returned version in If-Match when retrying.
       responses:
         '200':
           description: Success
@@ -3446,55 +4207,55 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version mismatch
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
       parameters:
@@ -3510,12 +4271,18 @@ paths:
         - Executions
       summary: Safe retry; UNKNOWN forbidden
       operationId: post_executions_executionId_retry
-      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       description: >-
-        Re-queues only a proven no-effect execution from its immutable approval. If-Match must
-        quote the current execution version; a stale version is 412 and any other state is 409.
+        Persists a retry request for a proven no-effect execution from its immutable approval.
+        The worker redrives the request from PostgreSQL after queue loss and checks current authority.
+        If-Match must quote the current execution version. A stale version is 412 and an ineligible state or
+        exhausted attempt limit is 409.
         Retries require OWNER, system MANAGER, the meeting department's ADMIN or an assigned
-        APPROVER. Duplicate submissions for the same attempt ordinal collapse on one queue job.
+        APPROVER. Exact actor-scoped replays return the original acceptance.
+        Submissions for the same attempt ordinal collapse on one queue job.
       responses:
         '202':
           description: Success
@@ -3528,59 +4295,64 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version mismatch
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
         - name: executionId
           in: path
           required: true
@@ -3606,7 +4378,10 @@ paths:
         - Executions
       summary: Manual confirmation (MW-034 audited operator resolution)
       operationId: post_executions_executionId_resolve_unknown
-      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       description: >-
         Resolves an UNKNOWN outcome with audited operator evidence. REMOTE_FOUND settles SUCCEEDED
         with the supplied external reference; PROVEN_NO_EFFECT returns the execution to
@@ -3625,59 +4400,64 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version mismatch
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
         - name: executionId
           in: path
           required: true
@@ -3893,6 +4673,77 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/VexaWebhookRawEvent'
+  /webhooks/vexa/{connectionId}:
+    post:
+      tags:
+        - Webhooks
+      summary: Verify and persist signed Vexa completion attestation webhook
+      operationId: post_webhooks_vexa_connectionId
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      description: >-
+        Authenticated Vexa completion webhook ingress mounted when Phase 7 Vexa secrets are
+        configured. Verifies HMAC-SHA256 signature over exact rawBody bytes and replay-window
+        timestamp before recording immutable completion attestations. No browser cookie auth.
+      security: []
+      parameters:
+        - name: connectionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: x-webhook-signature
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: x-webhook-timestamp
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VexaWebhookRawEvent'
+      responses:
+        '204':
+          description: Verified and recorded, replayed, or safely ignored
+        '400':
+          description: Invalid connectionId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Webhook verification failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Unknown connectionId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Contradictory attestation conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Webhook receipt unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
   /health/live:
     get:
       security: []
@@ -4043,71 +4894,57 @@ paths:
         - Users
       summary: List users within approved administrative scope
       operationId: get_users
-      description: PROPOSED — OWNER/MANAGER; Department Admin per limited delegated permission OPEN.
-      x-meetwise-status: PROPOSED
+      description: >-
+        OWNER/MANAGER-scoped cursor-paginated user directory returning allowlisted metadata only.
+        Responses use Cache-Control no-store.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
       responses:
         '200':
-          description: Proposed result
+          description: Success
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/UserPage'
+                $ref: '#/components/schemas/RuntimeUserDirectoryPage'
         '400':
           description: Bad request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Not found or not accessible
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
-          description: Service temporarily unavailable
+          description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          schema:
+            type: string
     post:
       tags:
         - Users
@@ -4204,69 +5041,44 @@ paths:
         - Users
       summary: Get limited user profile
       operationId: get_users__id
-      description: PROPOSED — self or approved admin scope.
-      x-meetwise-status: PROPOSED
+      description: >-
+        Self or OWNER/MANAGER allowlisted user profile. Returns anti-enumeration 404 for
+        unauthorized cross-user lookups. Responses use Cache-Control no-store.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
       responses:
         '200':
-          description: Proposed result
+          description: Success
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/UserRecord'
+                $ref: '#/components/schemas/RuntimeUserDirectoryView'
         '400':
           description: Bad request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found or not accessible
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
-          description: Service temporarily unavailable
+          description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
       parameters:
@@ -4279,92 +5091,81 @@ paths:
     patch:
       tags:
         - Users
-      summary: Update allowed user profile or status
+      summary: Update allowed user profile, active status, or role
       operationId: patch_users__id
-      description: PROPOSED — no disable last OWNER; version check.
-      x-meetwise-status: PROPOSED
+      description: >-
+        OWNER may update name, isActive, and role with an atomic last-active-OWNER guard. MANAGER
+        may manage MEMBER accounts only and cannot escalate roles. Deactivation or role changes
+        atomically increment token_version and revoke active auth_sessions. Responses use
+        Cache-Control no-store.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
       responses:
         '200':
-          description: Proposed result
+          description: Success
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/UserRecord'
+                $ref: '#/components/schemas/RuntimeUserDirectoryView'
         '400':
           description: Bad request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found or not accessible
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
-          description: Conflict
+          description: Conflict (cannot deactivate or demote last active OWNER)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
-          description: Service temporarily unavailable
+          description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
         - name: id
           in: path
           required: true
           schema:
             type: string
             format: uuid
-        - name: If-Match
-          in: header
-          required: true
-          schema:
-            type: string
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/UserUpdate'
+              $ref: '#/components/schemas/RuntimeUserPatchRequest'
   /users/invitations:
     post:
       tags:
@@ -4785,69 +5586,30 @@ paths:
         - Calendar
       summary: List own calendar connections
       operationId: get_calendar_connections
-      description: PROPOSED — current user + authorized scopes.
-      x-meetwise-status: PROPOSED
+      description: Lists the signed-in user’s primary Google Calendar connection when Calendar is configured.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       responses:
         '200':
-          description: Proposed result
+          description: Successful result
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CalendarConnectionPage'
-        '400':
-          description: Bad request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
         '401':
-          description: Unauthenticated
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '403':
-          description: Forbidden
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '500':
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Not found or not accessible
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Service temporarily unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
     post:
@@ -4941,68 +5703,46 @@ paths:
         - Calendar
       summary: Disconnect calendar connection
       operationId: delete_calendar_connections__id
-      description: PROPOSED — owner/admin, preserve existing schedules.
-      x-meetwise-status: PROPOSED
+      description: Disconnects the signed-in owner’s calendar, removes bindings, and preserves existing meeting schedules.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       responses:
         '204':
           description: No content
         '400':
-          description: Bad request
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
-          description: Unauthenticated
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
-          description: Forbidden
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
-          description: Not found or not accessible
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '500':
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Service temporarily unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       parameters:
         - name: id
           in: path
@@ -5010,7 +5750,7 @@ paths:
           schema:
             type: string
             format: uuid
-        - name: If-Match
+        - name: Origin
           in: header
           required: true
           schema:
@@ -5021,72 +5761,50 @@ paths:
         - Calendar
       summary: Queue sync of a calendar connection
       operationId: post_calendar_connections__id__sync
-      description: PROPOSED — calendar connection owner/admin.
-      x-meetwise-status: PROPOSED
+      description: Makes the signed-in owner’s connection due for durable worker polling.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       responses:
         '202':
-          description: Proposed result
+          description: Successful result
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationAccepted'
+                $ref: '#/components/schemas/CalendarSyncQueued'
         '400':
-          description: Bad request
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
-          description: Unauthenticated
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
-          description: Forbidden
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
-          description: Not found or not accessible
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '500':
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Service temporarily unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       parameters:
         - name: id
           in: path
@@ -5094,78 +5812,49 @@ paths:
           schema:
             type: string
             format: uuid
-        - name: Idempotency-Key
+        - name: Origin
           in: header
           required: true
           schema:
             type: string
-            minLength: 1
-            maxLength: 128
   /calendar/oauth/google/start:
     get:
       tags:
         - Calendar
       summary: Begin Google calendar OAuth flow
       operationId: get_calendar_oauth_google_start
-      description: PROPOSED — authenticated eligible user, validated state.
-      x-meetwise-status: PROPOSED
+      description: Starts read-only Calendar consent with one-time session-bound state and PKCE.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       responses:
         '302':
           description: Validated OAuth redirect
-        '400':
-          description: Bad request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
         '401':
-          description: Unauthenticated
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
-          description: Forbidden
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Not found or not accessible
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
-          description: Conflict
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '500':
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Service temporarily unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
   /calendar/oauth/google/callback:
@@ -5174,138 +5863,125 @@ paths:
         - Calendar
       summary: Handle validated Google OAuth callback
       operationId: get_calendar_oauth_google_callback
-      description: PROPOSED — state-bound authorization callback; do not accept arbitrary targets.
-      x-meetwise-status: PROPOSED
+      description: Consumes the same session’s one-time state and stores authorized Google consent. Redirects to the owned connections list.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       responses:
         '302':
           description: Validated OAuth redirect
         '400':
-          description: Bad request
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
-          description: Unauthenticated
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
-          description: Forbidden
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Not found or not accessible
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
-          description: Conflict
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '500':
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
-          description: Service temporarily unavailable
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-      security: []
+                $ref: '#/components/schemas/RuntimeHttpError'
+      security:
+        - cookieAccess: []
+      parameters:
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
   /meetings/{id}/calendar-binding:
     post:
       tags:
         - Calendar
       summary: Bind meeting to calendar event
       operationId: post_meetings__id__calendar_binding
-      description: PROPOSED — manager + account owner, schedule version consistency.
-      x-meetwise-status: PROPOSED
+      description: The current meeting manager binds a scheduled meeting to a verified timed event in their authorized primary Google Calendar.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       responses:
         '200':
-          description: Proposed result
+          description: Successful result
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationAccepted'
+                $ref: '#/components/schemas/CalendarBindingRecord'
         '400':
-          description: Bad request
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
-          description: Unauthenticated
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
-          description: Forbidden
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
-          description: Not found or not accessible
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
-          description: Conflict
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '500':
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
-          description: Service temporarily unavailable
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       parameters:
         - name: id
           in: path
@@ -5313,7 +5989,7 @@ paths:
           schema:
             type: string
             format: uuid
-        - name: If-Match
+        - name: Origin
           in: header
           required: true
           schema:
@@ -5329,68 +6005,46 @@ paths:
         - Calendar
       summary: Unlink calendar event
       operationId: delete_meetings__id__calendar_binding
-      description: PROPOSED — meeting admin/authorized operator.
-      x-meetwise-status: PROPOSED
+      description: The current meeting manager removes the calendar binding and preserves the current schedule.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       responses:
         '204':
           description: No content
         '400':
-          description: Bad request
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
-          description: Unauthenticated
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
-          description: Forbidden
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
-          description: Not found or not accessible
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '500':
+          description: Request denied or processing failed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Service temporarily unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       parameters:
         - name: id
           in: path
@@ -5398,7 +6052,7 @@ paths:
           schema:
             type: string
             format: uuid
-        - name: If-Match
+        - name: Origin
           in: header
           required: true
           schema:
@@ -5409,71 +6063,64 @@ paths:
         - Audit
       summary: List metadata-only audit events
       operationId: get_audit_events
-      description: PROPOSED — OWNER/MANAGER approved audit scope; redact sensitive payloads.
-      x-meetwise-status: PROPOSED
+      description: >-
+        OWNER/MANAGER-scoped redacted metadata-only operational audit feed across assignments,
+        transcript access, management transfers, cancellations, capture consent, and speaker
+        identity corrections. Never includes transcript text, item bodies, reasons, or secrets.
+        Responses use Cache-Control no-store.
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
       responses:
         '200':
-          description: Proposed result
+          description: Success
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AuditEventPage'
+                $ref: '#/components/schemas/RuntimeAuditEventPage'
         '400':
           description: Bad request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Not found or not accessible
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '412':
-          description: Version conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '422':
-          description: Invalid domain command
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '429':
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
-          description: Service temporarily unavailable
+          description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          schema:
+            type: string
+        - name: meetingId
+          in: query
+          schema:
+            type: string
+            format: uuid
   /audit-exports:
     post:
       tags:
@@ -7594,6 +8241,8 @@ components:
           type: boolean
     Execution:
       type: object
+      additionalProperties: false
+      required: [id, destination, status, version, externalId, externalUrl, retryAllowed]
       properties:
         id:
           type: string
@@ -7602,6 +8251,9 @@ components:
           type: string
         status:
           $ref: '#/components/schemas/ExecutionState'
+        version:
+          type: integer
+          minimum: 0
         externalId:
           type:
             - string
@@ -8019,6 +8671,7 @@ components:
         - status
         - title
         - body
+        - externalSpeakerOnly
         - evidence
       properties:
         id:
@@ -8040,6 +8693,8 @@ components:
           type: string
         body:
           type: string
+        externalSpeakerOnly:
+          type: boolean
         evidence:
           type: array
           items:
@@ -8048,12 +8703,545 @@ components:
             required:
               - segmentId
               - quote
+              - speaker
             properties:
               segmentId:
                 type: string
                 format: uuid
               quote:
                 type: string
+              speaker:
+                oneOf:
+                  - type: 'null'
+                  - $ref: '#/components/schemas/EvidenceSpeakerView'
+    EvidenceSpeakerView:
+      type: object
+      additionalProperties: false
+      required:
+        - mappingId
+        - speakerExternalId
+        - speakerLabel
+        - identityStatus
+        - resolutionMethod
+        - confidence
+        - speakerTrust
+        - participantId
+        - displayName
+        - userId
+      properties:
+        mappingId:
+          type: string
+          format: uuid
+        speakerExternalId:
+          type: string
+        speakerLabel:
+          type:
+            - string
+            - 'null'
+        identityStatus:
+          type: string
+          enum:
+            - UNRESOLVED
+            - SUGGESTED
+            - AMBIGUOUS
+            - VERIFIED
+        resolutionMethod:
+          type: string
+          enum:
+            - NONE
+            - PROVIDER_ID
+            - VERIFIED_EMAIL
+            - NAME_SUGGESTION
+            - HUMAN_VERIFIED
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+        speakerTrust:
+          type:
+            - string
+            - 'null'
+          enum:
+            - INTERNAL
+            - EXTERNAL
+            - null
+        participantId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        displayName:
+          type:
+            - string
+            - 'null'
+        userId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+    CreateMeetingParticipantRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - internal
+      properties:
+        internal:
+          type: boolean
+        userId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 200
+        email:
+          type:
+            - string
+            - 'null'
+          maxLength: 320
+        providerParticipantId:
+          type:
+            - string
+            - 'null'
+          maxLength: 256
+    MeetingParticipantView:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - meetingId
+        - internal
+        - userId
+        - displayName
+        - email
+        - providerParticipantId
+        - speakerTrust
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        meetingId:
+          type: string
+          format: uuid
+        internal:
+          type: boolean
+        userId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        displayName:
+          type: string
+        email:
+          type:
+            - string
+            - 'null'
+        providerParticipantId:
+          type:
+            - string
+            - 'null'
+        speakerTrust:
+          type: string
+          enum:
+            - INTERNAL
+            - EXTERNAL
+        createdAt:
+          type: string
+          format: date-time
+    MeetingParticipantList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MeetingParticipantView'
+        nextCursor:
+          type:
+            - string
+            - 'null'
+    SpeakerCorrectionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - action
+      properties:
+        action:
+          type: string
+          enum:
+            - VERIFY_PARTICIPANT
+            - MARK_UNRESOLVED
+        participantId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        reason:
+          type:
+            - string
+            - 'null'
+          maxLength: 256
+    SpeakerIdentityMappingView:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - meetingId
+        - speakerExternalId
+        - speakerLabel
+        - participantId
+        - participantDisplayName
+        - speakerTrust
+        - userId
+        - identityStatus
+        - resolutionMethod
+        - confidence
+        - evidence
+        - verifiedById
+        - verifiedAt
+        - version
+      properties:
+        id:
+          type: string
+          format: uuid
+        meetingId:
+          type: string
+          format: uuid
+        speakerExternalId:
+          type: string
+        speakerLabel:
+          type:
+            - string
+            - 'null'
+        participantId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        participantDisplayName:
+          type:
+            - string
+            - 'null'
+        speakerTrust:
+          type:
+            - string
+            - 'null'
+          enum:
+            - INTERNAL
+            - EXTERNAL
+            - null
+        userId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        identityStatus:
+          type: string
+          enum:
+            - UNRESOLVED
+            - SUGGESTED
+            - AMBIGUOUS
+            - VERIFIED
+        resolutionMethod:
+          type: string
+          enum:
+            - NONE
+            - PROVIDER_ID
+            - VERIFIED_EMAIL
+            - NAME_SUGGESTION
+            - HUMAN_VERIFIED
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+        evidence:
+          type: object
+          additionalProperties: true
+        verifiedById:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        verifiedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        version:
+          type: integer
+          minimum: 0
+    SpeakerIdentityMappingList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SpeakerIdentityMappingView'
+        nextCursor:
+          type:
+            - string
+            - 'null'
+    CaptureConsentRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - action
+      properties:
+        action:
+          type: string
+          enum:
+            - GRANT
+            - REVOKE
+        policyVersion:
+          type: string
+          minLength: 1
+          maxLength: 64
+        jurisdiction:
+          type: string
+          minLength: 1
+          maxLength: 64
+        disclosureMode:
+          type: string
+          enum:
+            - INVITE_AND_IN_MEETING_NOTICE
+            - EXPLICIT_HOST_AND_PARTICIPANT_NOTICE
+        reason:
+          type:
+            - string
+            - 'null'
+          minLength: 1
+          maxLength: 500
+    CaptureConsentView:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - meetingId
+        - scheduleVersion
+        - status
+        - policyVersion
+        - jurisdiction
+        - disclosureMode
+        - version
+        - attestedById
+        - attestedAt
+        - revokedById
+        - revokedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        meetingId:
+          type: string
+          format: uuid
+        scheduleVersion:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          enum:
+            - GRANTED
+            - REVOKED
+        policyVersion:
+          type: string
+        jurisdiction:
+          type: string
+        disclosureMode:
+          type: string
+        version:
+          type: integer
+          minimum: 0
+        attestedById:
+          type: string
+          format: uuid
+        attestedAt:
+          type: string
+          format: date-time
+        revokedById:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        revokedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+    CaptureStatusView:
+      type: object
+      additionalProperties: false
+      required:
+        - meetingId
+        - lifecycle
+        - scheduleVersion
+        - consent
+        - latestDispatch
+      properties:
+        meetingId:
+          type: string
+          format: uuid
+        lifecycle:
+          type: string
+          enum:
+            - DRAFT
+            - SCHEDULED
+            - IN_PROGRESS
+            - ENDED
+            - CANCELLED
+        scheduleVersion:
+          type: integer
+          minimum: 0
+        consent:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/CaptureConsentView'
+        latestDispatch:
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required:
+                - botSessionId
+                - scheduleVersion
+                - state
+                - observation
+                - claimedAt
+                - settledAt
+                - stopCommand
+                - reconciliation
+              properties:
+                botSessionId:
+                  type: string
+                  format: uuid
+                scheduleVersion:
+                  type: integer
+                state:
+                  type: string
+                  enum:
+                    - DISPATCHING
+                    - BOUND
+                    - UNKNOWN
+                observation:
+                  type:
+                    - string
+                    - 'null'
+                claimedAt:
+                  type: string
+                  format: date-time
+                settledAt:
+                  type:
+                    - string
+                    - 'null'
+                  format: date-time
+                stopCommand:
+                  oneOf:
+                    - type: 'null'
+                    - type: object
+                      additionalProperties: false
+                      required:
+                        - id
+                        - state
+                        - attemptCount
+                        - requestedAt
+                        - settledAt
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        state:
+                          type: string
+                          enum:
+                            - REQUESTED
+                            - STOPPED
+                            - FAILED
+                            - UNKNOWN
+                        attemptCount:
+                          type: integer
+                          minimum: 0
+                        requestedAt:
+                          type: string
+                          format: date-time
+                        settledAt:
+                          type:
+                            - string
+                            - 'null'
+                          format: date-time
+                reconciliation:
+                  oneOf:
+                    - type: 'null'
+                    - type: object
+                      additionalProperties: false
+                      required:
+                        - id
+                        - outcome
+                        - reconciledBy
+                        - reconciledAt
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        outcome:
+                          type: string
+                          enum:
+                            - CONFIRMED_BOUND
+                            - CONFIRMED_ABSENT
+                            - CONFIRMED_STOPPED
+                        reconciledBy:
+                          type: string
+                          enum:
+                            - WORKER
+                            - OPERATOR
+                        reconciledAt:
+                          type: string
+                          format: date-time
+    CaptureStopRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - reason
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 1000
+    CaptureStopResultView:
+      type: object
+      additionalProperties: false
+      required:
+        - meetingId
+        - botSessionId
+        - stopCommandId
+        - state
+        - partialTranscriptPreserved
+      properties:
+        meetingId:
+          type: string
+          format: uuid
+        botSessionId:
+          type: string
+          format: uuid
+        stopCommandId:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum:
+            - REQUESTED
+            - STOPPED
+            - FAILED
+            - UNKNOWN
+        partialTranscriptPreserved:
+          type: boolean
     RuntimeAnalysisItemPage:
       type: object
       additionalProperties: false
@@ -8182,27 +9370,183 @@ components:
             - 'null'
     DuplicateCandidatePage:
       type: object
+      additionalProperties: false
+      required:
+        - itemId
+        - itemVersion
+        - candidateCount
+        - candidates
+        - decision
+        - nextCursor
       properties:
-        items:
+        itemId:
+          type: string
+          format: uuid
+        itemVersion:
+          type: integer
+          minimum: 0
+        candidateCount:
+          type: integer
+          minimum: 0
+        candidates:
           type: array
           items:
             type: object
+            additionalProperties: false
+            required:
+              - id
+              - itemId
+              - itemVersion
+              - source
+              - candidateRef
+              - score
+              - computedAt
+              - safePreview
             properties:
-              candidateRef:
+              id:
                 type: string
-              title:
+                format: uuid
+              itemId:
                 type: string
+                format: uuid
+              itemVersion:
+                type: integer
+                minimum: 0
               source:
                 type: string
                 enum:
                   - INTERNAL
-                  - JIRA
-                  - GITHUB
+                  - EXTERNAL_JIRA
+                  - EXTERNAL_GITHUB
+              candidateRef:
+                type: string
+                maxLength: 512
               score:
                 type: number
-              url:
+                minimum: 0
+                maximum: 1
+              computedAt:
                 type: string
-                format: uri
+                format: date-time
+              safePreview:
+                type: string
+                maxLength: 240
+        decision:
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required:
+                - decisionId
+                - choice
+                - source
+                - candidateRef
+                - decidedAt
+              properties:
+                decisionId:
+                  type: string
+                  format: uuid
+                choice:
+                  type: string
+                  enum:
+                    - LINK_EXISTING
+                    - CREATE_NEW
+                    - KEEP_INTERNAL
+                source:
+                  type: string
+                  enum:
+                    - INTERNAL
+                    - EXTERNAL_JIRA
+                    - EXTERNAL_GITHUB
+                candidateRef:
+                  type:
+                    - string
+                    - 'null'
+                decidedAt:
+                  type: string
+                  format: date-time
+        nextCursor:
+          type:
+            - string
+            - 'null'
+    DuplicateDecisionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - choice
+      properties:
+        choice:
+          type: string
+          enum:
+            - LINK_EXISTING
+            - CREATE_NEW
+            - KEEP_INTERNAL
+        candidateRef:
+          type:
+            - string
+            - 'null'
+          maxLength: 512
+        source:
+          type:
+            - string
+            - 'null'
+          enum:
+            - INTERNAL
+            - EXTERNAL_JIRA
+            - EXTERNAL_GITHUB
+            - null
+        externalUrl:
+          type:
+            - string
+            - 'null'
+          maxLength: 2048
+        reason:
+          type:
+            - string
+            - 'null'
+          maxLength: 256
+    DuplicateDecisionResult:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - decisionId
+        - itemId
+        - itemVersion
+        - choice
+        - source
+        - candidateRef
+      properties:
+        kind:
+          type: string
+          enum:
+            - DECIDED
+            - REPLAYED
+        decisionId:
+          type: string
+          format: uuid
+        itemId:
+          type: string
+          format: uuid
+        itemVersion:
+          type: integer
+          minimum: 0
+        choice:
+          type: string
+          enum:
+            - LINK_EXISTING
+            - CREATE_NEW
+            - KEEP_INTERNAL
+        source:
+          type: string
+          enum:
+            - INTERNAL
+            - EXTERNAL_JIRA
+            - EXTERNAL_GITHUB
+        candidateRef:
+          type:
+            - string
+            - 'null'
     ApprovalResult:
       type: object
       properties:
@@ -8335,6 +9679,7 @@ components:
                 format: uuid
     ResetUnknownRequest:
       type: object
+      additionalProperties: false
       required:
         - resolution
         - reason
@@ -8352,6 +9697,7 @@ components:
         externalUrl:
           type: string
           format: uri
+          pattern: '^https://'
     GeneralAssignment:
       type: object
       required:
@@ -8579,6 +9925,24 @@ components:
             $ref: '#/components/schemas/CalendarConnectionRecord'
       required:
         - items
+    CalendarSyncQueued:
+      type: object
+      additionalProperties: false
+      required: [queued]
+      properties:
+        queued:
+          type: boolean
+          const: true
+    CalendarBindingRecord:
+      type: object
+      additionalProperties: false
+      required: [connectionId, eventId]
+      properties:
+        connectionId:
+          type: string
+          format: uuid
+        eventId:
+          type: string
     CalendarEventBindingRequest:
       type: object
       additionalProperties: false
@@ -9617,3 +10981,725 @@ components:
       description: >-
         Observed allowlisted settings projection only. Legacy retentionDays is configuration data, not
         authorization for automatic purge; approved retention policy remains separate.
+    TranscriptAccessGrantRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - userId
+      properties:
+        userId:
+          type: string
+          format: uuid
+        reason:
+          type:
+            - string
+            - 'null'
+          minLength: 1
+          maxLength: 256
+    TranscriptAccessDecision:
+      type: object
+      additionalProperties: false
+      required:
+        - operationId
+        - meetingId
+        - userId
+        - canReadTranscript
+        - status
+      properties:
+        operationId:
+          type: string
+          format: uuid
+        meetingId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        canReadTranscript:
+          type: boolean
+        status:
+          type: string
+          enum:
+            - GRANTED
+            - REVOKED
+    RuntimeDepartmentSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - kind
+        - status
+        - createdAt
+        - myRole
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+        status:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        myRole:
+          type:
+            - string
+            - 'null'
+    RuntimeDepartmentList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuntimeDepartmentSummary'
+    RuntimeMeetingPatchRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        visibility:
+          type: string
+          enum:
+            - PRIVATE
+            - DEPARTMENT
+            - COMPANY
+    RuntimeMeetingPatchResult:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - kind
+        - departmentId
+        - visibility
+        - title
+        - lifecycle
+        - version
+        - scheduleVersion
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+        departmentId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        visibility:
+          type: string
+          enum:
+            - PRIVATE
+            - DEPARTMENT
+            - COMPANY
+        title:
+          type: string
+        lifecycle:
+          type: string
+        version:
+          type: integer
+        scheduleVersion:
+          type: integer
+    RuntimeTranscriptSegment:
+      type: object
+      additionalProperties: false
+      required:
+        - segmentId
+        - ordinal
+        - startMs
+        - endMs
+        - text
+        - language
+        - speakerLabel
+        - speakerTrust
+        - identityStatus
+      properties:
+        segmentId:
+          type: string
+          format: uuid
+        ordinal:
+          type: integer
+          minimum: 0
+        startMs:
+          type: integer
+          minimum: 0
+        endMs:
+          type: integer
+          minimum: 0
+        text:
+          type: string
+        language:
+          type:
+            - string
+            - 'null'
+        speakerLabel:
+          type:
+            - string
+            - 'null'
+        speakerTrust:
+          type:
+            - string
+            - 'null'
+          enum:
+            - INTERNAL
+            - EXTERNAL
+            - null
+        identityStatus:
+          type:
+            - string
+            - 'null'
+          enum:
+            - VERIFIED
+            - SUGGESTED
+            - AMBIGUOUS
+            - UNRESOLVED
+            - null
+    RuntimeTranscriptPage:
+      type: object
+      additionalProperties: false
+      required:
+        - meetingId
+        - transcriptId
+        - revision
+        - state
+        - isPartial
+        - totalSegments
+        - items
+        - nextCursor
+      properties:
+        meetingId:
+          type: string
+          format: uuid
+        transcriptId:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          minimum: 1
+        state:
+          type: string
+          enum:
+            - COMPLETE
+            - PARTIAL
+        isPartial:
+          type: boolean
+        totalSegments:
+          type: integer
+          minimum: 0
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuntimeTranscriptSegment'
+        nextCursor:
+          type:
+            - string
+            - 'null'
+    RuntimeAnalysisTriggerRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        analysisOutputLanguage:
+          type: string
+          enum:
+            - ar
+            - en
+        sourceRunId:
+          type: string
+          format: uuid
+        expectedState:
+          type: string
+          enum:
+            - VALIDATED
+            - NEEDS_REVIEW
+            - FAILED
+        expectedVersion:
+          type: integer
+          minimum: 0
+    RuntimeAnalysisTriggerResult:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - runId
+        - meetingId
+        - analysisLanguage
+      properties:
+        kind:
+          type: string
+          enum:
+            - CREATED
+            - REPLAYED
+        runId:
+          type: string
+          format: uuid
+        meetingId:
+          type: string
+          format: uuid
+        analysisLanguage:
+          type: string
+          enum:
+            - ar
+            - en
+    RuntimeReviewEditRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedVersion
+        - title
+        - body
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 0
+        title:
+          type: string
+          minLength: 1
+        body:
+          type: string
+          minLength: 1
+    RuntimeReviewEditResult:
+      type: object
+      additionalProperties: false
+      required:
+        - itemId
+        - version
+        - revisionId
+      properties:
+        itemId:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 1
+        revisionId:
+          type: string
+          format: uuid
+    RuntimeItemApprovalRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedVersion
+        - choice
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 0
+        choice:
+          type: string
+          enum:
+            - KEEP_INTERNAL
+            - CREATE_NEW
+            - LINK_EXISTING
+        routeId:
+          type: string
+          format: uuid
+        source:
+          type: string
+          enum:
+            - INTERNAL
+            - EXTERNAL_JIRA
+            - EXTERNAL_GITHUB
+        candidateRef:
+          type: string
+        externalUrl:
+          type:
+            - string
+            - 'null'
+        reason:
+          type:
+            - string
+            - 'null'
+    RuntimeItemApprovalResult:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - approvalId
+        - snapshotId
+      properties:
+        kind:
+          type: string
+          enum:
+            - APPROVED
+            - REPLAYED
+        approvalId:
+          type: string
+          format: uuid
+        snapshotId:
+          type: string
+          format: uuid
+        executionId:
+          type: string
+          format: uuid
+        duplicateDecisionId:
+          type: string
+          format: uuid
+        externalReferenceId:
+          type: string
+          format: uuid
+    RuntimeReviewRejectionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedVersion
+        - reason
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 0
+        reason:
+          type: string
+          minLength: 1
+    RuntimeReviewRejectionResult:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - rejectionId
+      properties:
+        kind:
+          type: string
+          enum:
+            - REJECTED
+            - REPLAYED
+        rejectionId:
+          type: string
+          format: uuid
+    RuntimeBulkPreviewResult:
+      type: object
+      additionalProperties: false
+      required:
+        - token
+        - preview
+        - expiresAtMs
+      properties:
+        token:
+          type: string
+        preview:
+          type: object
+          additionalProperties: true
+        expiresAtMs:
+          type: integer
+          minimum: 0
+    RuntimeBulkConfirmRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - token
+        - acceptedIds
+        - confirmPartial
+      properties:
+        token:
+          type: string
+          maxLength: 100
+        acceptedIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        confirmPartial:
+          type: boolean
+    RuntimeBulkConfirmResult:
+      type: object
+      additionalProperties: false
+      required:
+        - requestId
+        - approvedItemIds
+        - alreadyApprovedItemIds
+        - excluded
+        - executionIds
+      properties:
+        requestId:
+          type: string
+        approvedItemIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        alreadyApprovedItemIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        excluded:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - id
+              - reason
+            properties:
+              id:
+                type: string
+                format: uuid
+              reason:
+                type: string
+                enum:
+                  - NOT_READY
+                  - DUPLICATE_PENDING
+                  - ALREADY_APPROVED
+        executionIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+    RuntimeMaskedIntegrationConnection:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - provider
+        - departmentId
+        - displayName
+        - baseUrl
+        - targetKey
+        - credentialConfigured
+        - status
+        - lastTestedAt
+        - lastTestStatus
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        provider:
+          type: string
+          enum:
+            - JIRA
+            - GITHUB
+            - VEXA
+            - GOOGLE_CALENDAR
+        departmentId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        displayName:
+          type: string
+        baseUrl:
+          type: string
+        targetKey:
+          type:
+            - string
+            - 'null'
+        credentialConfigured:
+          type: boolean
+        status:
+          type: string
+        lastTestedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        lastTestStatus:
+          type:
+            - string
+            - 'null'
+        createdAt:
+          type: string
+          format: date-time
+    RuntimeIntegrationPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuntimeMaskedIntegrationConnection'
+        nextCursor:
+          type:
+            - string
+            - 'null'
+    RuntimeIntegrationCreateRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - provider
+        - displayName
+        - baseUrl
+      properties:
+        provider:
+          type: string
+          enum:
+            - JIRA
+            - GITHUB
+            - VEXA
+            - GOOGLE_CALENDAR
+        departmentId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 120
+        baseUrl:
+          type: string
+          maxLength: 512
+        targetKey:
+          type:
+            - string
+            - 'null'
+          maxLength: 200
+        credentialAlias:
+          type:
+            - string
+            - 'null'
+          maxLength: 120
+    RuntimeIntegrationTestResult:
+      type: object
+      additionalProperties: false
+      required:
+        - connectionId
+        - provider
+        - status
+        - testedAt
+      properties:
+        connectionId:
+          type: string
+          format: uuid
+        provider:
+          type: string
+        status:
+          type: string
+          enum:
+            - CONFIGURED
+            - UNCONFIGURED_CREDENTIALS
+            - DISABLED
+        testedAt:
+          type: string
+          format: date-time
+    RuntimeUserDirectoryView:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - email
+        - name
+        - role
+        - isActive
+        - mustChangePassword
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+        role:
+          type: string
+          enum:
+            - OWNER
+            - MANAGER
+            - MEMBER
+        isActive:
+          type: boolean
+        mustChangePassword:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    RuntimeUserDirectoryPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuntimeUserDirectoryView'
+        nextCursor:
+          type:
+            - string
+            - 'null'
+    RuntimeUserPatchRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        isActive:
+          type: boolean
+        role:
+          type: string
+          enum:
+            - OWNER
+            - MANAGER
+            - MEMBER
+    RuntimeAuditEventView:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - category
+        - action
+        - meetingId
+        - actorId
+        - targetId
+        - recordedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        category:
+          type: string
+        action:
+          type: string
+        meetingId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        actorId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        targetId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        recordedAt:
+          type: string
+          format: date-time
+    RuntimeAuditEventPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuntimeAuditEventView'
+        nextCursor:
+          type:
+            - string
+            - 'null'

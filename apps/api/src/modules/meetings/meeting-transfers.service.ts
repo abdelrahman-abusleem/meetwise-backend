@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -17,6 +17,7 @@ import {
 import { ManagementTransferPolicy } from '../../../../../libs/meetings/src/domain/management-transfer.policy';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { ActorAuthorityService } from '../auth/services/actor-authority.service';
+import { applyMeetingTransfer } from './meeting-transfer-mutation';
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const digest = (value: string) =>
@@ -86,6 +87,18 @@ export class MeetingTransfersService {
         `
           )[0];
           if (!meeting) throw new NotFoundException();
+          const departmentStatus =
+            meeting.departmentId === null
+              ? null
+              : ((
+                  await tx.$queryRaw<{ status: string }[]>`
+                    SELECT status FROM departments
+                    WHERE id=${meeting.departmentId}::uuid
+                    FOR SHARE
+                  `
+                )[0]?.status ?? null);
+          if (meeting.departmentId !== null && departmentStatus === null)
+            throw new NotFoundException();
           const memberships =
             meeting.departmentId === null
               ? []
@@ -125,6 +138,10 @@ export class MeetingTransfersService {
           }
           if (meeting.version !== command.version)
             throw new PreconditionFailedException('Meeting version changed');
+          if (meeting.departmentId !== null && departmentStatus !== 'ACTIVE')
+            throw new ConflictException(
+              'Cannot transfer meeting while department is not active',
+            );
           // Never acquire an unanticipated user FK lock after the meeting lock.
           if (meeting.meetingAdminId !== observed?.meetingAdminId)
             throw new ConflictException(
@@ -169,76 +186,37 @@ export class MeetingTransfersService {
               );
             throw new ConflictException('Meeting cannot be transferred');
           }
-          const existing = (
-            await tx.$queryRaw<{ role: string }[]>`
-          SELECT role FROM meeting_access WHERE meeting_id=${meetingId}::uuid AND user_id=${command.targetId}::uuid FOR UPDATE
-        `
-          )[0];
-          // A single-role schema cannot silently replace review/approval authority.
-          if (
-            existing &&
-            existing.role !== 'MEETING_ADMIN' &&
-            existing.role !== 'VIEWER'
-          )
-            throw new ConflictException(
-              'Revoke the target existing meeting role before transfer',
-            );
-          await tx.$executeRaw`
-          INSERT INTO meeting_access(meeting_id,user_id,role) VALUES(${meetingId}::uuid,${command.targetId}::uuid,'MEETING_ADMIN')
-          ON CONFLICT (meeting_id,user_id) DO NOTHING
-        `;
-          if (existing?.role === 'VIEWER') {
-            await tx.$executeRaw`UPDATE meeting_access SET role='MEETING_ADMIN'
-              WHERE meeting_id=${meetingId}::uuid AND user_id=${command.targetId}::uuid AND role='VIEWER'`;
-          }
-          const changed = await tx.$executeRaw`
-          UPDATE meetings SET meeting_admin_id=${command.targetId}::uuid,version=version+1
-          WHERE id=${meetingId}::uuid AND version=${command.version}
-        `;
-          if (changed !== 1)
-            throw new PreconditionFailedException('Meeting version changed');
-          // Preserve an independently granted transcript permission without keeping
-          // the former administrator's management/review/approval authority.
-          await tx.$executeRaw`
-          UPDATE meeting_access SET role='VIEWER' WHERE meeting_id=${meetingId}::uuid
-            AND user_id=${meeting.meetingAdminId}::uuid AND role='MEETING_ADMIN' AND can_read_transcript=true
-        `;
-          await tx.$executeRaw`
-          DELETE FROM meeting_access WHERE meeting_id=${meetingId}::uuid
-            AND user_id=${meeting.meetingAdminId}::uuid AND role='MEETING_ADMIN' AND can_read_transcript=false
-        `;
-          const id = randomUUID();
-          const response = {
-            id,
+          const response = await applyMeetingTransfer(tx, {
             meetingId,
-            meetingAdminId: command.targetId,
-            version: meeting.version + 1,
-          };
-          await tx.$executeRaw`
-          INSERT INTO meeting_management_transfers(id,meeting_id,actor_id,old_admin_id,new_admin_id,reason,consumed_version,key_hash,payload_hash,response)
-          VALUES(${id}::uuid,${meetingId}::uuid,${actor.id}::uuid,${meeting.meetingAdminId}::uuid,${command.targetId}::uuid,
-            ${command.reason},${meeting.version},${keyHash},${payloadHash},${JSON.stringify(response)}::jsonb)
-        `;
-          await tx.$executeRaw`
-          INSERT INTO outbox_events(id,type,aggregate_id,aggregate_version,payload)
-          VALUES(${randomUUID()}::uuid,'meeting.manager_transferred.v1',${meetingId}::uuid,${response.version},
-            ${JSON.stringify({ meetingId, transferId: id })}::jsonb)
-        `;
-          for (const recipientId of [
-            meeting.meetingAdminId,
-            command.targetId,
-          ]) {
-            await tx.$executeRaw`
-            INSERT INTO notifications(id,recipient_user_id,kind,resource_id,body_safe,state,created_at)
-            VALUES(${randomUUID()},${recipientId}::uuid,'meeting.manager_transferred.v1',${meetingId},'Meeting management changed','UNREAD',CURRENT_TIMESTAMP)
-          `;
-          }
+            actorId: actor.id,
+            oldMeetingAdminId: meeting.meetingAdminId,
+            newMeetingAdminId: command.targetId,
+            expectedVersion: command.version,
+            reason: command.reason,
+            keyHash,
+            payloadHash,
+          });
           await this.assertSession(tx, actor);
           return response;
         },
         { timeout: 10000, maxWait: 5000 },
       );
     } catch (error) {
+      const errObj =
+        error && typeof error === 'object'
+          ? (error as Record<string, unknown>)
+          : null;
+      const errMeta = errObj?.meta as Record<string, unknown> | undefined;
+      const errCause = errMeta?.driverAdapterError as
+        { cause?: { originalCode?: unknown } } | undefined;
+      if (
+        (error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2002') ||
+        errObj?.code === '23505' ||
+        errMeta?.code === '23505' ||
+        errCause?.cause?.originalCode === '23505'
+      )
+        throw new ConflictException('Idempotency key conflict');
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
         [

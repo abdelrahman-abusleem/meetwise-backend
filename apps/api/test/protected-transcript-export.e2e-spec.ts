@@ -51,6 +51,7 @@ import { ReviewRejectionEnvelope } from '../../../libs/meetings/src/infrastructu
 import { ReviewRevisionEnvelope } from '../../../libs/meetings/src/infrastructure/analysis/review-revision-envelope';
 import { ProtectedExecutionAdmission } from '../../../libs/external-actions/src/infrastructure/protected-execution-admission';
 import { BoundIssueProviderRegistry } from '../../../libs/external-actions/src/infrastructure/bound-issue-provider';
+import { PostgresExternalExecutionStore } from '../../../libs/external-actions/src/infrastructure/postgres-external-execution.store';
 import {
   EXTERNAL_EXECUTION_JOB,
   EXTERNAL_EXECUTION_QUEUE,
@@ -59,9 +60,11 @@ import {
 import { PostgresTranscriptExportSnapshot } from '../../../libs/meetings/src/infrastructure/export/postgres-transcript-export-snapshot';
 import { composeGeminiAnalysisRuntime } from '../../../libs/meetings/src/infrastructure/analysis/compose-gemini-analysis-runtime';
 import { ApiModule } from '../src/api.module';
+import { GlobalExceptionFilter } from '../src/filters/global-exception.filter';
 import { PasswordHasherService } from '../src/modules/auth/services/password-hasher.service';
 import { TranscriptWorkerModule } from '../../worker/src/transcript-worker.module';
 import { Phase7RuntimeModule } from '../../worker/src/phase7-runtime.module';
+import { verifyExecutionHttpRecovery } from './execution-http-recovery';
 
 function sqlClient(db: Pool | PoolClient): ExportDownloadSqlClient {
   const query = (strings: TemplateStringsArray, values: readonly unknown[]) =>
@@ -152,11 +155,18 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           prefix,
         });
         await Promise.all([queue.waitUntilReady(), events.waitUntilReady()]);
+        const issueQueue = new Queue<unknown>(EXTERNAL_EXECUTION_QUEUE, {
+          connection,
+          prefix,
+        });
+        executionQueue = issueQueue;
         const userId = randomUUID();
         const approverId = randomUUID();
         const approverEmail = approverId + '@example.invalid';
         const reviewerId = randomUUID();
         const reviewerEmail = reviewerId + '@example.invalid';
+        const operatorId = randomUUID();
+        const operatorEmail = operatorId + '@example.invalid';
         const routeId = randomUUID();
         const connectionId = randomUUID();
         const departmentId = randomUUID();
@@ -212,9 +222,11 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           await tx.$executeRaw`INSERT INTO meetings(id,kind,department_id,visibility,title,created_by_id,meeting_admin_id,lifecycle) VALUES(${meetingId}::uuid,'TECH',${departmentId}::uuid,'PRIVATE','Synthetic meeting',${userId}::uuid,${userId}::uuid,'IN_PROGRESS')`;
           await tx.$executeRaw`INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES(${meetingId}::uuid,${userId}::uuid,'MEETING_ADMIN',true)`;
           await tx.$executeRaw`INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES(${approverId}::uuid,${approverEmail},'Synthetic approver','MEMBER','unusable',clock_timestamp())`;
-          await tx.$executeRaw`INSERT INTO department_memberships(id,department_id,user_id,role) VALUES(${randomUUID()}::uuid,${departmentId}::uuid,${approverId}::uuid,'MEMBER')`;
+          await tx.$executeRaw`INSERT INTO department_memberships(id,department_id,user_id,role,can_approve_meetings) VALUES(${randomUUID()}::uuid,${departmentId}::uuid,${approverId}::uuid,'MEMBER',true)`;
           await tx.$executeRaw`INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES(${meetingId}::uuid,${approverId}::uuid,'APPROVER',true)`;
           await tx.$executeRaw`INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES(${reviewerId}::uuid,${reviewerEmail},'Synthetic reviewer','MEMBER','unusable',clock_timestamp())`;
+          await tx.$executeRaw`INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES(${operatorId}::uuid,${operatorEmail},'Synthetic operator','MEMBER','unusable',clock_timestamp())`;
+          await tx.$executeRaw`INSERT INTO department_memberships(id,department_id,user_id,role) VALUES(${randomUUID()}::uuid,${departmentId}::uuid,${operatorId}::uuid,'ADMIN')`;
           await tx.$executeRaw`INSERT INTO department_memberships(id,department_id,user_id,role) VALUES(${randomUUID()}::uuid,${departmentId}::uuid,${reviewerId}::uuid,'MEMBER')`;
           await tx.$executeRaw`INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES(${meetingId}::uuid,${reviewerId}::uuid,'REVIEWER',true)`;
           await tx.$executeRaw`INSERT INTO external_execution_routes(id,department_id,connection_id,destination,target_key,enabled) VALUES(${routeId}::uuid,${departmentId}::uuid,${connectionId}::uuid,'github','fixture/repo',true)`;
@@ -506,6 +518,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         app = module.createNestApplication({ rawBody: true });
         app.useLogger(false);
         app.use(cookieParser());
+        app.useGlobalFilters(new GlobalExceptionFilter());
         await app.init();
         const server = app.getHttpServer() as Server;
         const webhookUrl = '/webhooks/vexa/' + vexaConnectionId;
@@ -585,6 +598,10 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           hash,
           reviewerId,
         ]);
+        await pool.query('UPDATE users SET password_hash=$1 WHERE id=$2', [
+          hash,
+          operatorId,
+        ]);
         const origin = 'http://127.0.0.1:1';
         const login = await request(server)
           .post('/auth/login')
@@ -651,11 +668,6 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           modelQueue.waitUntilReady(),
           modelEvents.waitUntilReady(),
         ]);
-        const issueQueue = new Queue<unknown>(EXTERNAL_EXECUTION_QUEUE, {
-          connection,
-          prefix,
-        });
-        executionQueue = issueQueue;
         const issueEvents = new QueueEvents(EXTERNAL_EXECUTION_QUEUE, {
           connection,
           prefix,
@@ -665,6 +677,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           issueQueue.waitUntilReady(),
           issueEvents.waitUntilReady(),
         ]);
+        const issueDispatch = { pageSize: 20, intervalMs: 60000 };
         let executionAllowed = false;
         let issueCalls = 0;
         const providers = new BoundIssueProviderRegistry(
@@ -702,6 +715,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
             expect(body.body).toMatch(
               /^synthetic protected transcript\n\nmeetwise-execution:[a-f0-9]{64}$/,
             );
+            if (issueCalls === 1)
+              return Promise.reject(new Error('Synthetic ambiguous timeout'));
             return Promise.resolve(
               new Response(
                 JSON.stringify({
@@ -882,7 +897,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
                   providers,
                   leaseSeconds: 60,
                   maxAttempts: 3,
-                  dispatch: { pageSize: 20, intervalMs: 60000 },
+                  dispatch: issueDispatch,
                 }),
               },
               protectedExport: {
@@ -1097,7 +1112,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           status: 'PENDING',
           title: marker,
           body: marker,
-          evidence: [{ segmentId, quote: marker }],
+          externalSpeakerOnly: false,
+          evidence: [{ segmentId, quote: marker, speaker: null }],
         });
         const approval = { choice: 'KEEP_INTERNAL', expectedVersion: 0 };
         await approve({ ...approval, actorId: userId }).expect(400);
@@ -1243,18 +1259,49 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
         );
         if (!issueJob) throw new Error('External execution wake-up missing');
         expect(issueJob.data).toEqual({ executionId });
-        await issueJob.waitUntilFinished(issueEvents, 5000);
+        await expect(
+          issueJob.waitUntilFinished(issueEvents, 5000),
+        ).rejects.toThrow('execution-job-reconciliation_required');
         expect(issueCalls).toBe(1);
-        expect(
-          (
-            await pool.query(
-              'SELECT status,attempt_count,external_id FROM executions WHERE id=$1',
-              [executionId],
-            )
-          ).rows,
-        ).toEqual([
-          { status: 'SUCCEEDED', attempt_count: 1, external_id: '42' },
-        ]);
+        const operatorLogin = await request(server)
+          .post('/auth/login')
+          .set('Origin', origin)
+          .send({ email: operatorEmail, password })
+          .expect(200);
+        const operatorValues: unknown = operatorLogin.headers['set-cookie'];
+        if (
+          !Array.isArray(operatorValues) ||
+          !operatorValues.every((value) => typeof value === 'string')
+        )
+          throw new Error('Synthetic operator cookies unavailable');
+        const executionDispatcher = worker.get(ExternalExecutionDispatcher);
+        const executionStore = worker.get(PostgresExternalExecutionStore);
+        await verifyExecutionHttpRecovery({
+          server,
+          pool,
+          queue: issueQueue,
+          events: issueEvents,
+          executionId,
+          meetingId,
+          approverId,
+          operatorId,
+          origin,
+          dispatch: () => executionDispatcher.runOnce(),
+          restartDispatch: () =>
+            new ExternalExecutionDispatcher(
+              runner,
+              executionStore,
+              issueQueue,
+              issueDispatch,
+              () => undefined,
+            ).runOnce(),
+          approverCookies,
+          reviewerCookies,
+          operatorCookies: operatorValues.map(
+            (value: string) => value.split(';')[0],
+          ),
+        });
+        expect(issueCalls).toBe(2);
         await issueJob.remove();
         const duplicateJob = await issueQueue.add(
           EXTERNAL_EXECUTION_JOB,
@@ -1262,7 +1309,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           { jobId: 'execution-create-' + executionId },
         );
         await duplicateJob.waitUntilFinished(issueEvents, 5000);
-        expect(issueCalls).toBe(1);
+        expect(issueCalls).toBe(2);
         executionAllowed = false;
 
         const bulkUrl =
@@ -1377,7 +1424,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
             )
           ).rows,
         ).toHaveLength(0);
-        expect(issueCalls).toBe(1);
+        expect(issueCalls).toBe(2);
         reviewAllowed = false;
         await bulkPreview().expect(404);
         await confirmBulk(ready.token, bulkKey, bulkIds, true).expect(404);

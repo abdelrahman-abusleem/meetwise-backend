@@ -22,10 +22,20 @@ import {
 
 const digest = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const mixedQuote = 'هنصلح OAuth refreshToken في MeetWise؛ keep HTTP 409.';
+const legacyPrompt = 'root-prompt-v1';
+const mixedPrompt = `${legacyPrompt}-mixed-v1`;
 describe('production API and worker analysis composition (synthetic provider, owned PostgreSQL/Redis)', () => {
-  it(
-    'processes durable chunks and exposes every review batch through protected HTTP routes',
-    async () => {
+  it.each([
+    { promptVersion: mixedPrompt, analysisLanguage: 'ar' },
+    { promptVersion: legacyPrompt, analysisLanguage: 'en' },
+  ])(
+    'processes protected review batches for a run pinned to $promptVersion',
+    async ({ promptVersion, analysisLanguage }) => {
+      const mixed = promptVersion === mixedPrompt;
+      const outputBody = mixed
+        ? 'إصلاح OAuth refreshToken مع الحفاظ على HTTP 409.'
+        : 'Fix OAuth refreshToken and preserve HTTP 409.';
       const isolated = await createIsolatedSessionDatabase();
       const root = await mkdtemp(join(tmpdir(), 'mw-root-chunk-'));
       if (
@@ -49,6 +59,7 @@ describe('production API and worker analysis composition (synthetic provider, ow
       const password = 'Synthetic-root-runtime-password-781!',
         origin = 'http://127.0.0.1:1';
       let generations = 0;
+      const seenSources = new Set<string>();
       const transport = jest
         .spyOn(globalThis, 'fetch')
         .mockImplementation((url, init) => {
@@ -70,13 +81,24 @@ describe('production API and worker analysis composition (synthetic provider, ow
           )
             throw new Error('Unexpected synthetic provider request');
           const body: unknown = JSON.parse(init.body);
-          const content = body as { contents: { parts: { text: string }[] }[] };
+          const content = body as {
+            contents: { parts: { text: string }[] }[];
+            systemInstruction: { parts: { text: string }[] };
+          };
+          const system = content.systemInstruction.parts[0].text;
           const source: unknown = JSON.parse(content.contents[0].parts[0].text);
           const segments = (
             source as { segments: { segmentId: string; text: string }[] }
           ).segments;
           const segment = segments.at(-1);
           if (!segment) throw new Error('Missing synthetic provider source');
+          expect(system).toContain(
+            `Write title and body in language: ${analysisLanguage}.`,
+          );
+          expect(system.includes('Egyptian Arabic')).toBe(mixed);
+          expect(system).not.toContain(mixedQuote);
+          const translated = mixed && generations === 0;
+          if (!translated) seenSources.add(segment.text);
           generations++;
           return Promise.resolve(
             new Response(
@@ -94,12 +116,16 @@ describe('production API and worker analysis composition (synthetic provider, ow
                           text: JSON.stringify({
                             items: Array.from({ length: 6 }, (_, index) => ({
                               kind: 'DECISION',
-                              title: `Synthetic decision ${generations}/${index}`,
-                              body: 'Grounded synthetic decision',
+                              title: mixed
+                                ? `قرار OAuth ${generations}/${index}`
+                                : `OAuth decision ${generations}/${index}`,
+                              body: outputBody,
                               evidence: [
                                 {
                                   segmentId: segment.segmentId,
-                                  quote: segment.text.slice(0, 16),
+                                  quote: translated
+                                    ? 'Translated quote absent from the source.'
+                                    : segment.text,
                                 },
                               ],
                             })),
@@ -131,7 +157,7 @@ describe('production API and worker analysis composition (synthetic provider, ow
               apiKey: 'synthetic-not-a-live-key',
               modelId: 'gemini-fixture',
               templateVersion: 'root-template-v1',
-              promptVersion: 'root-prompt-v1',
+              promptVersion: mixedPrompt,
               schemaVersion: 'root-schema-v1',
               allowedKinds: ['DECISION'],
               maxItems: 10,
@@ -140,7 +166,7 @@ describe('production API and worker analysis composition (synthetic provider, ow
               maxRequestBytes: 16384,
               maxResponseBytes: 32768,
               timeoutMs: 1000,
-              analysisLanguage: 'ar',
+              analysisLanguage,
               maxTextBytes: 4096,
               chunking: {
                 maxInputTokens: 1000,
@@ -218,7 +244,7 @@ describe('production API and worker analysis composition (synthetic provider, ow
         const source = [
           {
             id: randomUUID(),
-            text: 'Original English technicalTerm evidence. '.repeat(2),
+            text: mixedQuote,
           },
           {
             id: randomUUID(),
@@ -288,7 +314,7 @@ describe('production API and worker analysis composition (synthetic provider, ow
             await tx.$executeRaw`INSERT INTO transcript_revision_segments(transcript_id,meeting_id,segment_id,ordinal)
           VALUES(${transcript}::uuid,${meeting}::uuid,${segment.id}::uuid,${ordinal})`;
           await tx.$executeRaw`INSERT INTO analysis_runs(id,meeting_id,transcript_id,transcript_revision,transcript_snapshot_hash,input_fingerprint,template_version,prompt_version,schema_version,model_id,analysis_language)
-          VALUES(${run}::uuid,${meeting}::uuid,${transcript}::uuid,1,${snapshotHash},${digest(['root', run])},'root-template-v1','root-prompt-v1','root-schema-v1','gemini-fixture','ar')`;
+          VALUES(${run}::uuid,${meeting}::uuid,${transcript}::uuid,1,${snapshotHash},${digest(['root', run])},'root-template-v1',${promptVersion},'root-schema-v1','gemini-fixture',${analysisLanguage})`;
           await tx.$executeRaw`INSERT INTO outbox_events(id,type,aggregate_type,aggregate_id,aggregate_version,payload)
           VALUES(${randomUUID()}::uuid,'analysis.requested.v1','AnalysisRun',${run}::uuid,0,${JSON.stringify({ runId: run })}::jsonb)`;
         });
@@ -339,7 +365,10 @@ describe('production API and worker analysis composition (synthetic provider, ow
           await new Promise((resolve) => setTimeout(resolve, 50));
         }
         expect(state).toBe('VALIDATED');
-        expect(generations).toBe(2);
+        expect(generations).toBe(mixed ? 3 : 2);
+        expect(seenSources).toEqual(
+          new Set(source.map((segment) => segment.text)),
+        );
         const status = await request(server)
           .get('/analysis-runs/' + run)
           .set('Cookie', cookies)
@@ -349,8 +378,8 @@ describe('production API and worker analysis composition (synthetic provider, ow
           completeChunks: 2,
           partialChunks: 0,
           reviewBatchCount: 1,
-          inputTokens: 200,
-          outputTokens: 40,
+          inputTokens: mixed ? 300 : 200,
+          outputTokens: mixed ? 60 : 40,
           costEstimate: null,
         });
         const ids: string[] = [];
@@ -373,14 +402,28 @@ describe('production API and worker analysis composition (synthetic provider, ow
         } while (cursor);
         expect(ids).toHaveLength(12);
         expect(new Set(ids).size).toBe(12);
-        const item = await request(server)
-          .get('/analysis-items/' + ids[0])
-          .set('Cookie', cookies)
-          .expect(200);
-        expect(item.body as unknown).toMatchObject({
-          status: 'PENDING',
-          body: 'Grounded synthetic decision',
-        });
+        const quotes = new Set<string>();
+        for (const id of ids) {
+          const item = await request(server)
+            .get('/analysis-items/' + id)
+            .set('Cookie', cookies)
+            .expect(200);
+          expect(item.body as unknown).toMatchObject({
+            status: 'PENDING',
+            body: outputBody,
+          });
+          const { evidence } = item.body as {
+            evidence: { segmentId: string; quote: string }[];
+          };
+          expect(evidence).toHaveLength(1);
+          for (const { segmentId, quote } of evidence) {
+            expect(quote).toBe(
+              source.find((segment) => segment.id === segmentId)?.text,
+            );
+            quotes.add(quote);
+          }
+        }
+        expect(quotes).toEqual(new Set(source.map((segment) => segment.text)));
         await request(server)
           .post(
             '/meetings/' + meeting + '/analysis/items/' + ids[0] + '/approve',

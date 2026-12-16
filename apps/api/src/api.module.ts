@@ -18,6 +18,7 @@ import { RedisModule } from '@meetwise/infrastructure/redis';
 
 import { ApiController } from './api.controller';
 import { ApiService } from './api.service';
+import { CalendarModule } from './modules/calendar/calendar.module';
 import { HttpLoggingMiddleware } from './middleware/http-logging.middleware';
 import { SystemQueueService } from './services/system-queue.service';
 import { SystemSettingsModule } from './modules/system-settings/system-settings.module';
@@ -27,6 +28,7 @@ import { DepartmentMembershipsModule } from './modules/departments/department-me
 import { MeetingsModule } from './modules/meetings/meetings.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { ExecutionsModule } from './modules/executions/executions.module';
+import { IntegrationsModule } from './modules/integrations/integrations.module';
 import {
   ProtectedTranscriptExportsModule,
   type ProtectedTranscriptHttpConfig,
@@ -57,6 +59,7 @@ import { buildApiPhase7Bindings } from './phase7/api-phase7.composition';
     MeetingsModule,
     NotificationsModule,
     ExecutionsModule,
+    IntegrationsModule,
   ],
   controllers: [ApiController],
   providers: [ApiService, SystemQueueService],
@@ -88,21 +91,45 @@ export class ApiModule implements NestModule {
       imports: [DatabaseModule],
       inject: [PrismaService],
     };
+    const bindingsCache = new WeakMap<
+      PrismaService,
+      ReturnType<typeof buildApiPhase7Bindings>
+    >();
+    const getBindings = (prisma: PrismaService) => {
+      let cached = bindingsCache.get(prisma);
+      if (!cached) {
+        cached = buildApiPhase7Bindings(config, createPrismaSqlRunner(prisma));
+        bindingsCache.set(prisma, cached);
+      }
+      return cached;
+    };
     return {
       module: ApiModule,
       imports: [
+        ...(config.secrets.googleCalendar
+          ? [CalendarModule.register(config.secrets.googleCalendar)]
+          : []),
         ProtectedTranscriptExportsModule.registerAsync({
           ...database,
-          useFactory: (prisma: PrismaService) =>
-            buildApiPhase7Bindings(config, createPrismaSqlRunner(prisma))
-              .exports,
+          useFactory: (prisma: PrismaService) => getBindings(prisma).exports,
         }),
         ProtectedAnalysisReviewModule.registerAsync({
           ...database,
-          useFactory: (prisma: PrismaService) =>
-            buildApiPhase7Bindings(config, createPrismaSqlRunner(prisma))
-              .review,
+          useFactory: (prisma: PrismaService) => getBindings(prisma).review,
         }),
+        ...(config.secrets.vexa
+          ? [
+              VexaCompletionWebhooksModule.registerAsync({
+                ...database,
+                useFactory: (prisma: PrismaService) => {
+                  const bindings = getBindings(prisma).vexa;
+                  if (!bindings)
+                    throw new Error('phase7-vexa-webhook-bindings-missing');
+                  return bindings;
+                },
+              }),
+            ]
+          : []),
       ],
     };
   }

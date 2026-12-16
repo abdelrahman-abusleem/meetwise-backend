@@ -36,6 +36,7 @@ interface MeetingFacts {
   departmentId: string | null;
   visibility: string;
   meetingAdminId: string;
+  lifecycle: string;
 }
 
 /**
@@ -107,11 +108,23 @@ export class MeetingAssignmentsService {
           const meeting = (
             await tx.$queryRaw<MeetingFacts[]>`
               SELECT id,kind,department_id AS "departmentId",visibility,
-                meeting_admin_id AS "meetingAdminId"
+                meeting_admin_id AS "meetingAdminId",lifecycle
               FROM meetings WHERE id=${meetingId}::uuid FOR UPDATE
             `
           )[0];
           if (!meeting) throw new NotFoundException();
+          const departmentStatus =
+            meeting.departmentId === null
+              ? null
+              : ((
+                  await tx.$queryRaw<{ status: string }[]>`
+                    SELECT status FROM departments
+                    WHERE id=${meeting.departmentId}::uuid
+                    FOR SHARE
+                  `
+                )[0]?.status ?? null);
+          if (meeting.departmentId !== null && departmentStatus === null)
+            throw new NotFoundException();
           const membership =
             meeting.departmentId === null
               ? null
@@ -173,6 +186,15 @@ export class MeetingAssignmentsService {
               revokeKey,
             );
           }
+
+          if (meeting.lifecycle === 'CANCELLED')
+            throw new ConflictException(
+              'Cannot assign roles on a cancelled meeting',
+            );
+          if (meeting.departmentId !== null && departmentStatus !== 'ACTIVE')
+            throw new ConflictException(
+              'Cannot assign roles while department is not active',
+            );
 
           const target = (
             await tx.$queryRaw<

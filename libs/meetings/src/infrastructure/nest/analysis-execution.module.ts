@@ -64,10 +64,18 @@ export class AnalysisExecutionRedrive {
     )
       throw new Error('analysis-redrive-state-corrupt');
     try {
-      const job = await this.queue.getJob(jobId(runId));
+      const candidateIds = [jobId(runId), jobId(runId, 0)];
+      let job: Awaited<ReturnType<Queue<unknown>['getJob']>> = undefined;
+      for (const candidateId of candidateIds) {
+        const found = await this.queue.getJob(candidateId);
+        if (found && found.id === candidateId) {
+          job = found;
+          break;
+        }
+      }
       if (
         !job ||
-        job.id !== jobId(runId) ||
+        !candidateIds.includes(job.id ?? '') ||
         job.name !== ANALYSIS_EXECUTION_JOB ||
         !['analysis-runtime-unavailable', 'analysis-job-deferred'].includes(
           job.failedReason,
