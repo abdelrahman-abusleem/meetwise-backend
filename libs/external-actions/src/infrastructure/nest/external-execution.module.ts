@@ -49,6 +49,7 @@ export interface ExternalExecutionWorkerBindings {
 export class ExternalExecutionDispatcher {
   private cursor: string | null = null;
   private expiryCursor: string | null = null;
+  private retryCursor: string | null = null;
   private reconcileCursor: string | null = null;
   private timer: ReturnType<typeof setInterval> | undefined;
   private inFlight: Promise<number> | undefined;
@@ -69,6 +70,7 @@ export class ExternalExecutionDispatcher {
       ExternalExecutionRuntime,
       'reconcileUnknown'
     >,
+    private readonly retryAttemptLimit: number = 2147483647,
   ) {
     if (
       typeof runner?.$queryRaw !== 'function' ||
@@ -82,6 +84,8 @@ export class ExternalExecutionDispatcher {
       config.intervalMs < 1 ||
       config.intervalMs > 2147483647 ||
       typeof report !== 'function' ||
+      !Number.isSafeInteger(retryAttemptLimit) ||
+      retryAttemptLimit < 1 ||
       (config.reconcileUnknown !== undefined &&
         typeof config.reconcileUnknown !== 'boolean') ||
       (config.reconcileUnknown === true &&
@@ -145,8 +149,50 @@ export class ExternalExecutionDispatcher {
       );
     this.cursor =
       pending.length === this.config.pageSize ? (pending.at(-1) ?? null) : null;
+    const retried = await this.dispatchRetries();
     if (this.config.reconcileUnknown === true) await this.reconcilePage();
-    return pending.length;
+    return pending.length + retried;
+  }
+
+  private async dispatchRetries(): Promise<number> {
+    const rows = await this.runner.$queryRaw`
+      SELECT e.id,e.attempt_count AS "attemptCount"
+      FROM executions e
+      WHERE e.status='RETRYABLE_FAILED' AND e.attempt_count<${this.retryAttemptLimit}
+        AND (${this.retryCursor}::uuid IS NULL OR e.id>${this.retryCursor}::uuid)
+        AND EXISTS (SELECT 1 FROM dispatchable_execution_retries r WHERE r.execution_id=e.id)
+      ORDER BY e.id LIMIT ${this.config.pageSize}::integer
+    `;
+    const ids = this.ids(rows);
+    for (const row of rows) {
+      if (typeof row !== 'object' || row === null)
+        throw new Error('execution-retry-dispatch-row-invalid');
+      const id = Object.getOwnPropertyDescriptor(row, 'id')?.value as unknown;
+      const attemptCount = Object.getOwnPropertyDescriptor(row, 'attemptCount')
+        ?.value as unknown;
+      if (
+        typeof id !== 'string' ||
+        typeof attemptCount !== 'number' ||
+        !Number.isSafeInteger(attemptCount) ||
+        attemptCount < 1
+      )
+        throw new Error('execution-retry-dispatch-row-invalid');
+      await this.queue.add(
+        EXTERNAL_EXECUTION_RETRY_JOB,
+        { executionId: id, expectedAttemptCount: attemptCount },
+        {
+          jobId: retryJobId(id, attemptCount),
+          attempts: 1,
+          removeOnComplete: false,
+          // Pre-claim infrastructure failures can be dispatched again. A
+          // claimed attempt changes the ordinal even if its worker crashes.
+          removeOnFail: true,
+        },
+      );
+    }
+    this.retryCursor =
+      ids.length === this.config.pageSize ? (ids.at(-1) ?? null) : null;
+    return ids.length;
   }
 
   private async reconcilePage(): Promise<void> {
@@ -338,6 +384,7 @@ export class ExternalExecutionModule {
               config.dispatch,
               () => logger.error('External execution dispatch unavailable'),
               runtime,
+              config.maxAttempts,
             );
           },
         },

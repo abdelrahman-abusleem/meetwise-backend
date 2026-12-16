@@ -6,6 +6,8 @@ import {
   PreconditionFailedException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { createHash } from 'node:crypto';
 import { ExecutionsService } from './executions.service';
 
 const MEETING_ID = '33333333-3333-3333-3333-333333333333';
@@ -24,16 +26,12 @@ interface Script {
   readonly access?: Row[];
   readonly execution?: Row | null;
   readonly reconciliation?: Row[];
+  readonly retryReceipts?: Row[];
   readonly updateReturnsId?: boolean;
   readonly user?: Row;
 }
 
 function fakeDb(script: Script) {
-  const jobs: {
-    name: string;
-    payload: unknown;
-    options?: { jobId?: string };
-  }[] = [];
   const writes: { sql: string; values: readonly unknown[] }[] = [];
   const queries: string[] = [];
   const db = {
@@ -44,6 +42,8 @@ function fakeDb(script: Script) {
           queries.push(sql);
           if (sql.includes('FROM execution_reconciliations'))
             return Promise.resolve(script.reconciliation ?? []);
+          if (sql.includes('FROM execution_retry_requests'))
+            return Promise.resolve(script.retryReceipts ?? []);
           if (sql.includes('FROM executions'))
             return Promise.resolve(
               script.execution === undefined
@@ -84,18 +84,15 @@ function fakeDb(script: Script) {
         },
       }),
   };
-  const queue = {
-    jobs,
-    add(name: string, payload: unknown, options?: { jobId?: string }) {
-      jobs.push({ name, payload, options });
-      return Promise.resolve({});
-    },
-  };
   const authority = {
     assertActiveSystemActor: () => Promise.resolve(undefined),
   };
-  const service = new ExecutionsService(db as never, authority, queue as never);
-  return { service, jobs, writes, queries };
+  const service = new ExecutionsService(
+    db as never,
+    authority,
+    new ConfigService({ PHASE7_EXECUTION_MAX_ATTEMPTS: '3' }),
+  );
+  return { service, writes, queries };
 }
 
 const baseExecution = {
@@ -126,6 +123,7 @@ describe('execution status, retry and operator resolution', () => {
       id: EXECUTION_ID,
       destination: 'github',
       status: 'SUCCEEDED',
+      version: 3,
       externalId: '42',
       externalUrl: 'https://github.com/org/repo/issues/42',
       retryAllowed: false,
@@ -141,6 +139,21 @@ describe('execution status, retry and operator resolution', () => {
       status: 'RETRYABLE_FAILED',
       retryAllowed: true,
     });
+  });
+
+  it('refuses further retries after the deployment attempt limit', async () => {
+    const { service, writes } = fakeDb({
+      meeting: [{ id: MEETING_ID, departmentId: null, visibility: 'COMPANY' }],
+      access: [{ role: 'APPROVER' }],
+      execution: { ...baseExecution, attemptCount: 3 },
+    });
+    await expect(service.status(ACTOR, EXECUTION_ID)).resolves.toMatchObject({
+      retryAllowed: false,
+    });
+    await expect(
+      service.retry(ACTOR, EXECUTION_ID, 'retry-key', '"3"'),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(writes).toHaveLength(0);
   });
 
   it('hides a foreign meeting from an uninvolved member', async () => {
@@ -169,8 +182,8 @@ describe('execution status, retry and operator resolution', () => {
     expect(queries).toHaveLength(0);
   });
 
-  it('enqueues a fenced retry for an authorized approver', async () => {
-    const { service, jobs } = fakeDb({
+  it('persists a fenced retry receipt for an authorized approver', async () => {
+    const { service, writes } = fakeDb({
       meeting: [{ id: MEETING_ID, departmentId: null, visibility: 'COMPANY' }],
       access: [{ role: 'APPROVER' }],
       execution: baseExecution,
@@ -182,19 +195,14 @@ describe('execution status, retry and operator resolution', () => {
       status: 'RETRY_ACCEPTED',
       requestId: 'retry-key-1',
     });
-    expect(jobs).toHaveLength(1);
-    expect(jobs[0]?.name).toBe('execute.create.retry.v1');
-    expect(jobs[0]?.payload).toEqual({
-      executionId: EXECUTION_ID,
-      expectedAttemptCount: 1,
-    });
-    expect(jobs[0]?.options?.jobId).toBe(
-      'execution-create-' + EXECUTION_ID + '.retry.1',
-    );
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.sql).toContain('INSERT INTO execution_retry_requests');
+    expect(writes[0]?.values.slice(0, 3)).toEqual([EXECUTION_ID, 1, 3]);
+    expect(writes[0]?.values).not.toContain('retry-key-1');
   });
 
   it('refuses a retry with a stale If-Match version', async () => {
-    const { service, jobs } = fakeDb({
+    const { service, writes } = fakeDb({
       meeting: [{ id: MEETING_ID, departmentId: null, visibility: 'COMPANY' }],
       access: [{ role: 'APPROVER' }],
       execution: baseExecution,
@@ -202,11 +210,11 @@ describe('execution status, retry and operator resolution', () => {
     await expect(
       service.retry(ACTOR, EXECUTION_ID, 'retry-key-1', '"2"'),
     ).rejects.toBeInstanceOf(PreconditionFailedException);
-    expect(jobs).toHaveLength(0);
+    expect(writes).toHaveLength(0);
   });
 
   it('refuses retrying anything but a proven no-effect execution', async () => {
-    const { service, jobs } = fakeDb({
+    const { service, writes } = fakeDb({
       meeting: [{ id: MEETING_ID, departmentId: null, visibility: 'COMPANY' }],
       access: [{ role: 'APPROVER' }],
       execution: { ...baseExecution, status: 'UNKNOWN' },
@@ -214,11 +222,11 @@ describe('execution status, retry and operator resolution', () => {
     await expect(
       service.retry(ACTOR, EXECUTION_ID, 'retry-key-1', '"3"'),
     ).rejects.toBeInstanceOf(ConflictException);
-    expect(jobs).toHaveLength(0);
+    expect(writes).toHaveLength(0);
   });
 
   it('refuses a retry for a member without authority', async () => {
-    const { service, jobs } = fakeDb({
+    const { service, writes } = fakeDb({
       meeting: [{ id: MEETING_ID, departmentId: null, visibility: 'COMPANY' }],
       access: [{ role: 'VIEWER' }],
       memberships: [],
@@ -227,7 +235,7 @@ describe('execution status, retry and operator resolution', () => {
     await expect(
       service.retry(ACTOR, EXECUTION_ID, 'retry-key-1', '"3"'),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(jobs).toHaveLength(0);
+    expect(writes).toHaveLength(0);
   });
 
   it('requires the idempotency and If-Match headers', async () => {
@@ -305,7 +313,21 @@ describe('execution status, retry and operator resolution', () => {
         attemptCount: 2,
         externalId: '77',
       },
-      reconciliation: [{ resolution: 'FOUND', externalId: '77' }],
+      reconciliation: [
+        {
+          resolution: 'FOUND',
+          commandHash: createHash('sha256')
+            .update(
+              JSON.stringify([
+                'REMOTE_FOUND',
+                'manual-correlation-check',
+                '77',
+                null,
+              ]),
+            )
+            .digest('hex'),
+        },
+      ],
     });
     await expect(
       service.resolveUnknown(ACTOR, EXECUTION_ID, 'resolve-key-1', {
@@ -314,6 +336,14 @@ describe('execution status, retry and operator resolution', () => {
         externalId: '77',
       }),
     ).resolves.toMatchObject({ status: 'SUCCEEDED' });
+    await expect(
+      service.resolveUnknown(ACTOR, EXECUTION_ID, 'resolve-key-1', {
+        resolution: 'REMOTE_FOUND',
+        reason: 'manual-correlation-check',
+        externalId: '77',
+        externalUrl: 'https://github.com/org/repo/issues/78',
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
     expect(writes).toHaveLength(0);
   });
 

@@ -9,8 +9,8 @@ import {
   UnauthorizedException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { InjectQueue } from '@nestjs/bullmq';
-import type { Queue } from 'bullmq';
+import { ConfigService } from '@nestjs/config';
+import { createHash } from 'node:crypto';
 import {
   Prisma,
   PrismaService,
@@ -19,14 +19,39 @@ import {
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { ActorAuthorityService } from '../auth/services/actor-authority.service';
 import {
-  EXTERNAL_EXECUTION_RETRY_JOB,
-  retryJobId,
+  executionAttemptLimit,
+  EXTERNAL_EXECUTION_MAX_ATTEMPTS_ENV,
 } from '../../../../../libs/external-actions/src/infrastructure/external-execution.constants';
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const IDEMPOTENCY_KEY = /^[\x21-\x7e]{1,128}$/;
 const IF_MATCH = /^"(0|[1-9]\d{0,9})"$/;
 const REASON_CODE = /^[a-z][a-z0-9-]{0,79}$/;
+const RESOLUTION_FIELDS = new Set([
+  'resolution',
+  'reason',
+  'externalId',
+  'externalUrl',
+]);
+const fingerprint = (value: string): string =>
+  createHash('sha256').update(value).digest('hex');
+
+function validExternalUrl(value: string): boolean {
+  if (
+    !value.startsWith('https://') ||
+    value.length > 2048 ||
+    value !== value.trim()
+  )
+    return false;
+  try {
+    const url = new URL(value);
+    return (
+      url.protocol === 'https:' && url.username === '' && url.password === ''
+    );
+  } catch {
+    return false;
+  }
+}
 const STATUSES = [
   'PENDING',
   'DISPATCHING',
@@ -43,6 +68,7 @@ export interface ExecutionStatusView {
   readonly id: string;
   readonly destination: 'github' | 'jira';
   readonly status: ExecutionState;
+  readonly version: number;
   readonly externalId: string | null;
   readonly externalUrl: string | null;
   readonly retryAllowed: boolean;
@@ -82,11 +108,17 @@ interface AuthorityFacts {
 
 @Injectable()
 export class ExecutionsService {
+  private readonly attemptLimit: number;
+
   constructor(
     private readonly db: PrismaService,
     private readonly authority: ActorAuthorityService,
-    @InjectQueue('external-execution') private readonly queue: Queue<unknown>,
-  ) {}
+    config: ConfigService,
+  ) {
+    this.attemptLimit = executionAttemptLimit(
+      config.get(EXTERNAL_EXECUTION_MAX_ATTEMPTS_ENV),
+    );
+  }
 
   // Status reads are metadata of the meeting's approved work. The matrix row
   // "Read execution status & external URL" applies to every role, but only
@@ -111,9 +143,8 @@ export class ExecutionsService {
 
   // Retry of a proven no-effect action. The matrix allows OWNER, system
   // MANAGER, the meeting department's ADMIN and an assigned APPROVER. UNKNOWN
-  // is never retried (MW-034); it is resolved with provider evidence or an
-  // audited operator resolution below. If-Match is the row version; the job id
-  // is one per attempt ordinal, so duplicate submissions collapse.
+  // is never retried (MW-034). The durable receipt authorizes dispatch of
+  // only this execution version and attempt, independently of Redis.
   async retry(
     actor: AuthenticatedUser,
     executionId: string,
@@ -134,10 +165,7 @@ export class ExecutionsService {
     if (!Number.isSafeInteger(expectedVersion) || expectedVersion > 2147483647)
       throw new BadRequestException('Invalid execution version');
 
-    const pending: {
-      executionId: string | null;
-      attemptCount: number;
-    } = { executionId: null, attemptCount: 0 };
+    const keyHash = fingerprint(idempotencyKey);
     try {
       await this.db.$transaction(
         async (tx) => {
@@ -156,41 +184,38 @@ export class ExecutionsService {
             throw new ForbiddenException(
               'Retry requires department administration or an assigned approver',
             );
+          const receipt = (
+            await tx.$queryRaw<{ version: number }[]>`
+              SELECT expected_version AS version FROM execution_retry_requests
+              WHERE execution_id=${executionId}::uuid AND actor_id=${actor.id}::uuid
+                AND request_key_hash=${keyHash}
+            `
+          )[0];
+          if (receipt) {
+            if (receipt.version !== expectedVersion)
+              throw new ConflictException(
+                'Retry key already used for another version',
+              );
+            return;
+          }
           if (execution.version !== expectedVersion)
             throw new PreconditionFailedException('Stale execution version');
-          if (execution.status !== 'RETRYABLE_FAILED')
+          if (!this.retryAllowed(execution))
             throw new ConflictException(
-              'Only a proven no-effect execution can be retried',
+              'Execution is not eligible for another attempt',
             );
-          pending.executionId = execution.id;
-          pending.attemptCount = execution.attemptCount;
+          await tx.$executeRaw`
+            INSERT INTO execution_retry_requests(execution_id,attempt_number,expected_version,actor_id,request_key_hash)
+            VALUES(${execution.id}::uuid,${execution.attemptCount},${expectedVersion},${actor.id}::uuid,${keyHash})
+          `;
         },
         { timeout: 10000, maxWait: 5000 },
       );
     } catch (error) {
       throw this.mapFailure(error);
     }
-    if (pending.executionId === null)
-      throw new ConflictException('Execution changed during retry');
-    const targetExecutionId = pending.executionId;
-    const attemptCount = pending.attemptCount;
-    // Queue publication happens only after the authorization transaction
-    // commits; the durable attempt ordinal is the fence the worker re-checks.
-    await this.queue.add(
-      EXTERNAL_EXECUTION_RETRY_JOB,
-      {
-        executionId: targetExecutionId,
-        expectedAttemptCount: attemptCount,
-      },
-      {
-        jobId: retryJobId(targetExecutionId, attemptCount),
-        attempts: 1,
-        removeOnComplete: false,
-        removeOnFail: false,
-      },
-    );
     return {
-      operationId: targetExecutionId,
+      operationId: executionId,
       status: 'RETRY_ACCEPTED',
       requestId: idempotencyKey,
     };
@@ -212,6 +237,15 @@ export class ExecutionsService {
     )
       throw new BadRequestException('Valid Idempotency-Key is required');
     const request = this.resetRequest(body);
+    const keyHash = fingerprint(idempotencyKey);
+    const commandHash = fingerprint(
+      JSON.stringify([
+        request.resolution,
+        request.reason,
+        request.externalId ?? null,
+        request.externalUrl ?? null,
+      ]),
+    );
     try {
       return await this.db.$transaction(
         async (tx) => {
@@ -229,6 +263,26 @@ export class ExecutionsService {
             throw new ForbiddenException(
               'Resolution requires an operator role with department access',
             );
+          const receipt = (
+            await tx.$queryRaw<{ resolution: string; commandHash: string }[]>`
+              SELECT resolution,operator_command_hash AS "commandHash"
+              FROM execution_reconciliations
+              WHERE execution_id=${executionId}::uuid AND operator_actor_id=${actor.id}::uuid
+                AND operator_key_hash=${keyHash}
+            `
+          )[0];
+          if (receipt) {
+            if (receipt.commandHash !== commandHash)
+              throw new ConflictException('Resolution key already used');
+            return {
+              operationId: execution.id,
+              status:
+                receipt.resolution === 'FOUND'
+                  ? 'SUCCEEDED'
+                  : 'RETRYABLE_FAILED',
+              requestId: idempotencyKey,
+            };
+          }
           if (request.resolution === 'KEEP_UNKNOWN') {
             if (execution.status !== 'UNKNOWN')
               throw new ConflictException('Execution is not unknown');
@@ -243,33 +297,6 @@ export class ExecutionsService {
               ? 'SUCCEEDED'
               : 'RETRYABLE_FAILED';
           if (execution.status !== 'UNKNOWN') {
-            // Idempotent replay: acknowledge only when the ledger already
-            // records exactly this resolution for this attempt ordinal.
-            const reconciled = (
-              await tx.$queryRaw<
-                { resolution: string; externalId: string | null }[]
-              >`
-                SELECT resolution,external_id AS "externalId"
-                FROM execution_reconciliations
-                WHERE execution_id=${execution.id}::uuid
-                  AND attempt_number=${execution.attemptCount}
-              `
-            )[0];
-            const expectedResolution =
-              request.resolution === 'REMOTE_FOUND'
-                ? 'FOUND'
-                : 'PROVEN_NO_EFFECT';
-            if (
-              execution.status === target &&
-              reconciled?.resolution === expectedResolution &&
-              (request.resolution !== 'REMOTE_FOUND' ||
-                reconciled.externalId === request.externalId)
-            )
-              return {
-                operationId: execution.id,
-                status: target,
-                requestId: idempotencyKey,
-              };
             throw new ConflictException('Execution already settled');
           }
           if (execution.attemptCount < 1)
@@ -289,12 +316,13 @@ export class ExecutionsService {
           )[0];
           if (!changed) throw new ConflictException('Resolution race lost');
           await tx.$executeRaw`
-            INSERT INTO execution_reconciliations(execution_id,attempt_number,resolution,external_id,external_url,reason_code)
+            INSERT INTO execution_reconciliations(execution_id,attempt_number,resolution,external_id,external_url,reason_code,
+              operator_actor_id,operator_key_hash,operator_command_hash)
             VALUES(${execution.id}::uuid,${execution.attemptCount},
               ${found ? 'FOUND' : 'PROVEN_NO_EFFECT'},
               ${found ? (request.externalId ?? null) : null},
               ${found ? (request.externalUrl ?? null) : null},
-              ${found ? 'provider-correlation-found' : request.reason})
+              ${found ? 'operator-correlation-found' : request.reason},${actor.id}::uuid,${keyHash},${commandHash})
           `;
           return {
             operationId: execution.id,
@@ -313,6 +341,8 @@ export class ExecutionsService {
     if (!body || typeof body !== 'object' || Array.isArray(body))
       throw new BadRequestException('Invalid resolution request');
     const record = body as Record<string, unknown>;
+    if (Object.keys(record).some((field) => !RESOLUTION_FIELDS.has(field)))
+      throw new BadRequestException('Unexpected resolution field');
     const resolution = record.resolution;
     if (
       resolution !== 'REMOTE_FOUND' &&
@@ -336,7 +366,7 @@ export class ExecutionsService {
       throw new BadRequestException('Invalid external identifier');
     if (
       externalUrl !== undefined &&
-      (typeof externalUrl !== 'string' || externalUrl.length > 2048)
+      (typeof externalUrl !== 'string' || !validExternalUrl(externalUrl))
     )
       throw new BadRequestException('Invalid external URL');
     if (resolution === 'REMOTE_FOUND') {
@@ -441,6 +471,8 @@ export class ExecutionsService {
       typeof row.attemptCount !== 'number' ||
       !Number.isSafeInteger(row.attemptCount) ||
       row.attemptCount < 0 ||
+      !Number.isSafeInteger(row.version) ||
+      row.version < 0 ||
       (row.externalId !== null && typeof row.externalId !== 'string') ||
       (row.externalUrl !== null && typeof row.externalUrl !== 'string')
     )
@@ -449,10 +481,17 @@ export class ExecutionsService {
       id: row.id,
       destination: row.destination,
       status: row.status as ExecutionState,
+      version: row.version,
       externalId: row.externalId,
       externalUrl: row.externalUrl,
-      retryAllowed: row.status === 'RETRYABLE_FAILED',
+      retryAllowed: this.retryAllowed(row),
     };
+  }
+
+  private retryAllowed(row: RawExecution): boolean {
+    return (
+      row.status === 'RETRYABLE_FAILED' && row.attemptCount < this.attemptLimit
+    );
   }
 
   private mapFailure(error: unknown): unknown {

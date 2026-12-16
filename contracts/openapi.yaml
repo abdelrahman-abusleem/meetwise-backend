@@ -3429,11 +3429,14 @@ paths:
         - Executions
       summary: Get per-destination result
       operationId: get_executions_executionId
-      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       description: >-
         Metadata-only execution facts for a record the caller may view under meeting visibility
-        rules. Errors return sanitized bodies and use Cache-Control no-store; the external URL is
-        never a content preview channel.
+        rules. Successful responses use Cache-Control no-store; the external URL is
+        never a content preview channel. Quote the returned version in If-Match when retrying.
       responses:
         '200':
           description: Success
@@ -3446,55 +3449,55 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version mismatch
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
       parameters:
@@ -3510,12 +3513,18 @@ paths:
         - Executions
       summary: Safe retry; UNKNOWN forbidden
       operationId: post_executions_executionId_retry
-      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       description: >-
-        Re-queues only a proven no-effect execution from its immutable approval. If-Match must
-        quote the current execution version; a stale version is 412 and any other state is 409.
+        Persists a retry request for a proven no-effect execution from its immutable approval.
+        The worker redrives the request from PostgreSQL after queue loss and checks current authority.
+        If-Match must quote the current execution version. A stale version is 412 and an ineligible state or
+        exhausted attempt limit is 409.
         Retries require OWNER, system MANAGER, the meeting department's ADMIN or an assigned
-        APPROVER. Duplicate submissions for the same attempt ordinal collapse on one queue job.
+        APPROVER. Exact actor-scoped replays return the original acceptance.
+        Submissions for the same attempt ordinal collapse on one queue job.
       responses:
         '202':
           description: Success
@@ -3528,59 +3537,64 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version mismatch
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
         - name: executionId
           in: path
           required: true
@@ -3606,7 +3620,10 @@ paths:
         - Executions
       summary: Manual confirmation (MW-034 audited operator resolution)
       operationId: post_executions_executionId_resolve_unknown
-      x-meetwise-status: IMPLEMENTED_UNVERIFIED
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
       description: >-
         Resolves an UNKNOWN outcome with audited operator evidence. REMOTE_FOUND settles SUCCEEDED
         with the supplied external reference; PROVEN_NO_EFFECT returns the execution to
@@ -3625,59 +3642,64 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '409':
           description: Conflict
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '412':
           description: Version mismatch
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '422':
           description: Invalid domain request
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '429':
           description: Rate limited
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
         '503':
           description: Unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/RuntimeHttpError'
       security:
         - cookieAccess: []
-          csrfHeader: []
       parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
         - name: executionId
           in: path
           required: true
@@ -7594,6 +7616,8 @@ components:
           type: boolean
     Execution:
       type: object
+      additionalProperties: false
+      required: [id, destination, status, version, externalId, externalUrl, retryAllowed]
       properties:
         id:
           type: string
@@ -7602,6 +7626,9 @@ components:
           type: string
         status:
           $ref: '#/components/schemas/ExecutionState'
+        version:
+          type: integer
+          minimum: 0
         externalId:
           type:
             - string
@@ -8335,6 +8362,7 @@ components:
                 format: uuid
     ResetUnknownRequest:
       type: object
+      additionalProperties: false
       required:
         - resolution
         - reason
@@ -8352,6 +8380,7 @@ components:
         externalUrl:
           type: string
           format: uri
+          pattern: '^https://'
     GeneralAssignment:
       type: object
       required:
