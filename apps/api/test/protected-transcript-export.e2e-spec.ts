@@ -1112,7 +1112,8 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           status: 'PENDING',
           title: marker,
           body: marker,
-          evidence: [{ segmentId, quote: marker }],
+          externalSpeakerOnly: false,
+          evidence: [{ segmentId, quote: marker, speaker: null }],
         });
         const approval = { choice: 'KEEP_INTERNAL', expectedVersion: 0 };
         await approve({ ...approval, actorId: userId }).expect(400);

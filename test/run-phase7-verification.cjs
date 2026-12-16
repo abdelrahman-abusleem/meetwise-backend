@@ -53,6 +53,7 @@ function buildPlan(scripts, infrastructureFiles) {
       'test/embedded/meeting-transfers.test.cjs',
       'test/embedded/chunked-analysis.test.cjs',
       'test/embedded/calendar-sync.test.cjs',
+      'test/embedded/speaker-identity.test.cjs',
       'libs/meetings/test/application/calendar/calendar-occurrence-sync.test.cjs',
     ], ['prisma-client']),
     npm('security-integration', 'test:integration:security', ['prisma-client'], [], true),

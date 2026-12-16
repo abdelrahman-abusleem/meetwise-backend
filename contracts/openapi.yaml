@@ -1813,6 +1813,253 @@ paths:
             type: string
             minLength: 1
             maxLength: 128
+  /meetings/{meetingId}/participants:
+    get:
+      tags:
+        - Meetings
+      summary: List registered meeting participants
+      operationId: get_meetings_meetingId_participants
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      security:
+        - cookieAccess: []
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      parameters:
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeetingParticipantList'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+    post:
+      tags:
+        - Meetings
+      summary: Register internal user or external guest participant
+      operationId: post_meetings_meetingId_participants
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      security:
+        - cookieAccess: []
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMeetingParticipantRequest'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeetingParticipantView'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+  /meetings/{meetingId}/speakers:
+    get:
+      tags:
+        - Meetings
+      summary: List observed speaker identity mappings (explicit transcript read authority required)
+      operationId: get_meetings_meetingId_speakers
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      security:
+        - cookieAccess: []
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      parameters:
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpeakerIdentityMappingList'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+  /meetings/{meetingId}/speakers/{mappingId}:
+    patch:
+      tags:
+        - Meetings
+      summary: Human verification or correction of a speaker identity mapping
+      operationId: patch_meetings_meetingId_speakers_mappingId
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      security:
+        - cookieAccess: []
+      servers:
+        - url: /
+          description: Implemented controller paths are rooted here; no /api/v1 runtime prefix.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: mappingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpeakerCorrectionRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpeakerIdentityMappingView'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '412':
+          description: Precondition failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
   /cancellation-requests/{requestId}/decide:
     post:
       tags:
@@ -7899,6 +8146,7 @@ components:
         - status
         - title
         - body
+        - externalSpeakerOnly
         - evidence
       properties:
         id:
@@ -7920,6 +8168,8 @@ components:
           type: string
         body:
           type: string
+        externalSpeakerOnly:
+          type: boolean
         evidence:
           type: array
           items:
@@ -7928,12 +8178,279 @@ components:
             required:
               - segmentId
               - quote
+              - speaker
             properties:
               segmentId:
                 type: string
                 format: uuid
               quote:
                 type: string
+              speaker:
+                oneOf:
+                  - type: 'null'
+                  - $ref: '#/components/schemas/EvidenceSpeakerView'
+    EvidenceSpeakerView:
+      type: object
+      additionalProperties: false
+      required:
+        - mappingId
+        - speakerExternalId
+        - speakerLabel
+        - identityStatus
+        - resolutionMethod
+        - confidence
+        - speakerTrust
+        - participantId
+        - displayName
+        - userId
+      properties:
+        mappingId:
+          type: string
+          format: uuid
+        speakerExternalId:
+          type: string
+        speakerLabel:
+          type:
+            - string
+            - 'null'
+        identityStatus:
+          type: string
+          enum:
+            - UNRESOLVED
+            - SUGGESTED
+            - AMBIGUOUS
+            - VERIFIED
+        resolutionMethod:
+          type: string
+          enum:
+            - NONE
+            - PROVIDER_ID
+            - VERIFIED_EMAIL
+            - NAME_SUGGESTION
+            - HUMAN_VERIFIED
+        confidence:
+          type: number
+        speakerTrust:
+          type:
+            - string
+            - 'null'
+          enum:
+            - INTERNAL
+            - EXTERNAL
+            - null
+        participantId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        displayName:
+          type:
+            - string
+            - 'null'
+        userId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+    CreateMeetingParticipantRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - internal
+      properties:
+        internal:
+          type: boolean
+        userId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 200
+        email:
+          type:
+            - string
+            - 'null'
+          maxLength: 320
+        providerParticipantId:
+          type:
+            - string
+            - 'null'
+          maxLength: 256
+    MeetingParticipantView:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - meetingId
+        - internal
+        - userId
+        - displayName
+        - email
+        - providerParticipantId
+        - speakerTrust
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        meetingId:
+          type: string
+          format: uuid
+        internal:
+          type: boolean
+        userId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        displayName:
+          type: string
+        email:
+          type:
+            - string
+            - 'null'
+        providerParticipantId:
+          type:
+            - string
+            - 'null'
+        speakerTrust:
+          type: string
+          enum:
+            - INTERNAL
+            - EXTERNAL
+        createdAt:
+          type: string
+          format: date-time
+    MeetingParticipantList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MeetingParticipantView'
+    SpeakerCorrectionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - action
+      properties:
+        action:
+          type: string
+          enum:
+            - VERIFY_PARTICIPANT
+            - MARK_UNRESOLVED
+        participantId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        reason:
+          type:
+            - string
+            - 'null'
+          maxLength: 256
+    SpeakerIdentityMappingView:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - meetingId
+        - speakerExternalId
+        - speakerLabel
+        - participantId
+        - participantDisplayName
+        - speakerTrust
+        - userId
+        - identityStatus
+        - resolutionMethod
+        - confidence
+        - evidence
+        - verifiedById
+        - verifiedAt
+        - version
+      properties:
+        id:
+          type: string
+          format: uuid
+        meetingId:
+          type: string
+          format: uuid
+        speakerExternalId:
+          type: string
+        speakerLabel:
+          type:
+            - string
+            - 'null'
+        participantId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        participantDisplayName:
+          type:
+            - string
+            - 'null'
+        speakerTrust:
+          type:
+            - string
+            - 'null'
+          enum:
+            - INTERNAL
+            - EXTERNAL
+            - null
+        userId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        identityStatus:
+          type: string
+          enum:
+            - UNRESOLVED
+            - SUGGESTED
+            - AMBIGUOUS
+            - VERIFIED
+        resolutionMethod:
+          type: string
+          enum:
+            - NONE
+            - PROVIDER_ID
+            - VERIFIED_EMAIL
+            - NAME_SUGGESTION
+            - HUMAN_VERIFIED
+        confidence:
+          type: number
+        evidence:
+          type: object
+        verifiedById:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        verifiedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        version:
+          type: integer
+          minimum: 0
+    SpeakerIdentityMappingList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SpeakerIdentityMappingView'
     RuntimeAnalysisItemPage:
       type: object
       additionalProperties: false

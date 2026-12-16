@@ -17,6 +17,8 @@ import { CancellationRequestStore } from './cancellation-request.store';
 import { CancellationDecisionsController } from './cancellation-decisions.controller';
 import { CancellationDecisionService } from './cancellation-decision.service';
 import { CancellationDecisionStore } from './cancellation-decision.store';
+import { SpeakerIdentityController } from './speaker-identity.controller';
+import { SpeakerIdentityService } from './speaker-identity.service';
 
 @Module({
   imports: [DatabaseModule, AuthModule],
@@ -26,6 +28,7 @@ import { CancellationDecisionStore } from './cancellation-decision.store';
     MeetingSchedulingController,
     MeetingAssignmentsController,
     MeetingTransfersController,
+    SpeakerIdentityController,
   ],
   providers: [
     MeetingCreateService,
@@ -39,6 +42,7 @@ import { CancellationDecisionStore } from './cancellation-decision.store';
     CancellationRequestStore,
     CancellationDecisionService,
     CancellationDecisionStore,
+    SpeakerIdentityService,
   ],
 })
 export class MeetingsModule {}
