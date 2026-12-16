@@ -3786,6 +3786,183 @@ paths:
           schema:
             type: string
             format: uuid
+  /meetings/{meetingId}/transcript-access:
+    post:
+      tags:
+        - Access
+      summary: Explicitly grant audited transcript read access (MW-025)
+      operationId: post_meetings_meetingId_transcript_access
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
+      description: >-
+        Explicit MW-025 transcript read opt-in grant. Never implied by system role, department
+        administration, meeting administration, reviewer, or approver assignment. GLOBAL scope
+        (OWNER/MANAGER) for any meeting; current active department ADMIN for TECH/SALES meetings.
+        Actor-scoped idempotency via Idempotency-Key with immutable audit recording.
+      security:
+        - cookieAccess: []
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TranscriptAccessGrantRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TranscriptAccessDecision'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+  /meetings/{meetingId}/transcript-access/{userId}:
+    delete:
+      tags:
+        - Access
+      summary: Explicitly revoke audited transcript read access (MW-025)
+      operationId: delete_meetings_meetingId_transcript_access_userId
+      x-meetwise-status: IMPLEMENTED_LOCAL
+      servers:
+        - url: '/'
+          description: 'Implemented controller paths are rooted here; no /api/v1 runtime prefix.'
+      description: >-
+        Explicit MW-025 transcript read revocation. Clears can_read_transcript while preserving
+        non-VIEWER meeting roles, or removes a VIEWER-only grant. Actor-scoped idempotency via
+        Idempotency-Key with immutable audit recording.
+      security:
+        - cookieAccess: []
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must exactly match the configured trusted WEB_APP_URL origin.
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: meetingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TranscriptAccessDecision'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
+        '503':
+          description: Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeHttpError'
   /integrations/connections:
     get:
       tags:
@@ -10776,3 +10953,44 @@ components:
       description: >-
         Observed allowlisted settings projection only. Legacy retentionDays is configuration data, not
         authorization for automatic purge; approved retention policy remains separate.
+    TranscriptAccessGrantRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - userId
+      properties:
+        userId:
+          type: string
+          format: uuid
+        reason:
+          type:
+            - string
+            - 'null'
+          minLength: 1
+          maxLength: 256
+    TranscriptAccessDecision:
+      type: object
+      additionalProperties: false
+      required:
+        - operationId
+        - meetingId
+        - userId
+        - canReadTranscript
+        - status
+      properties:
+        operationId:
+          type: string
+          format: uuid
+        meetingId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        canReadTranscript:
+          type: boolean
+        status:
+          type: string
+          enum:
+            - GRANTED
+            - REVOKED

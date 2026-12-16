@@ -21,6 +21,8 @@ import { SpeakerIdentityController } from './speaker-identity.controller';
 import { SpeakerIdentityService } from './speaker-identity.service';
 import { CaptureLifecycleController } from './capture-lifecycle.controller';
 import { CaptureLifecycleService } from './capture-lifecycle.service';
+import { MeetingTranscriptAccessController } from './meeting-transcript-access.controller';
+import { MeetingTranscriptAccessService } from './meeting-transcript-access.service';
 
 @Module({
   imports: [DatabaseModule, AuthModule],
@@ -29,6 +31,7 @@ import { CaptureLifecycleService } from './capture-lifecycle.service';
     CancellationDecisionsController,
     MeetingSchedulingController,
     MeetingAssignmentsController,
+    MeetingTranscriptAccessController,
     MeetingTransfersController,
     SpeakerIdentityController,
     CaptureLifecycleController,
@@ -40,6 +43,7 @@ import { CaptureLifecycleService } from './capture-lifecycle.service';
     MeetingListService,
     MeetingSchedulingService,
     MeetingAssignmentsService,
+    MeetingTranscriptAccessService,
     MeetingTransfersService,
     CancellationRequestService,
     CancellationRequestStore,

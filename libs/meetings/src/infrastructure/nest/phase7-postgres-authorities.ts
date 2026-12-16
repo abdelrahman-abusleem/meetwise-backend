@@ -78,7 +78,7 @@ async function activeActor(
   )
     throw new Error(CORRUPT);
   const user = one(
-    await read.$queryRaw`SELECT id,token_version AS "tokenVersion",is_active AS "active",must_change_password AS "mustChange" FROM users WHERE id=${actor.id}::uuid FOR UPDATE`,
+    await read.$queryRaw`SELECT id,token_version AS "tokenVersion",is_active AS "active",must_change_password AS "mustChange" FROM users WHERE id=${actor.id}::uuid FOR NO KEY UPDATE`,
   );
   if (!user) return false;
   if (
@@ -162,22 +162,34 @@ export class PostgresTranscriptPurposeAuthority implements TranscriptPurposeAuth
     if (
       !meeting ||
       meeting.id !== pin.meetingId ||
-      (meeting.kind !== 'TECH' && meeting.kind !== 'SALES') ||
-      (meeting.visibility !== 'PRIVATE' &&
-        meeting.visibility !== 'DEPARTMENT') ||
-      meeting.lifecycle === 'CANCELLED' ||
-      !id(meeting.departmentId)
+      meeting.lifecycle === 'CANCELLED'
     )
       return false;
-    const departmentId = meeting.departmentId;
-    const department = one(
-      await read.$queryRaw`SELECT id FROM departments WHERE id=${departmentId}::uuid AND kind::text=${meeting.kind} AND status='ACTIVE' FOR SHARE`,
-    );
-    if (!department || department.id !== departmentId) return false;
-    const member = one(
-      await read.$queryRaw`SELECT id FROM department_memberships WHERE department_id=${departmentId}::uuid AND user_id=${requesterId}::uuid AND revoked_at IS NULL FOR UPDATE`,
-    );
-    if (!member) return false;
+    if (meeting.kind === 'GENERAL') {
+      if (
+        meeting.departmentId !== null ||
+        (meeting.visibility !== 'PRIVATE' && meeting.visibility !== 'COMPANY')
+      )
+        return false;
+    } else if (meeting.kind === 'TECH' || meeting.kind === 'SALES') {
+      if (
+        (meeting.visibility !== 'PRIVATE' &&
+          meeting.visibility !== 'DEPARTMENT') ||
+        !id(meeting.departmentId)
+      )
+        return false;
+      const departmentId = meeting.departmentId;
+      const department = one(
+        await read.$queryRaw`SELECT id FROM departments WHERE id=${departmentId}::uuid AND kind::text=${meeting.kind} AND status='ACTIVE' FOR SHARE`,
+      );
+      if (!department || department.id !== departmentId) return false;
+      const member = one(
+        await read.$queryRaw`SELECT id FROM department_memberships WHERE department_id=${departmentId}::uuid AND user_id=${requesterId}::uuid AND revoked_at IS NULL FOR UPDATE`,
+      );
+      if (!member) return false;
+    } else {
+      return false;
+    }
     const access = one(
       await read.$queryRaw`SELECT user_id AS "userId",can_read_transcript AS "canReadTranscript" FROM meeting_access WHERE meeting_id=${pin.meetingId}::uuid AND user_id=${requesterId}::uuid FOR UPDATE`,
     );
@@ -192,9 +204,8 @@ export class PostgresTranscriptPurposeAuthority implements TranscriptPurposeAuth
 }
 
 // Review roles are independent of system role. Editorial changes are made by
-// the assigned REVIEWER; APPROVER may read and decide. Exact duplicate
-// execution is prevented by the canonical execution key; the fuzzy duplicate
-// window remains MW-021 OPEN and therefore never fabricates an approval block.
+// the assigned REVIEWER; APPROVER may read and decide. Duplicate review
+// decisions (MW-021) are enforced before approval via isDuplicateGateSatisfied.
 export class PostgresReviewContentPolicy implements ReviewContentPolicy {
   private readonly authority = new PostgresReviewAuthorityStore();
 
@@ -205,6 +216,24 @@ export class PostgresReviewContentPolicy implements ReviewContentPolicy {
   ): Promise<boolean> {
     const facts = await this.authority.lockFacts(read, context);
     if (!facts?.canReadTranscript) return false;
+    if (purpose !== 'READ') {
+      const meeting = one(
+        await read.$queryRaw`SELECT lifecycle FROM meetings WHERE id=${context.meetingId}::uuid`,
+      );
+      if (!meeting || meeting.lifecycle === 'CANCELLED') return false;
+    }
+    if (facts.departmentId !== null) {
+      const department = one(
+        await read.$queryRaw`SELECT status FROM departments WHERE id=${facts.departmentId}::uuid FOR SHARE`,
+      );
+      if (!department || department.status !== 'ACTIVE') return false;
+      if (purpose === 'APPROVE') {
+        const member = one(
+          await read.$queryRaw`SELECT can_approve_meetings AS "canApproveMeetings" FROM department_memberships WHERE department_id=${facts.departmentId}::uuid AND user_id=${context.actorId}::uuid AND revoked_at IS NULL FOR SHARE`,
+        );
+        if (!member || member.canApproveMeetings !== true) return false;
+      }
+    }
     if (purpose === 'APPROVE') return facts.role === 'APPROVER';
     if (purpose === 'EDIT') return facts.role === 'REVIEWER';
     if (purpose === 'READ' || purpose === 'REJECT')
@@ -301,7 +330,23 @@ export class PostgresBulkReviewScope implements BulkReviewScope {
 
   async authorize(read: Read, actor: ReviewAuthorityContext): Promise<boolean> {
     const facts = await this.authority.lockFacts(read, actor);
-    return facts?.role === 'APPROVER' && facts.canReadTranscript === true;
+    if (!facts || facts.role !== 'APPROVER' || facts.canReadTranscript !== true)
+      return false;
+    const meeting = one(
+      await read.$queryRaw`SELECT lifecycle FROM meetings WHERE id=${actor.meetingId}::uuid`,
+    );
+    if (!meeting || meeting.lifecycle === 'CANCELLED') return false;
+    if (facts.departmentId !== null) {
+      const department = one(
+        await read.$queryRaw`SELECT status FROM departments WHERE id=${facts.departmentId}::uuid FOR SHARE`,
+      );
+      if (!department || department.status !== 'ACTIVE') return false;
+      const member = one(
+        await read.$queryRaw`SELECT can_approve_meetings AS "canApproveMeetings" FROM department_memberships WHERE department_id=${facts.departmentId}::uuid AND user_id=${actor.actorId}::uuid AND revoked_at IS NULL FOR SHARE`,
+      );
+      if (!member || member.canApproveMeetings !== true) return false;
+    }
+    return true;
   }
 
   async duplicateReady(
@@ -383,22 +428,34 @@ export class PostgresTranscriptPinSelector {
       if (
         !meeting ||
         meeting.id !== meetingId ||
-        (meeting.kind !== 'TECH' && meeting.kind !== 'SALES') ||
-        (meeting.visibility !== 'PRIVATE' &&
-          meeting.visibility !== 'DEPARTMENT') ||
-        meeting.lifecycle === 'CANCELLED' ||
-        !id(meeting.departmentId)
+        meeting.lifecycle === 'CANCELLED'
       )
         return null;
-      const departmentId = meeting.departmentId;
-      const department = one(
-        await tx.$queryRaw`SELECT id FROM departments WHERE id=${departmentId}::uuid AND kind::text=${meeting.kind} AND status='ACTIVE' FOR SHARE`,
-      );
-      if (!department || department.id !== departmentId) return null;
-      const member = one(
-        await tx.$queryRaw`SELECT id FROM department_memberships WHERE department_id=${departmentId}::uuid AND user_id=${actor.id}::uuid AND revoked_at IS NULL FOR UPDATE`,
-      );
-      if (!member) return null;
+      if (meeting.kind === 'GENERAL') {
+        if (
+          meeting.departmentId !== null ||
+          (meeting.visibility !== 'PRIVATE' && meeting.visibility !== 'COMPANY')
+        )
+          return null;
+      } else if (meeting.kind === 'TECH' || meeting.kind === 'SALES') {
+        if (
+          (meeting.visibility !== 'PRIVATE' &&
+            meeting.visibility !== 'DEPARTMENT') ||
+          !id(meeting.departmentId)
+        )
+          return null;
+        const departmentId = meeting.departmentId;
+        const department = one(
+          await tx.$queryRaw`SELECT id FROM departments WHERE id=${departmentId}::uuid AND kind::text=${meeting.kind} AND status='ACTIVE' FOR SHARE`,
+        );
+        if (!department || department.id !== departmentId) return null;
+        const member = one(
+          await tx.$queryRaw`SELECT id FROM department_memberships WHERE department_id=${departmentId}::uuid AND user_id=${actor.id}::uuid AND revoked_at IS NULL FOR UPDATE`,
+        );
+        if (!member) return null;
+      } else {
+        return null;
+      }
       const access = one(
         await tx.$queryRaw`SELECT user_id AS "userId",can_read_transcript AS "canReadTranscript" FROM meeting_access WHERE meeting_id=${meetingId}::uuid AND user_id=${actor.id}::uuid FOR UPDATE`,
       );

@@ -87,6 +87,18 @@ export class MeetingTransfersService {
         `
           )[0];
           if (!meeting) throw new NotFoundException();
+          const departmentStatus =
+            meeting.departmentId === null
+              ? null
+              : ((
+                  await tx.$queryRaw<{ status: string }[]>`
+                    SELECT status FROM departments
+                    WHERE id=${meeting.departmentId}::uuid
+                    FOR SHARE
+                  `
+                )[0]?.status ?? null);
+          if (meeting.departmentId !== null && departmentStatus === null)
+            throw new NotFoundException();
           const memberships =
             meeting.departmentId === null
               ? []
@@ -126,6 +138,10 @@ export class MeetingTransfersService {
           }
           if (meeting.version !== command.version)
             throw new PreconditionFailedException('Meeting version changed');
+          if (meeting.departmentId !== null && departmentStatus !== 'ACTIVE')
+            throw new ConflictException(
+              'Cannot transfer meeting while department is not active',
+            );
           // Never acquire an unanticipated user FK lock after the meeting lock.
           if (meeting.meetingAdminId !== observed?.meetingAdminId)
             throw new ConflictException(

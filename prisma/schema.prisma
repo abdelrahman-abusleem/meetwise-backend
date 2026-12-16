@@ -162,6 +162,8 @@ model User {
   captureConsentEvents MeetingCaptureConsentEvent[]
   captureStopCommandsRequested VexaCaptureStopCommand[]
   captureReconciliations VexaCaptureReconciliation[]
+  transcriptAccessAuditsActed MeetingTranscriptAccessAudit[] @relation("TranscriptAccessActor")
+  transcriptAccessAuditsTargeted MeetingTranscriptAccessAudit[] @relation("TranscriptAccessTarget")
   cancellationRequests CancellationRequest[]
   cancellationSubmissions CancellationSubmission[]
   cancellationRequestAudit CancellationRequestAudit[]
@@ -475,6 +477,7 @@ model Meeting {
   duplicateCandidatesAsSource DuplicateCandidate[] @relation("DuplicateCandidateMeeting")
   captureConsents MeetingCaptureConsent[]
   captureConsentEvents MeetingCaptureConsentEvent[]
+  transcriptAccessAudits MeetingTranscriptAccessAudit[]
   @@index([departmentId,createdAt,id])
   @@index([meetingAdminId,lifecycle])
   @@map("meetings")
@@ -1638,4 +1641,23 @@ model VexaCaptureReconciliation {
   @@unique([botSessionId, meetingId])
   @@index([meetingId, reconciledAt(sort: Desc)], map:"vexa_capture_reconciliations_meeting_idx")
   @@map("vexa_capture_reconciliations")
+}
+
+model MeetingTranscriptAccessAudit {
+  id String @id @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  targetUserId String @map("target_user_id") @db.Uuid
+  action String
+  reason String?
+  keyHash String @map("key_hash")
+  payloadHash String @map("payload_hash")
+  response Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  actor User @relation("TranscriptAccessActor", fields:[actorId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  targetUser User @relation("TranscriptAccessTarget", fields:[targetUserId], references:[id], onDelete:Restrict, onUpdate:NoAction)
+  @@unique([actorId, keyHash], map:"meeting_transcript_access_audit_actor_key_unique")
+  @@index([meetingId, createdAt(sort: Desc), id(sort: Desc)], map:"meeting_transcript_access_audit_meeting_created_idx")
+  @@map("meeting_transcript_access_audit")
 }
