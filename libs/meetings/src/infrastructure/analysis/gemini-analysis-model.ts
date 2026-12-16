@@ -39,7 +39,10 @@ function record(value: unknown): Record<string, unknown> | null {
 
 function version(value: unknown): value is string {
   return (
-    typeof value === 'string' && value.trim().length > 0 && value.length <= 128
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value === value.trim() &&
+    value.length <= 128
   );
 }
 
@@ -65,7 +68,8 @@ export class GeminiAnalysisModel implements AnalysisModelPort {
       !MODEL.test(config.modelId) ||
       !version(config.templateVersion) ||
       !version(config.promptVersion) ||
-      config.promptVersion === MIXED_PROMPT_SUFFIX ||
+      (config.promptVersion.endsWith(MIXED_PROMPT_SUFFIX) &&
+        !version(config.promptVersion.slice(0, -MIXED_PROMPT_SUFFIX.length))) ||
       !version(config.schemaVersion) ||
       !Array.isArray(config.allowedKinds) ||
       !config.allowedKinds.length ||

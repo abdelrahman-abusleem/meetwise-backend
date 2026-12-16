@@ -1,6 +1,6 @@
-// Neutral queue contract shared by the API retry producer and the worker
-// dispatcher/processor. Keeping it free of Nest or BullMQ classes lets the API
-// import the contract without pulling worker-only classes into its bundle.
+// Neutral execution contract shared by the API durable retry receipt checks
+// and the worker dispatcher/processor. Keeping it free of Nest or BullMQ
+// classes lets the API import attempt bounds without pulling worker modules.
 export const EXTERNAL_EXECUTION_QUEUE = 'external-execution';
 export const EXTERNAL_EXECUTION_JOB = 'execute.create.v1';
 export const EXTERNAL_EXECUTION_RETRY_JOB = 'execute.create.retry.v1';

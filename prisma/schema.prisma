@@ -148,6 +148,7 @@ model User {
   meetingScheduleRevisions MeetingScheduleRevision[]
   executionReconciliations ExecutionReconciliation[]
   executionRetryRequests ExecutionRetryRequest[]
+  executionKeepUnknownAudits ExecutionKeepUnknownAudit[]
   cancellationRequests CancellationRequest[]
   cancellationSubmissions CancellationSubmission[]
   cancellationRequestAudit CancellationRequestAudit[]
@@ -1146,6 +1147,7 @@ model ExecutionAttempt {
  @@unique([executionId,id,attemptNumber,leaseToken],map:"execution_attempt_fence_key")
  reconciliation ExecutionReconciliation?
  retryRequests ExecutionRetryRequest[]
+ keepUnknownAudits ExecutionKeepUnknownAudit[]
  @@map("execution_attempts")
 }
 
@@ -1251,6 +1253,20 @@ model ExecutionRetryRequest {
  @@id([executionId,actorId,requestKeyHash])
  @@index([executionId,attemptNumber,expectedVersion],map:"execution_retry_request_fence_idx")
  @@map("execution_retry_requests")
+}
+
+model ExecutionKeepUnknownAudit {
+ executionId String @map("execution_id") @db.Uuid
+ attemptNumber Int @map("attempt_number")
+ actorId String @map("actor_id") @db.Uuid
+ operatorKeyHash String @map("operator_key_hash") @db.VarChar(64)
+ operatorCommandHash String @map("operator_command_hash") @db.VarChar(64)
+ reason String @db.VarChar(256)
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ attempt ExecutionAttempt @relation(fields:[executionId,attemptNumber],references:[executionId,attemptNumber],onDelete:Restrict,onUpdate:NoAction,map:"execution_keep_unknown_attempt_fkey")
+ actor User @relation(fields:[actorId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+ @@id([executionId,actorId,operatorKeyHash])
+ @@map("execution_keep_unknown_audits")
 }
 
 model CalendarConnection {

@@ -1,6 +1,14 @@
 import { PrismaPg } from '@prisma/adapter-pg';
+import {
+  type PrismaService,
+  SystemRole,
+} from '@meetwise/infrastructure/database';
 import { PrismaClient } from '../../../generated/prisma/client';
+import { ActorAuthorityService } from '../src/modules/auth/services/actor-authority.service';
+import type { AuthenticatedUser } from '../src/modules/auth/auth.types';
+import { CancellationDecisionService } from '../src/modules/meetings/cancellation-decision.service';
 import { CancellationDecisionStore } from '../src/modules/meetings/cancellation-decision.store';
+import { MeetingSchedulingService } from '../src/modules/meetings/meeting-scheduling.service';
 import { randomUUID } from 'node:crypto';
 import { Pool, type PoolClient } from 'pg';
 import {
@@ -61,9 +69,29 @@ describe('Vexa capture admission with owned PostgreSQL', () => {
       try {
         const runner = transactionRunner(pool);
         const userId = randomUUID();
+        const familyId = randomUUID();
         const connectionId = randomUUID();
         await runner.$executeRaw`INSERT INTO users(id,email,name,role,password_hash,updated_at)
           VALUES(${userId}::uuid,${userId + '@example.invalid'},'Synthetic manager','OWNER','unusable',clock_timestamp())`;
+        await runner.$executeRaw`INSERT INTO auth_sessions(id,user_id,refresh_hash,token_version,expires_at,updated_at)
+          VALUES(${familyId}::uuid,${userId}::uuid,${familyId},0,clock_timestamp()+interval '1 day',clock_timestamp())`;
+        const actor: AuthenticatedUser = {
+          id: userId,
+          email: userId + '@example.invalid',
+          role: SystemRole.OWNER,
+          familyId,
+          tokenVersion: 0,
+        };
+        const authority = new ActorAuthorityService();
+        const cancellationService = new CancellationDecisionService(
+          prisma as unknown as PrismaService,
+          authority,
+          new CancellationDecisionStore(),
+        );
+        const schedulingService = new MeetingSchedulingService(
+          prisma as unknown as PrismaService,
+          authority,
+        );
         async function schedule(
           nativeMeetingId: string,
           sessionVersion: number,
@@ -88,19 +116,28 @@ describe('Vexa capture admission with owned PostgreSQL', () => {
           };
         }
         let consent = false;
+        let nextProviderId = 320;
         const transport = jest
           .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-          .mockResolvedValue(
-            new Response(
-              JSON.stringify({
-                id: 321,
-                platform: 'google_meet',
-                native_meeting_id: 'abc-defg-hij',
-                status: 'active',
-              }),
-              { status: 201 },
-            ),
-          );
+          .mockImplementation((_url, init) => {
+            const parsed = JSON.parse(
+              typeof init?.body === 'string' ? init.body : '{}',
+            ) as {
+              native_meeting_id?: string;
+            };
+            nextProviderId++;
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  id: nextProviderId,
+                  platform: 'google_meet',
+                  native_meeting_id: parsed.native_meeting_id ?? 'abc-defg-hij',
+                  status: 'active',
+                }),
+                { status: 201 },
+              ),
+            );
+          });
         const runtime = () =>
           new PostgresVexaCaptureRuntime(
             runner,
@@ -163,42 +200,167 @@ describe('Vexa capture admission with owned PostgreSQL', () => {
         const reason = 'Synthetic cancellation';
         await runner.$executeRaw`INSERT INTO cancellation_requests(id,meeting_id,requested_by_id,reason)
           VALUES(${requestId}::uuid,${uncertain.meetingId}::uuid,${userId}::uuid,${reason})`;
-        const decisions = new CancellationDecisionStore();
         await expect(
-          prisma.$transaction(async (tx) => {
-            await tx.$queryRaw`SELECT id FROM meetings WHERE id=${uncertain.meetingId}::uuid FOR UPDATE`;
-            const current = await decisions.current(
-              tx,
-              requestId,
-              uncertain.meetingId,
-            );
-            if (!current)
-              throw new Error('Expected synthetic cancellation request');
-            return decisions.persist(
-              tx,
-              current,
-              userId,
-              'APPROVED',
-              reason,
-              { keyHash: 'a'.repeat(64), payloadHash: 'b'.repeat(64) },
-              { version: 0, scheduleVersion: 1, lifecycle: 'SCHEDULED' },
-            );
-          }),
+          cancellationService.decide(
+            actor,
+            requestId,
+            { decision: 'APPROVE', reason },
+            randomUUID(),
+            '"0"',
+          ),
         ).rejects.toThrow('Capture coordination required');
+        await expect(
+          schedulingService.apply(
+            actor,
+            uncertain.meetingId,
+            {
+              command: 'RESCHEDULE',
+              expectedVersion: 0,
+              expectedScheduleVersion: 1,
+              meetUrl: 'https://meet.google.com/unk-nown-aaa',
+              scheduledAtUtc: new Date(Date.now() + 3_600_000).toISOString(),
+            },
+            randomUUID(),
+          ),
+        ).rejects.toThrow('Capture coordination required');
+        // REJECT still succeeds when a dispatch exists and leaves the meeting SCHEDULED.
+        await expect(
+          cancellationService.decide(
+            actor,
+            requestId,
+            { decision: 'REJECT', reason: 'Keep scheduled' },
+            randomUUID(),
+            '"0"',
+          ),
+        ).resolves.toMatchObject({ status: 'REJECTED' });
         expect(
           await runner.$queryRaw`SELECT lifecycle,schedule_version FROM meetings WHERE id=${uncertain.meetingId}::uuid`,
         ).toEqual([{ lifecycle: 'SCHEDULED', schedule_version: 1 }]);
         expect(
           await runner.$queryRaw`SELECT status,version FROM cancellation_requests WHERE id=${requestId}::uuid`,
-        ).toEqual([{ status: 'REQUESTED', version: 0 }]);
-        expect(transport).toHaveBeenCalledTimes(2);
-        expect(
-          await runner.$queryRaw`SELECT state,provider_meeting_id::text AS id
-          FROM vexa_capture_dispatches ORDER BY state`,
-        ).toEqual([
-          { state: 'BOUND', id: '321' },
-          { state: 'UNKNOWN', id: null },
+        ).toEqual([{ status: 'REJECTED', version: 1 }]);
+
+        // In-flight DISPATCHING blocks both APPROVE cancellation and RESCHEDULE.
+        const inflight = await schedule('inf-ligh-taa', 1);
+        const inflightCancelId = randomUUID();
+        await runner.$executeRaw`INSERT INTO cancellation_requests(id,meeting_id,requested_by_id,reason)
+          VALUES(${inflightCancelId}::uuid,${inflight.meetingId}::uuid,${userId}::uuid,${reason})`;
+        let releaseFetch!: () => void;
+        let fetchEntered!: () => void;
+        const entered = new Promise<void>((r) => {
+          fetchEntered = r;
+        });
+        const gate = new Promise<void>((r) => {
+          releaseFetch = r;
+        });
+        transport.mockImplementationOnce(async () => {
+          fetchEntered();
+          await gate;
+          nextProviderId++;
+          return new Response(
+            JSON.stringify({
+              id: nextProviderId,
+              platform: 'google_meet',
+              native_meeting_id: 'inf-ligh-taa',
+              status: 'active',
+            }),
+            { status: 201 },
+          );
+        });
+        const inflightStart = capture.start(inflight);
+        await entered;
+        await expect(
+          cancellationService.decide(
+            actor,
+            inflightCancelId,
+            { decision: 'APPROVE', reason },
+            randomUUID(),
+            '"0"',
+          ),
+        ).rejects.toThrow('Capture coordination required');
+        await expect(
+          schedulingService.apply(
+            actor,
+            inflight.meetingId,
+            {
+              command: 'RESCHEDULE',
+              expectedVersion: 0,
+              expectedScheduleVersion: 1,
+              meetUrl: 'https://meet.google.com/inf-ligh-taa',
+              scheduledAtUtc: new Date(Date.now() + 7_200_000).toISOString(),
+            },
+            randomUUID(),
+          ),
+        ).rejects.toThrow('Capture coordination required');
+        releaseFetch();
+        await expect(inflightStart).resolves.toEqual({
+          kind: 'ACCEPTED',
+          providerMeetingId: expect.any(Number) as number,
+        });
+        // BOUND also fences both mutations.
+        await expect(
+          cancellationService.decide(
+            actor,
+            inflightCancelId,
+            { decision: 'APPROVE', reason },
+            randomUUID(),
+            '"0"',
+          ),
+        ).rejects.toThrow('Capture coordination required');
+
+        // Concurrent race on the same meeting: strict mutual exclusion between capture.start and APPROVE/RESCHEDULE.
+        const raceCancel = await schedule('rac-ecan-cel', 1);
+        const raceCancelId = randomUUID();
+        await runner.$executeRaw`INSERT INTO cancellation_requests(id,meeting_id,requested_by_id,reason)
+          VALUES(${raceCancelId}::uuid,${raceCancel.meetingId}::uuid,${userId}::uuid,${reason})`;
+        const [startOutcome, cancelOutcome] = await Promise.allSettled([
+          capture.start(raceCancel),
+          cancellationService.decide(
+            actor,
+            raceCancelId,
+            { decision: 'APPROVE', reason },
+            randomUUID(),
+            '"0"',
+          ),
         ]);
+        const startWon =
+          startOutcome.status === 'fulfilled' &&
+          startOutcome.value.kind === 'ACCEPTED';
+        const cancelWon = cancelOutcome.status === 'fulfilled';
+        expect(startWon !== cancelWon).toBe(true);
+
+        const raceSched = await schedule('rac-esch-edu', 1);
+        const [startSchedOutcome, reschedOutcome] = await Promise.allSettled([
+          capture.start(raceSched),
+          schedulingService.apply(
+            actor,
+            raceSched.meetingId,
+            {
+              command: 'RESCHEDULE',
+              expectedVersion: 0,
+              expectedScheduleVersion: 1,
+              meetUrl: 'https://meet.google.com/rac-esch-edu',
+              scheduledAtUtc: new Date(Date.now() + 10_800_000).toISOString(),
+            },
+            randomUUID(),
+          ),
+        ]);
+        const startSchedWon =
+          startSchedOutcome.status === 'fulfilled' &&
+          startSchedOutcome.value.kind === 'ACCEPTED';
+        const reschedWon = reschedOutcome.status === 'fulfilled';
+        expect(startSchedWon !== reschedWon).toBe(true);
+
+        const dispatches = await runner.$queryRaw<
+          { state: string; id: string | null }[]
+        >`SELECT state,provider_meeting_id::text AS id
+          FROM vexa_capture_dispatches ORDER BY state, provider_meeting_id NULLS LAST`;
+        expect(dispatches).toEqual(
+          expect.arrayContaining([
+            { state: 'BOUND', id: '321' },
+            { state: 'UNKNOWN', id: null },
+          ]),
+        );
       } finally {
         await prisma.$disconnect();
         await pool.end();

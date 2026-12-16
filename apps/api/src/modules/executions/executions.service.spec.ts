@@ -12,9 +12,10 @@ import { ExecutionsService } from './executions.service';
 
 const MEETING_ID = '33333333-3333-3333-3333-333333333333';
 const EXECUTION_ID = '44444444-4444-4444-4444-444444444444';
+const FAMILY_ID = '66666666-6666-6666-6666-666666666666';
 const ACTOR = {
   id: '55555555-5555-5555-5555-555555555555',
-  familyId: '66666666-6666-6666-6666-666666666666',
+  familyId: FAMILY_ID,
   tokenVersion: 0,
 } as never;
 
@@ -26,9 +27,11 @@ interface Script {
   readonly access?: Row[];
   readonly execution?: Row | null;
   readonly reconciliation?: Row[];
+  readonly keepUnknownReceipts?: Row[];
   readonly retryReceipts?: Row[];
   readonly updateReturnsId?: boolean;
   readonly user?: Row;
+  readonly sessionLive?: boolean;
 }
 
 function fakeDb(script: Script) {
@@ -40,6 +43,12 @@ function fakeDb(script: Script) {
         $queryRaw(parts: TemplateStringsArray, ...values: readonly unknown[]) {
           const sql = parts.join(' ').replace(/\s+/g, ' ');
           queries.push(sql);
+          if (sql.includes('FROM auth_sessions'))
+            return Promise.resolve(
+              script.sessionLive === false ? [] : [{ id: FAMILY_ID }],
+            );
+          if (sql.includes('FROM execution_keep_unknown_audits'))
+            return Promise.resolve(script.keepUnknownReceipts ?? []);
           if (sql.includes('FROM execution_reconciliations'))
             return Promise.resolve(script.reconciliation ?? []);
           if (sql.includes('FROM execution_retry_requests'))
@@ -53,7 +62,13 @@ function fakeDb(script: Script) {
                   : [],
             );
           if (sql.includes('FROM meetings'))
-            return Promise.resolve(script.meeting ?? []);
+            return Promise.resolve(
+              (script.meeting ?? []).map((row) => ({
+                lifecycle: 'ENDED',
+                departmentActive: true,
+                ...row,
+              })),
+            );
           if (sql.includes('FROM department_memberships'))
             return Promise.resolve(script.memberships ?? []);
           if (sql.includes('FROM meeting_access'))
@@ -106,6 +121,7 @@ const baseExecution = {
   externalUrl: null,
   version: 3,
   meetingId: MEETING_ID,
+  routeEnabled: true,
 };
 
 describe('execution status, retry and operator resolution', () => {
@@ -367,7 +383,7 @@ describe('execution status, retry and operator resolution', () => {
     expect(writes).toHaveLength(0);
   });
 
-  it('keeps UNKNOWN for later reconciliation as an explicit no-op', async () => {
+  it('keeps UNKNOWN for later reconciliation and audits actor-scoped replay', async () => {
     const { service, writes } = fakeDb({
       meeting: [{ id: MEETING_ID, departmentId: null, visibility: 'COMPANY' }],
       user: { role: 'OWNER', isActive: true },
@@ -383,7 +399,178 @@ describe('execution status, retry and operator resolution', () => {
       status: 'UNKNOWN',
       requestId: 'resolve-key-3',
     });
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.sql).toContain(
+      'INSERT INTO execution_keep_unknown_audits',
+    );
+
+    const keepHash = createHash('sha256')
+      .update(
+        JSON.stringify([
+          'KEEP_UNKNOWN',
+          'awaiting-provider-evidence',
+          null,
+          null,
+        ]),
+      )
+      .digest('hex');
+    const replay = fakeDb({
+      meeting: [{ id: MEETING_ID, departmentId: null, visibility: 'COMPANY' }],
+      user: { role: 'OWNER', isActive: true },
+      execution: { ...baseExecution, status: 'UNKNOWN', attemptCount: 2 },
+      keepUnknownReceipts: [{ commandHash: keepHash }],
+    });
+    await expect(
+      replay.service.resolveUnknown(ACTOR, EXECUTION_ID, 'resolve-key-3', {
+        resolution: 'KEEP_UNKNOWN',
+        reason: 'awaiting-provider-evidence',
+      }),
+    ).resolves.toEqual({
+      operationId: EXECUTION_ID,
+      status: 'UNKNOWN',
+      requestId: 'resolve-key-3',
+    });
+    await expect(
+      replay.service.resolveUnknown(ACTOR, EXECUTION_ID, 'resolve-key-3', {
+        resolution: 'PROVEN_NO_EFFECT',
+        reason: 'provider-not-found',
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(replay.writes).toHaveLength(0);
+  });
+
+  it('denies execution visibility and retry when department membership or approval flag is revoked', async () => {
+    const deptId = '77777777-7777-7777-7777-777777777777';
+    const revokedMember = fakeDb({
+      meeting: [
+        { id: MEETING_ID, departmentId: deptId, visibility: 'PRIVATE' },
+      ],
+      memberships: [],
+      access: [{ role: 'APPROVER' }],
+      execution: baseExecution,
+    });
+    await expect(
+      revokedMember.service.status(ACTOR, EXECUTION_ID),
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    const noApproveFlag = fakeDb({
+      meeting: [
+        { id: MEETING_ID, departmentId: deptId, visibility: 'DEPARTMENT' },
+      ],
+      memberships: [{ role: 'MEMBER', canApproveMeetings: false }],
+      access: [{ role: 'APPROVER' }],
+      execution: baseExecution,
+    });
+    await expect(
+      noApproveFlag.service.retry(ACTOR, EXECUTION_ID, 'retry-key-2', '"3"'),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('refuses retry when route is disabled, department inactive, or meeting cancelled', async () => {
+    for (const override of [
+      { execution: { ...baseExecution, routeEnabled: false } },
+      {
+        meeting: [
+          {
+            id: MEETING_ID,
+            departmentId: null,
+            visibility: 'COMPANY',
+            departmentActive: false,
+          },
+        ],
+      },
+      {
+        meeting: [
+          {
+            id: MEETING_ID,
+            departmentId: null,
+            visibility: 'COMPANY',
+            lifecycle: 'CANCELLED',
+          },
+        ],
+      },
+    ]) {
+      const { service, writes } = fakeDb({
+        meeting: [
+          { id: MEETING_ID, departmentId: null, visibility: 'COMPANY' },
+        ],
+        access: [{ role: 'APPROVER' }],
+        execution: baseExecution,
+        ...override,
+      });
+      await expect(service.status(ACTOR, EXECUTION_ID)).resolves.toMatchObject({
+        retryAllowed: false,
+      });
+      await expect(
+        service.retry(ACTOR, EXECUTION_ID, 'retry-key-3', '"3"'),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(writes).toHaveLength(0);
+    }
+  });
+
+  it('replays matching retry receipt without writes and rejects version conflict on key reuse', async () => {
+    const { service, writes } = fakeDb({
+      meeting: [{ id: MEETING_ID, departmentId: null, visibility: 'COMPANY' }],
+      access: [{ role: 'APPROVER' }],
+      execution: baseExecution,
+      retryReceipts: [{ version: 3 }],
+    });
+    await expect(
+      service.retry(ACTOR, EXECUTION_ID, 'retry-key-1', '"3"'),
+    ).resolves.toEqual({
+      operationId: EXECUTION_ID,
+      status: 'RETRY_ACCEPTED',
+      requestId: 'retry-key-1',
+    });
+    await expect(
+      service.retry(ACTOR, EXECUTION_ID, 'retry-key-1', '"4"'),
+    ).rejects.toBeInstanceOf(ConflictException);
     expect(writes).toHaveLength(0);
+  });
+
+  it('rejects unexpected resolution fields, control chars, query strings, and fragments in external references', async () => {
+    const { service, queries } = fakeDb({});
+    for (const body of [
+      {
+        resolution: 'REMOTE_FOUND',
+        reason: 'ok',
+        externalId: '77',
+        extra: true,
+      },
+      {
+        resolution: 'REMOTE_FOUND',
+        reason: 'ok',
+        externalId: '77\n',
+      },
+      {
+        resolution: 'REMOTE_FOUND',
+        reason: 'ok',
+        externalId: ' 77',
+      },
+      {
+        resolution: 'REMOTE_FOUND',
+        reason: 'ok',
+        externalId: '77',
+        externalUrl: 'https://github.com/org/repo/issues/1\r\nInjected',
+      },
+      {
+        resolution: 'REMOTE_FOUND',
+        reason: 'ok',
+        externalId: '77',
+        externalUrl: 'https://github.com/org/repo/issues/1?token=secret',
+      },
+      {
+        resolution: 'REMOTE_FOUND',
+        reason: 'ok',
+        externalId: '77',
+        externalUrl: 'https://github.com/org/repo/issues/1#frag',
+      },
+    ]) {
+      await expect(
+        service.resolveUnknown(ACTOR, EXECUTION_ID, 'resolve-key-bad', body),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    }
+    expect(queries).toHaveLength(0);
   });
 
   it('refuses operator resolution for a non-operator member', async () => {

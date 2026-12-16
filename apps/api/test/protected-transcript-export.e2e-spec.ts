@@ -222,7 +222,7 @@ describe('Protected transcript HTTP to worker (owned PG and Redis)', () => {
           await tx.$executeRaw`INSERT INTO meetings(id,kind,department_id,visibility,title,created_by_id,meeting_admin_id,lifecycle) VALUES(${meetingId}::uuid,'TECH',${departmentId}::uuid,'PRIVATE','Synthetic meeting',${userId}::uuid,${userId}::uuid,'IN_PROGRESS')`;
           await tx.$executeRaw`INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES(${meetingId}::uuid,${userId}::uuid,'MEETING_ADMIN',true)`;
           await tx.$executeRaw`INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES(${approverId}::uuid,${approverEmail},'Synthetic approver','MEMBER','unusable',clock_timestamp())`;
-          await tx.$executeRaw`INSERT INTO department_memberships(id,department_id,user_id,role) VALUES(${randomUUID()}::uuid,${departmentId}::uuid,${approverId}::uuid,'MEMBER')`;
+          await tx.$executeRaw`INSERT INTO department_memberships(id,department_id,user_id,role,can_approve_meetings) VALUES(${randomUUID()}::uuid,${departmentId}::uuid,${approverId}::uuid,'MEMBER',true)`;
           await tx.$executeRaw`INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES(${meetingId}::uuid,${approverId}::uuid,'APPROVER',true)`;
           await tx.$executeRaw`INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES(${reviewerId}::uuid,${reviewerEmail},'Synthetic reviewer','MEMBER','unusable',clock_timestamp())`;
           await tx.$executeRaw`INSERT INTO users(id,email,name,role,password_hash,updated_at) VALUES(${operatorId}::uuid,${operatorEmail},'Synthetic operator','MEMBER','unusable',clock_timestamp())`;

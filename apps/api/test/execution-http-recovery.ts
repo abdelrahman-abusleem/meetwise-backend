@@ -52,14 +52,19 @@ export async function verifyExecutionHttpRecovery({
       .set('Cookie', cookies)
       .set('Idempotency-Key', key)
       .set('If-Match', version);
+  const keepKey = randomUUID();
   const resolutionKey = randomUUID();
   const reason = 'synthetic-provider-confirmed-no-effect';
-  const resolve = (resolution: string, cookies = operatorCookies) =>
+  const resolve = (
+    resolution: string,
+    cookies = operatorCookies,
+    key = resolutionKey,
+  ) =>
     request(server)
       .post(path + '/resolve-unknown')
       .set('Origin', origin)
       .set('Cookie', cookies)
-      .set('Idempotency-Key', resolutionKey)
+      .set('Idempotency-Key', key)
       .send({ resolution, reason });
 
   const unauthorized = await request(server).get(path).expect(401);
@@ -90,11 +95,21 @@ export async function verifyExecutionHttpRecovery({
     unknownRetry.body,
   );
   await resolve('PROVEN_NO_EFFECT', approverCookies).expect(403);
-  await resolve('KEEP_UNKNOWN').expect(200, {
+  await resolve('KEEP_UNKNOWN', operatorCookies, keepKey).expect(200, {
     operationId: executionId,
     status: 'UNKNOWN',
-    requestId: resolutionKey,
+    requestId: keepKey,
   });
+  await resolve('KEEP_UNKNOWN', operatorCookies, keepKey).expect(200);
+  await resolve('PROVEN_NO_EFFECT', operatorCookies, keepKey).expect(409);
+  expect(
+    (
+      await pool.query(
+        'SELECT attempt_number, actor_id, reason FROM execution_keep_unknown_audits WHERE execution_id=$1',
+        [executionId],
+      )
+    ).rows,
+  ).toEqual([{ attempt_number: 1, actor_id: operatorId, reason }]);
   const reconciliation = () =>
     pool.query(
       'SELECT attempt_number, resolution, reason_code, operator_actor_id, operator_key_hash FROM execution_reconciliations WHERE execution_id=$1',
@@ -183,6 +198,15 @@ export async function verifyExecutionHttpRecovery({
     await pool.query(
       'INSERT INTO meeting_access(meeting_id,user_id,role,can_read_transcript) VALUES($1,$2,$3,true)',
       [meetingId, approverId, 'APPROVER'],
+    );
+    await pool.query(
+      'UPDATE department_memberships SET can_approve_meetings=false WHERE user_id=$1',
+      [approverId],
+    );
+    expect(await restartDispatch()).toBe(0);
+    await pool.query(
+      'UPDATE department_memberships SET can_approve_meetings=true WHERE user_id=$1',
+      [approverId],
     );
     expect(await restartDispatch()).toBe(1);
   } finally {

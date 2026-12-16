@@ -202,6 +202,17 @@ test('existing and non-opt-in prompt versions retain their exact original instru
 });
 
 test('mixed prompt rollout serves only the active and immediately preceding prompt', async () => {
+  for (const invalidPrompt of ['-mixed-v1', ' -mixed-v1', '  prompt-v1  ']) {
+    assert.throws(
+      () => new GeminiAnalysisModel({ ...config, promptVersion: invalidPrompt }),
+      { message: 'gemini-analysis-config-invalid' },
+    );
+  }
+  const legacyOnly = new GeminiAnalysisModel(config, async () =>
+    response(JSON.stringify(output)),
+  );
+  await assert.rejects(legacyOnly.invoke(mixedIdentity, input));
+
   let calls = 0;
   const model = new GeminiAnalysisModel(mixedConfig, async (_url, request) => {
     calls++;
@@ -219,6 +230,22 @@ test('mixed prompt rollout serves only the active and immediately preceding prom
   assert.deepEqual(await model.invoke(identity, input), output);
   assert.deepEqual(await model.invoke(mixedIdentity, input), output);
   assert.equal(calls, 2);
+
+  let countCalls = 0;
+  const counter = new GeminiAnalysisModel(mixedConfig, async (_url, request) => {
+    countCalls++;
+    const body = JSON.parse(request.body);
+    assert.equal(
+      body.generateContentRequest.systemInstruction.parts[0].text.includes(
+        'Egyptian Arabic',
+      ),
+      countCalls === 2,
+    );
+    return new Response(JSON.stringify({ totalTokens: 42 }), { status: 200 });
+  });
+  assert.equal(await counter.countTokens(identity, input), 42);
+  assert.equal(await counter.countTokens(mixedIdentity, input), 42);
+  assert.equal(countCalls, 2);
 });
 
 test('transport errors are sanitized, not retried; invalid model JSON is repairable', async () => {
