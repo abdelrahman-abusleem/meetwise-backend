@@ -46,10 +46,7 @@ async function classifyAuthFailure(response: Response): Promise<never> {
       }
       if (
         reasons.some(
-          (r) =>
-            r === 'insufficientPermissions' ||
-            r === 'authError' ||
-            r === 'forbidden',
+          (r) => r === 'insufficientPermissions' || r === 'authError',
         )
       ) {
         throw new GoogleCalendarGrantRevoked(
@@ -78,15 +75,47 @@ function identifier(value: unknown): string {
   if (
     typeof value !== 'string' ||
     value.trim().length === 0 ||
-    value.length > 8192
+    value.length > 1024 ||
+    value === '.' ||
+    value === '..'
   )
     throw new Error('calendar-provider-invalid-response');
   return value;
 }
 
+const RFC3339 =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/;
+
 function normalizeInstant(value: unknown): string {
   const raw = identifier(value);
-  if (!/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(raw))
+  const match = RFC3339.exec(raw);
+  if (!match) throw new Error('calendar-provider-invalid-response');
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const tzHour = match[10] ? Number(match[10]) : 0;
+  const tzMinute = match[11] ? Number(match[11]) : 0;
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    tzHour > 23 ||
+    tzMinute > 59
+  )
+    throw new Error('calendar-provider-invalid-response');
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  )
     throw new Error('calendar-provider-invalid-response');
   const date = new Date(raw);
   if (!Number.isFinite(date.getTime()))
@@ -190,18 +219,41 @@ export class GoogleCalendarOccurrenceReader implements CalendarOccurrenceReader 
       (await this.fetchPages(snapshot.cursor, token)) ??
       (await this.fetchPages(null, token));
     if (result === null) throw new Error('calendar-provider-invalid-response');
+    const occurrences = [...result.occurrences];
+    // On a full scan, verify any bound event absent from the rolling expansion
+    // horizon directly before letting the planner treat it as cancelled.
+    if (result.fullSnapshot && snapshot.boundProviderEventIds?.length) {
+      const seenProviderIds = new Set(
+        occurrences
+          .map((item) => item.providerEventId)
+          .filter((id): id is string => typeof id === 'string'),
+      );
+      for (const boundId of snapshot.boundProviderEventIds) {
+        if (seenProviderIds.has(boundId)) continue;
+        const direct = await this.readEvent(boundId, token);
+        if (direct !== null) {
+          occurrences.push(normalizeEvent(direct, result.calendarZone));
+        }
+      }
+    }
     const changedSeries = new Set(
-      result.occurrences
+      occurrences
         .filter((item) => item.originalStartAtUtc !== null)
         .map((item) => item.eventId),
     );
     const series: CalendarSeriesSnapshot[] = [];
     for (const id of snapshot.seriesIds ?? []) {
       if (!result.fullSnapshot && !changedSeries.has(id)) continue;
-      const entry = await this.readSeries(id, token);
+      const entry = await this.readSeries(id, token, result.calendarZone);
       if (entry !== null) series.push(entry);
     }
-    return series.length ? { ...result, series } : result;
+    const page: CalendarOccurrencePage = {
+      occurrences,
+      nextCursor: result.nextCursor,
+      ...(result.fullSnapshot ? { fullSnapshot: true } : {}),
+      ...(series.length ? { series } : {}),
+    };
+    return page;
   }
 
   async fetchEvent(
@@ -232,11 +284,16 @@ export class GoogleCalendarOccurrenceReader implements CalendarOccurrenceReader 
   private async readSeries(
     id: string,
     token: string,
+    fallbackTimeZone?: string,
   ): Promise<CalendarSeriesSnapshot | null> {
     const event = await this.readEvent(id, token);
     if (event === null || event.status === 'cancelled') return null;
     const recurrence: unknown = event.recurrence;
-    const timeZone = identifier(object(event.start).timeZone);
+    const start = object(event.start);
+    const timeZone =
+      start.timeZone === undefined
+        ? (fallbackTimeZone ?? (await this.primaryTimeZone(token)))
+        : identifier(start.timeZone);
     if (
       !isCalendarTimeZone(timeZone) ||
       !Array.isArray(recurrence) ||
@@ -257,6 +314,8 @@ export class GoogleCalendarOccurrenceReader implements CalendarOccurrenceReader 
     url.searchParams.set('fields', 'timeZone');
     url.searchParams.set('maxResults', '1');
     const response = await this.get(url, token);
+    if (response.status === 401 || response.status === 403)
+      await classifyAuthFailure(response);
     if (!response.ok) throw new Error('calendar-provider-unavailable');
     const { timeZone } = await readCalendarJson(response, 4096);
     if (!isCalendarTimeZone(timeZone))
@@ -297,12 +356,14 @@ export class GoogleCalendarOccurrenceReader implements CalendarOccurrenceReader 
   private async fetchPages(
     cursor: string | null,
     accessToken: string,
-  ): Promise<CalendarOccurrencePage | null> {
+  ): Promise<
+    (CalendarOccurrencePage & { readonly calendarZone: string }) | null
+  > {
     const occurrences: CalendarOccurrence[] = [];
     const pageTokens = new Set<string>();
     const url = new URL(EVENTS_URL);
     url.searchParams.set('singleEvents', 'true');
-    url.searchParams.set('showDeleted', 'true');
+    if (cursor !== null) url.searchParams.set('showDeleted', 'true');
     url.searchParams.set('maxResults', '250');
     url.searchParams.set(
       'fields',
@@ -330,6 +391,7 @@ export class GoogleCalendarOccurrenceReader implements CalendarOccurrenceReader 
           occurrences,
           nextCursor: identifier(parsed.nextSyncToken),
           fullSnapshot: cursor === null,
+          calendarZone,
         };
       }
       const pageToken = identifier(parsed.nextPageToken);

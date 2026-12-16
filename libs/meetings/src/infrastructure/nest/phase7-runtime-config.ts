@@ -409,7 +409,12 @@ function googleCalendar(value: unknown): GoogleCalendarConfig | undefined {
   if (value === undefined) return undefined;
   const input = object(value);
   const redirectUri = text(input.redirectUri, 2048);
-  const redirect = new URL(redirectUri);
+  let redirect: URL;
+  try {
+    redirect = new URL(redirectUri);
+  } catch {
+    fail();
+  }
   if (
     redirect.protocol !== 'https:' ||
     redirect.username ||
@@ -419,9 +424,12 @@ function googleCalendar(value: unknown): GoogleCalendarConfig | undefined {
     redirect.pathname !== '/calendar/oauth/google/callback'
   )
     fail();
+  const clientId = text(input.clientId, 512);
+  const clientSecret = text(input.clientSecret, 512);
+  if (/\s/.test(clientId) || /\s/.test(clientSecret)) fail();
   return Object.freeze({
-    clientId: text(input.clientId, 512),
-    clientSecret: text(input.clientSecret, 512),
+    clientId,
+    clientSecret,
     keyring: keyRing(input.keyring),
     redirectUri,
   });

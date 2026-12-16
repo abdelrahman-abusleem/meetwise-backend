@@ -79,10 +79,16 @@ class CalendarPolling implements OnModuleInit, OnModuleDestroy {
         WITH due AS (
           SELECT c.id
           FROM calendar_connections c JOIN users u ON u.id=c.owner_id
-          WHERE u.is_active AND c.next_sync_at<=now() AND c.refresh_token_ciphertext IS NOT NULL
+          WHERE u.is_active AND NOT u.must_change_password
+            AND c.next_sync_at<=now()
+            AND (c.sync_leased_until IS NULL OR c.sync_leased_until<=now())
+            AND c.refresh_token_ciphertext IS NOT NULL
           ORDER BY c.next_sync_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED
         )
-        UPDATE calendar_connections c SET next_sync_at=now()+interval '10 minutes',version=c.version+1
+        UPDATE calendar_connections c
+        SET next_sync_at=now()+interval '10 minutes',
+          sync_leased_until=now()+interval '5 minutes',
+          version=c.version+1
         FROM due WHERE c.id=due.id RETURNING c.id,c.version
       `;
       if (!claim) return;

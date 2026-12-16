@@ -157,6 +157,16 @@ export function planCalendarOccurrences(
       };
     }
     if (!occurrence) continue;
+    if (occurrence.revision === binding.sourceRevision) continue;
+    if (binding.lifecycle !== 'SCHEDULED') {
+      changes.push({
+        kind: 'NOTICE',
+        meetingId: binding.meetingId,
+        sourceRevision: occurrence.revision,
+        reason: 'MEETING_NOT_SCHEDULABLE',
+      });
+      continue;
+    }
     if (!binding.sourceAuthorized) {
       changes.push({
         kind: 'NOTICE',
@@ -166,7 +176,6 @@ export function planCalendarOccurrences(
       });
       continue;
     }
-    if (occurrence.revision === binding.sourceRevision) continue;
     if (occurrence.state === 'CANCELLED') {
       changes.push({
         kind: 'NOTICE',
@@ -176,10 +185,7 @@ export function planCalendarOccurrences(
       });
       continue;
     }
-    if (
-      occurrence.state === 'UNSCHEDULABLE' ||
-      !['DRAFT', 'SCHEDULED'].includes(binding.lifecycle)
-    ) {
+    if (occurrence.state === 'UNSCHEDULABLE') {
       changes.push({
         kind: 'NOTICE',
         meetingId: binding.meetingId,
@@ -227,6 +233,7 @@ export interface CalendarSeriesSnapshot {
 
 export interface CalendarSyncSnapshot {
   readonly seriesIds?: readonly string[];
+  readonly boundProviderEventIds?: readonly string[];
   readonly connectionId: string;
   readonly version: number;
   readonly cursor: string | null;

@@ -17,6 +17,7 @@ import {
 import { ManagementTransferPolicy } from '../../../../../libs/meetings/src/domain/management-transfer.policy';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { ActorAuthorityService } from '../auth/services/actor-authority.service';
+import { unlinkMeetingCalendarBinding } from '../../../../../libs/meetings/src/infrastructure/calendar/postgres-calendar-sync.repository';
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const digest = (value: string) =>
@@ -207,20 +208,8 @@ export class MeetingTransfersService {
           DELETE FROM meeting_access WHERE meeting_id=${meetingId}::uuid
             AND user_id=${meeting.meetingAdminId}::uuid AND role='MEETING_ADMIN' AND can_read_transcript=false
         `;
-          const unlinked = await tx.$queryRaw<{ connectionId: string }[]>`
-            DELETE FROM calendar_bindings WHERE meeting_id=${meetingId}::uuid
-            RETURNING connection_id AS "connectionId"
-          `;
+          const unlinked = await unlinkMeetingCalendarBinding(tx, meetingId);
           if (unlinked.length > 0) {
-            for (const row of unlinked) {
-              await tx.$executeRaw`
-                DELETE FROM calendar_series s WHERE s.connection_id=${row.connectionId}::uuid
-                AND NOT EXISTS (
-                  SELECT 1 FROM calendar_bindings b WHERE b.connection_id=s.connection_id
-                  AND b.event_id=s.provider_event_id AND b.original_start_at IS NOT NULL
-                )
-              `;
-            }
             await tx.$executeRaw`
               INSERT INTO notifications(id,recipient_user_id,kind,resource_id,body_safe,state,created_at)
               VALUES(${randomUUID()},${command.targetId}::uuid,'calendar.binding_lost.v1',${meetingId},

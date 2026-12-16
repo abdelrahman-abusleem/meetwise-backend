@@ -175,6 +175,7 @@ model AuthSession {
   createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
   user            User      @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  calendarOauthStates CalendarOAuthState[]
 
   @@index([userId])
   @@map("auth_sessions")
@@ -1287,6 +1288,7 @@ model CalendarConnection {
   refreshTokenCiphertext String? @map("refresh_token_ciphertext")
   syncTokenCiphertext String? @map("sync_token_ciphertext")
   nextSyncAt DateTime @default(now()) @map("next_sync_at") @db.Timestamptz(3)
+  syncLeasedUntil DateTime? @map("sync_leased_until") @db.Timestamptz(3)
   bindings CalendarBinding[]
   series CalendarSeries[]
   notices CalendarSyncNotice[]
@@ -1296,12 +1298,14 @@ model CalendarConnection {
 
 model CalendarOAuthState {
   stateHash String @id @map("state_hash") @db.Char(64)
-  ownerId String @unique @map("owner_id") @db.Uuid
+  ownerId String @map("owner_id") @db.Uuid
   owner User @relation(fields:[ownerId], references:[id], onDelete:Cascade)
   sessionId String @map("session_id") @db.Uuid
+  session AuthSession @relation(fields:[sessionId], references:[id], onDelete:Cascade)
   pkceCiphertext String @map("pkce_ciphertext")
   consumedAt DateTime? @map("consumed_at") @db.Timestamptz(3)
   expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+  @@unique([ownerId, sessionId], map:"calendar_oauth_states_owner_session_key")
   @@index([expiresAt], map:"calendar_oauth_states_expiry_idx")
   @@map("calendar_oauth_states")
 }
@@ -1318,7 +1322,7 @@ model CalendarSeries {
 
 model CalendarBinding {
   meetingId String @id @map("meeting_id") @db.Uuid
-  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Cascade)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
   connectionId String @map("connection_id") @db.Uuid
   connection CalendarConnection @relation(fields:[connectionId], references:[id], onDelete:Restrict)
   providerEventId String @map("provider_event_id") @db.VarChar(1024)
@@ -1333,7 +1337,7 @@ model CalendarBinding {
 model CalendarSyncNotice {
   id String @id @db.Uuid
   meetingId String @map("meeting_id") @db.Uuid
-  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Cascade)
+  meeting Meeting @relation(fields:[meetingId], references:[id], onDelete:Restrict)
   connectionId String @map("connection_id") @db.Uuid
   connection CalendarConnection @relation(fields:[connectionId], references:[id], onDelete:Restrict)
   sourceRevision String @map("source_revision") @db.VarChar(1024)

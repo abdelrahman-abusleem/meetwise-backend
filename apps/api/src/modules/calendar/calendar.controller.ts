@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Header,
+  Headers,
   HttpCode,
   Param,
   ParseUUIDPipe,
@@ -55,8 +56,9 @@ export class CalendarController {
   disconnect(
     @CurrentUser() actor: AuthenticatedUser,
     @Param('id', new ParseUUIDPipe()) id: string,
+    @Headers('if-match') ifMatch?: string,
   ) {
-    return this.calendar.disconnect(actor, id);
+    return this.calendar.disconnect(actor, id, ifMatch);
   }
 
   @Post('calendar/connections/:id/sync')
@@ -76,8 +78,9 @@ export class CalendarController {
     @CurrentUser() actor: AuthenticatedUser,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: unknown,
+    @Headers('if-match') ifMatch?: string,
   ) {
-    return this.calendar.bind(actor, id, body);
+    return this.calendar.bind(actor, id, body, ifMatch);
   }
 
   @Delete('meetings/:id/calendar-binding')
@@ -86,7 +89,8 @@ export class CalendarController {
   unbind(
     @CurrentUser() actor: AuthenticatedUser,
     @Param('id', new ParseUUIDPipe()) id: string,
+    @Headers('if-match') ifMatch?: string,
   ) {
-    return this.calendar.unbind(actor, id);
+    return this.calendar.unbind(actor, id, ifMatch);
   }
 }

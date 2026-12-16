@@ -172,9 +172,13 @@ test('consent and occurrence sync survive new service instances and persist atom
       { status: 404 },
     );
     await api.bind(actor, meeting, {
-      connectionId: id,
+      connectionId: id.toUpperCase(),
       eventId: 'test-instance',
     });
+    await assert.rejects(
+      api.unbind(actor, meeting, '"999"'),
+      { status: 412 },
+    );
     await assert.rejects(
       api.bind(actor, meeting, {
         connectionId: id,
@@ -196,6 +200,13 @@ test('consent and occurrence sync survive new service instances and persist atom
       connectionId: id,
       eventId: 'test-instance',
     });
+    await db.query('UPDATE users SET must_change_password=true WHERE id=$1', [
+      owner,
+    ]);
+    assert.equal(await new PostgresCalendarSyncRepository(prisma, new GoogleCalendarSecretCipher(config.keyring)).snapshot(id), null);
+    await db.query('UPDATE users SET must_change_password=false WHERE id=$1', [
+      owner,
+    ]);
 
     const cipher = new GoogleCalendarSecretCipher(config.keyring);
     const repo = new PostgresCalendarSyncRepository(prisma, cipher);
@@ -260,6 +271,10 @@ test('consent and occurrence sync survive new service instances and persist atom
         )
       ).rows.length,
       1,
+    );
+    await assert.rejects(
+      db.query('DELETE FROM calendar_sync_notices'),
+      /immutable/,
     );
     await api.disconnect(actor, id);
     assert.equal(await repo.snapshot(id), null);

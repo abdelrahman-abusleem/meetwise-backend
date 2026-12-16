@@ -19,6 +19,7 @@ interface ConnectionRow {
   refresh: string | null;
   cursor: string | null;
   seriesIds?: string[];
+  boundProviderEventIds?: string[];
 }
 
 export interface CalendarScheduledMeeting {
@@ -37,7 +38,36 @@ interface BoundMeeting extends CalendarScheduledMeeting {
   originalStartAt: Date | null;
   sourceRevision: string;
   sourceAuthorized: boolean;
+  departmentActive: boolean;
   managerId: string;
+}
+
+export async function pruneOrphanCalendarSeries(
+  tx: Prisma.TransactionClient,
+  connectionId: string,
+): Promise<void> {
+  await tx.$executeRaw`
+    DELETE FROM calendar_series s WHERE s.connection_id=${connectionId}::uuid
+    AND NOT EXISTS (
+      SELECT 1 FROM calendar_bindings b WHERE b.connection_id=s.connection_id
+      AND b.event_id=s.provider_event_id AND b.original_start_at IS NOT NULL
+    )
+  `;
+}
+
+export async function unlinkMeetingCalendarBinding(
+  tx: Prisma.TransactionClient,
+  meetingId: string,
+): Promise<string[]> {
+  const removed = await tx.$queryRaw<{ connectionId: string }[]>`
+    DELETE FROM calendar_bindings WHERE meeting_id=${meetingId}::uuid
+    RETURNING connection_id AS "connectionId"
+  `;
+  const connectionIds = removed.map((row) => row.connectionId);
+  for (const connectionId of connectionIds) {
+    await pruneOrphanCalendarSeries(tx, connectionId);
+  }
+  return connectionIds;
 }
 
 export class PostgresCalendarSyncRepository implements CalendarSyncRepository {
@@ -47,35 +77,57 @@ export class PostgresCalendarSyncRepository implements CalendarSyncRepository {
   ) {}
 
   async snapshot(connectionId: string): Promise<CalendarSyncSnapshot | null> {
+    const normalizedId = connectionId.toLowerCase();
     const [row] = await this.db.$queryRaw<ConnectionRow[]>`
       SELECT c.owner_id AS "ownerId", c.version, c.refresh_token_ciphertext AS refresh,
         c.sync_token_ciphertext AS cursor,
         ARRAY(SELECT DISTINCT b.event_id FROM calendar_bindings b WHERE b.connection_id=c.id
-          AND b.original_start_at IS NOT NULL ORDER BY b.event_id) AS "seriesIds"
+          AND b.original_start_at IS NOT NULL ORDER BY b.event_id) AS "seriesIds",
+        ARRAY(SELECT b.provider_event_id FROM calendar_bindings b WHERE b.connection_id=c.id
+          ORDER BY b.provider_event_id) AS "boundProviderEventIds"
       FROM calendar_connections c JOIN users u ON u.id=c.owner_id
-      WHERE c.id=${connectionId}::uuid AND u.is_active AND c.refresh_token_ciphertext IS NOT NULL
+      WHERE c.id=${normalizedId}::uuid AND u.is_active AND NOT u.must_change_password
+        AND c.refresh_token_ciphertext IS NOT NULL
     `;
     if (!row) return null;
     return {
-      connectionId,
+      connectionId: normalizedId,
       version: row.version,
       seriesIds: row.seriesIds ?? [],
+      boundProviderEventIds: row.boundProviderEventIds ?? [],
       cursor:
         row.cursor === null
           ? null
-          : this.cipher.open(row.cursor, 'cursor', connectionId),
+          : this.cipher.open(row.cursor, 'cursor', normalizedId),
     };
   }
 
   async revokeIfCurrent(connectionId: string, version: number): Promise<void> {
-    await this.db.$transaction(async (tx) => {
-      const changed = await tx.$executeRaw`
-        UPDATE calendar_connections SET refresh_token_ciphertext=NULL,sync_token_ciphertext=NULL,version=version+1
-        WHERE id=${connectionId}::uuid AND version=${version} AND refresh_token_ciphertext IS NOT NULL
-      `;
-      if (changed !== 1) return;
-      await this.unlinkConnection(tx, connectionId);
-    });
+    const normalizedId = connectionId.toLowerCase();
+    await this.db.$transaction(
+      async (tx) => {
+        const [identity] = await tx.$queryRaw<{ ownerId: string }[]>`
+          SELECT owner_id AS "ownerId" FROM calendar_connections WHERE id=${normalizedId}::uuid
+        `;
+        if (!identity) return;
+        await tx.$queryRaw`
+          SELECT id FROM users WHERE id=${identity.ownerId}::uuid FOR SHARE
+        `;
+        const [connection] = await tx.$queryRaw<{ version: number }[]>`
+          SELECT version FROM calendar_connections
+          WHERE id=${normalizedId}::uuid AND refresh_token_ciphertext IS NOT NULL FOR UPDATE
+        `;
+        if (!connection || connection.version !== version) return;
+        await this.unlinkConnection(tx, normalizedId);
+        await tx.$executeRaw`
+          UPDATE calendar_connections
+          SET refresh_token_ciphertext=NULL,sync_token_ciphertext=NULL,
+            sync_leased_until=NULL,version=version+1
+          WHERE id=${normalizedId}::uuid
+        `;
+      },
+      { timeout: 15_000, isolationLevel: 'ReadCommitted' },
+    );
   }
 
   async saveSeries(
@@ -91,31 +143,53 @@ export class PostgresCalendarSyncRepository implements CalendarSyncRepository {
     `;
   }
 
+  // Canonical lock and deletion order (P0-1):
+  // users -> calendar_connections -> meetings ORDER BY m.id FOR UPDATE ->
+  // DELETE calendar_bindings -> emit notices -> DELETE calendar_series.
   async unlinkConnection(
     tx: Prisma.TransactionClient,
     connectionId: string,
   ): Promise<void> {
-    await tx.$executeRaw`DELETE FROM calendar_series WHERE connection_id=${connectionId}::uuid`;
-    await tx.$executeRaw`
-      WITH removed AS (
-        DELETE FROM calendar_bindings WHERE connection_id=${connectionId}::uuid RETURNING meeting_id
-      )
-      INSERT INTO notifications(id,recipient_user_id,kind,resource_id,body_safe,state,created_at)
-      SELECT gen_random_uuid()::text,m.meeting_admin_id,'calendar.binding_lost.v1',m.id::text,
-        'Calendar disconnected; the schedule was kept','UNREAD',now()
-      FROM removed r JOIN meetings m ON m.id=r.meeting_id
+    const lockedMeetings = await tx.$queryRaw<
+      { id: string; meetingAdminId: string }[]
+    >`
+      SELECT m.id, m.meeting_admin_id AS "meetingAdminId"
+      FROM meetings m
+      JOIN calendar_bindings b ON b.meeting_id=m.id
+      WHERE b.connection_id=${connectionId}::uuid
+      ORDER BY m.id
+      FOR UPDATE OF m
     `;
+    const removed = await tx.$queryRaw<{ meetingId: string }[]>`
+      DELETE FROM calendar_bindings WHERE connection_id=${connectionId}::uuid
+      RETURNING meeting_id AS "meetingId"
+    `;
+    const adminByMeeting = new Map(
+      lockedMeetings.map((row) => [row.id, row.meetingAdminId]),
+    );
+    for (const row of removed) {
+      const adminId = adminByMeeting.get(row.meetingId);
+      if (!adminId) continue;
+      await tx.$executeRaw`
+        INSERT INTO notifications(id,recipient_user_id,kind,resource_id,body_safe,state,created_at)
+        VALUES(${randomUUID()},${adminId}::uuid,'calendar.binding_lost.v1',${row.meetingId},
+          'Calendar disconnected; the schedule was kept','UNREAD',now())
+      `;
+    }
+    await tx.$executeRaw`DELETE FROM calendar_series WHERE connection_id=${connectionId}::uuid`;
   }
 
   async refreshToken(snapshot: CalendarSyncSnapshot): Promise<string> {
+    const normalizedId = snapshot.connectionId.toLowerCase();
     const [row] = await this.db.$queryRaw<{ refresh: string }[]>`
       SELECT c.refresh_token_ciphertext AS refresh
       FROM calendar_connections c JOIN users u ON u.id=c.owner_id
-      WHERE c.id=${snapshot.connectionId}::uuid AND c.version=${snapshot.version}
-        AND u.is_active AND c.refresh_token_ciphertext IS NOT NULL
+      WHERE c.id=${normalizedId}::uuid AND c.version=${snapshot.version}
+        AND u.is_active AND NOT u.must_change_password
+        AND c.refresh_token_ciphertext IS NOT NULL
     `;
     if (!row) throw new Error('calendar-authorization-unavailable');
-    return this.cipher.open(row.refresh, 'refresh', snapshot.connectionId);
+    return this.cipher.open(row.refresh, 'refresh', normalizedId);
   }
 
   async commit(
@@ -137,8 +211,9 @@ export class PostgresCalendarSyncRepository implements CalendarSyncRepository {
         SELECT owner_id AS "ownerId" FROM calendar_connections WHERE id=${snapshot.connectionId}::uuid
       `;
         if (!identity) return 'CONFLICT';
-        const [user] = await tx.$queryRaw<{ id: string }[]>`
-        SELECT id FROM users WHERE id=${identity.ownerId}::uuid AND is_active FOR SHARE
+        const [user] = await tx.$queryRaw<{ id: string; role: string }[]>`
+        SELECT id, role::text AS role FROM users
+        WHERE id=${identity.ownerId}::uuid AND is_active AND NOT must_change_password FOR SHARE
       `;
         if (!user) return 'CONFLICT';
         const [connection] = await tx.$queryRaw<ConnectionRow[]>`
@@ -167,8 +242,25 @@ export class PostgresCalendarSyncRepository implements CalendarSyncRepository {
           b.original_start_at AS "originalStartAt", b.source_revision AS "sourceRevision",
           m.lifecycle, m.version, m.scheduled_at AS "scheduledAt", m.time_zone AS "timeZone",
           m.schedule_version AS "scheduleVersion", m.join_url AS "joinUrl",m.meeting_admin_id AS "managerId",
-          (m.meeting_admin_id = ${identity.ownerId}::uuid AND m.schedule_version=b.bound_schedule_version) AS "sourceAuthorized"
-        FROM calendar_bindings b JOIN meetings m ON m.id=b.meeting_id
+          COALESCE(d.status = 'ACTIVE', true) AS "departmentActive",
+          (
+            m.meeting_admin_id = ${identity.ownerId}::uuid
+            AND m.schedule_version = b.bound_schedule_version
+            AND (
+              ${user.role} IN ('OWNER', 'MANAGER')
+              OR m.department_id IS NULL
+              OR EXISTS (
+                SELECT 1 FROM department_memberships dm
+                WHERE dm.department_id = m.department_id
+                  AND dm.user_id = ${identity.ownerId}::uuid
+                  AND dm.revoked_at IS NULL
+                  AND (dm.role = 'ADMIN' OR dm.can_manage_meetings)
+              )
+            )
+          ) AS "sourceAuthorized"
+        FROM calendar_bindings b
+        JOIN meetings m ON m.id=b.meeting_id
+        LEFT JOIN departments d ON d.id=m.department_id
         WHERE b.connection_id=${snapshot.connectionId}::uuid
         ORDER BY m.id
       `;
@@ -178,6 +270,9 @@ export class PostgresCalendarSyncRepository implements CalendarSyncRepository {
         const changes = plan(
           meetings.map((meeting) => ({
             ...meeting,
+            lifecycle: meeting.departmentActive
+              ? meeting.lifecycle
+              : 'CANCELLED',
             scheduledAtUtc: meeting.scheduledAt?.toISOString() ?? null,
             originalStartAtUtc: meeting.originalStartAt?.toISOString() ?? null,
           })),
@@ -193,16 +288,10 @@ export class PostgresCalendarSyncRepository implements CalendarSyncRepository {
             change,
           );
         }
-        await tx.$executeRaw`
-        DELETE FROM calendar_series s WHERE s.connection_id=${snapshot.connectionId}::uuid
-        AND NOT EXISTS (
-          SELECT 1 FROM calendar_bindings b WHERE b.connection_id=s.connection_id
-          AND b.event_id=s.provider_event_id AND b.original_start_at IS NOT NULL
-        )
-      `;
+        await pruneOrphanCalendarSeries(tx, snapshot.connectionId);
         await tx.$executeRaw`
         UPDATE calendar_connections SET sync_token_ciphertext=${cursor},version=version+1,
-          next_sync_at=now()+interval '5 minutes',last_synced_at=now()
+          next_sync_at=now()+interval '5 minutes',sync_leased_until=NULL,last_synced_at=now()
         WHERE id=${snapshot.connectionId}::uuid
       `;
         return 'COMMITTED';

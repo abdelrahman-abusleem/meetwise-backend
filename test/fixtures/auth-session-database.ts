@@ -22,6 +22,8 @@ const baselineMigrations = [
 ];
 
 const historicalMigrationDigests: Record<string, string> = {
+  '20261212020000_calendar_hardening':
+    '74390864c062497fccab079f65f71de96cf665b7c0d2a6616f5f9244dce11797',
   '20261212010000_speaker_identity':
     '4bb8d33c28e8d9c56adba28411b65705046dc69a6cb6fcfe0e6447dbbdaddfca',
   '20261211100000_execution_hardening':

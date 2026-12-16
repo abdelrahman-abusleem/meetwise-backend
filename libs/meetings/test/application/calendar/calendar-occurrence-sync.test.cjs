@@ -246,8 +246,8 @@ test('Google restarts an expired incremental scan and keeps provider slot identi
     [
       ['expired', null, 'true', 'true'],
       ['expired', 'expired-page', 'true', 'true'],
-      [null, null, 'true', 'true'],
-      [null, 'fresh-page', 'true', 'true'],
+      [null, null, 'true', null],
+      [null, 'fresh-page', 'true', null],
     ],
   );
   assert.deepEqual(result, {
@@ -403,4 +403,76 @@ test('notification delivery policy accepts calendar notice kinds for worker deli
     );
     assert.equal(decision, null);
   }
+});
+
+test('readSeries falls back to calendar primary timeZone when master start.timeZone is omitted and rejects calendar date rollover', async () => {
+  const {
+    GoogleCalendarOccurrenceReader,
+  } = require('../../../src/infrastructure/calendar/google-calendar-occurrence-reader.ts');
+  const reader = new GoogleCalendarOccurrenceReader(
+    async () => 'synthetic-bearer',
+    async (url) => {
+      const target = new URL(url);
+      if (target.pathname.endsWith('/series-no-tz')) {
+        return Response.json({
+          id: 'series-no-tz',
+          status: 'confirmed',
+          recurrence: ['RRULE:FREQ=WEEKLY'],
+          start: { dateTime: '2026-12-10T09:00:00Z' },
+        });
+      }
+      return Response.json({ timeZone: 'Africa/Cairo', items: [] });
+    },
+  );
+  const series = await reader.fetchSeries(
+    { connectionId: 'conn', version: 1, cursor: null },
+    'series-no-tz',
+  );
+  assert.deepEqual(series, {
+    eventId: 'series-no-tz',
+    recurrence: ['RRULE:FREQ=WEEKLY'],
+    timeZone: 'Africa/Cairo',
+  });
+
+  const rolloverReader = new GoogleCalendarOccurrenceReader(
+    async () => 'synthetic-bearer',
+    async () =>
+      Response.json({
+        timeZone: 'UTC',
+        nextSyncToken: 'tok',
+        items: [
+          {
+            id: 'bad-date',
+            etag: 'r1',
+            status: 'confirmed',
+            start: { dateTime: '2026-02-30T10:00:00Z', timeZone: 'UTC' },
+          },
+        ],
+      }),
+  );
+  await assert.rejects(
+    rolloverReader.read({ connectionId: 'conn', version: 1, cursor: null }),
+    /calendar-provider-invalid-response/,
+  );
+});
+
+test('planner short-circuits unchanged revisions before authority notices and blocks DRAFT reschedule', () => {
+  assert.deepEqual(
+    planCalendarOccurrences(
+      [{ ...binding, sourceAuthorized: false }],
+      [{ ...occurrence, revision: 'old' }],
+    ),
+    [],
+  );
+  assert.deepEqual(
+    planCalendarOccurrences([{ ...binding, lifecycle: 'DRAFT' }], [occurrence]),
+    [
+      {
+        kind: 'NOTICE',
+        meetingId: 'meeting-one',
+        sourceRevision: 'new',
+        reason: 'MEETING_NOT_SCHEDULABLE',
+      },
+    ],
+  );
 });

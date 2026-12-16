@@ -190,8 +190,48 @@ describe('Google Calendar API and durable worker with synthetic Google transport
         await session
           .post('/meetings/' + meetingId + '/calendar-binding')
           .set('Origin', origin)
-          .send({ connectionId: calendar.id, eventId })
+          .set('If-Match', '"99"')
+          .send({ connectionId: calendar.id.toUpperCase(), eventId })
+          .expect(412);
+        await session
+          .post('/meetings/' + meetingId + '/calendar-binding')
+          .set('Origin', origin)
+          .set('If-Match', '"1"')
+          .send({ connectionId: calendar.id.toUpperCase(), eventId })
           .expect(200);
+        // Manual reschedule on a calendar-bound meeting is blocked with 409.
+        await session
+          .post('/meetings/' + meetingId + '/schedule')
+          .set('Origin', origin)
+          .set('Idempotency-Key', randomUUID())
+          .send({
+            command: 'RESCHEDULE',
+            expectedVersion: 1,
+            expectedScheduleVersion: 1,
+            meetUrl: 'https://meet.google.com/abc-defg-hij',
+            scheduledAtUtc: moved.toISOString(),
+          })
+          .expect(409);
+        // Binding a second meeting to the same Google occurrence returns 409 (PrismaPg 23505).
+        const secondMeetingId = randomUUID();
+        await db.$transaction(async (tx) => {
+          await tx.$executeRaw`
+            INSERT INTO meetings(id,kind,visibility,title,created_by_id,meeting_admin_id,lifecycle,
+              scheduled_at,time_zone,join_url,schedule_version,version)
+            VALUES(${secondMeetingId}::uuid,'GENERAL','COMPANY','Second meeting',${manager.id}::uuid,
+              ${manager.id}::uuid,'SCHEDULED',${original},'Africa/Cairo',
+              'https://meet.google.com/xyz-uvwx-yzz',1,1)
+          `;
+          await tx.$executeRaw`
+            INSERT INTO meeting_access(meeting_id,user_id,role)
+            VALUES(${secondMeetingId}::uuid,${manager.id}::uuid,'MEETING_ADMIN')
+          `;
+        });
+        await session
+          .post('/meetings/' + secondMeetingId + '/calendar-binding')
+          .set('Origin', origin)
+          .send({ connectionId: calendar.id, eventId })
+          .expect(409);
         await session
           .post('/calendar/connections/' + calendar.id + '/sync')
           .set('Origin', origin)
